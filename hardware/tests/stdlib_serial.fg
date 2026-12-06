@@ -1,0 +1,7 @@
+import serial from "../serial.fg"
+const [a, b] = serial.pair()?          // a real device: serial.open("/dev/ttyUSB0", { baud: 115200 })
+a.write("AT\r\nOK|")?
+print(b.readLine(1s)?)
+print(b.readUntil("|", 1s)?)
+const [_, err] = b.readLine(50ms)
+print(err)

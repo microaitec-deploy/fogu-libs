@@ -1,0 +1,160 @@
+// robotics/core/linux_i2c — the I2C bus contract on Linux's /dev/i2c-N, through
+// libc (`open`, `ioctl`, `read`, `write`) called with `fogu:ffi`.
+//
+//   import { LinuxI2C } from "robotics/core/linux_i2c"
+//   let bus = new LinuxI2C()
+//   bus.open(1)?                               // /dev/i2c-1 (Raspberry Pi header)
+//   let sensor = new BME280(bus, 0x76)
+//
+// `writeRead` uses the I2C_RDWR ioctl (one transaction with a repeated
+// start); `write` and `read` use I2C_SLAVE + write(2)/read(2).
+//
+// STATUS: NOT VERIFIED ON HARDWARE. The struct layouts and ioctl numbers
+// follow <linux/i2c.h> and <linux/i2c-dev.h>, and the tests exercise the
+// libc calls against ordinary files, but no test machine had an I2C adapter.
+// Needs the i2c-dev kernel module and read/write access to the device
+// (the `i2c` group). `fogu:ffi` cannot report errno, so failures only say
+// which step failed. Until this has been tried on a board, the Firmata
+// backend (`core/firmata.fg`) is the proven way to reach I2C devices.
+
+import ffi from "fogu:ffi"
+import system from "fogu:system"
+import { toBytes } from "./bus.fg"
+import { hex } from "./bits.fg"
+
+export const I2C_SLAVE = 0x0703
+export const I2C_RDWR = 0x0707
+export const I2C_M_RD = 0x0001
+const O_RDWR = 2
+
+// Pointer size of the running machine, in bytes.
+export fn pointerSize(): int {
+    const arch = system.info.arch
+    if arch == "x86_64" || arch == "aarch64" || arch == "riscv64" || arch == "powerpc64" { return 8 }
+    return 4
+}
+
+fn putPointer(b: buffer, offset: int, address: int, ptr: int) {
+    if ptr == 8 {
+        b.writeU32(offset, address % 4294967296)
+        b.writeU32(offset + 4, address / 4294967296)
+    } else {
+        b.writeU32(offset, address)
+    }
+}
+
+// One `struct i2c_msg { __u16 addr; __u16 flags; __u16 len; __u8 *buf; }`
+// (little-endian; 16 bytes with 8-byte pointers, 12 with 4-byte ones).
+export fn packMsg(addr: int, flags: int, length: int, bufAddress: int, ptr: int = 8): buffer {
+    let size = 12
+    if ptr == 8 { size = 16 }
+    const b = bytes(size)
+    b.writeU16(0, addr)
+    b.writeU16(2, flags)
+    b.writeU16(4, length)
+    putPointer(b, 8, bufAddress, ptr)
+    return b
+}
+
+// `struct i2c_rdwr_ioctl_data { struct i2c_msg *msgs; __u32 nmsgs; }`.
+export fn packRdwr(msgsAddress: int, count: int, ptr: int = 8): buffer {
+    const b = bytes(2 * ptr)
+    putPointer(b, 0, msgsAddress, ptr)
+    b.writeU32(ptr, count)
+    return b
+}
+
+export struct LinuxI2C {
+    path = ""
+    fd = -1
+    ptr = 8
+    cOpen = nil
+    cClose = nil
+    cRead = nil
+    cWrite = nil
+    cIoctlInt = nil
+    cIoctlPtr = nil
+
+    // Opens bus number `n` (/dev/i2c-n) or the device at a path.
+    open(bus) {
+        let path = bus
+        if typeof(bus) == "int" { path = "/dev/i2c-" + str(bus) }
+        const libc = ffi.open("c")?
+        this.cOpen = libc.func("open", ["str", "i32", "i32"], "i32")?
+        this.cClose = libc.func("close", ["i32"], "i32")?
+        this.cRead = libc.func("read", ["i32", "buffer", "usize"], "isize")?
+        this.cWrite = libc.func("write", ["i32", "buffer", "usize"], "isize")?
+        this.cIoctlInt = libc.func("ioctl", ["i32", "usize", "usize"], "i32")?
+        this.cIoctlPtr = libc.func("ioctl", ["i32", "usize", "buffer"], "i32")?
+        this.ptr = pointerSize()
+        const fd = this.cOpen(path, O_RDWR, 0)
+        if fd < 0 { return nil, error("linux_i2c: cannot open " + path + " (missing, no permission, or i2c-dev not loaded)") }
+        this.fd = fd
+        this.path = path
+        return nil
+    }
+
+    close() {
+        if this.fd >= 0 { this.cClose(this.fd) }
+        this.fd = -1
+        return nil
+    }
+
+    setAddress(addr: int) {
+        if this.fd < 0 { return nil, error("linux_i2c: the bus is not open") }
+        if this.cIoctlInt(this.fd, I2C_SLAVE, addr) < 0 {
+            return nil, error("linux_i2c: cannot select address 0x" + hex(addr) + " on " + this.path)
+        }
+        return nil
+    }
+
+    write(addr: int, data) {
+        this.setAddress(addr)?
+        const b = toBytes(data)
+        const mem = ffi.alloc(len(b) + 1)
+        mem.write(0, b)
+        if this.cWrite(this.fd, mem, len(b)) != len(b) {
+            return nil, error("linux_i2c: write to 0x" + hex(addr) + " failed (no acknowledge?)")
+        }
+        return nil
+    }
+
+    read(addr: int, n: int) {
+        this.setAddress(addr)?
+        const mem = ffi.alloc(n + 1)
+        if this.cRead(this.fd, mem, n) != n {
+            return nil, error("linux_i2c: read from 0x" + hex(addr) + " failed (no acknowledge?)")
+        }
+        return bytes(mem.bytes(0, n)), nil
+    }
+
+    // Write then read in one transaction (repeated start, no stop between).
+    writeRead(addr: int, data, n: int) {
+        if this.fd < 0 { return nil, error("linux_i2c: the bus is not open") }
+        const b = toBytes(data)
+        const tx = ffi.alloc(len(b) + 1)
+        tx.write(0, b)
+        const rx = ffi.alloc(n + 1)
+        let msgSize = 12
+        if this.ptr == 8 { msgSize = 16 }
+        const msgs = ffi.alloc(2 * msgSize)
+        msgs.write(0, packMsg(addr, 0, len(b), tx.address, this.ptr).toList())
+        msgs.write(msgSize, packMsg(addr, I2C_M_RD, n, rx.address, this.ptr).toList())
+        const req = ffi.alloc(2 * this.ptr)
+        req.write(0, packRdwr(msgs.address, 2, this.ptr).toList())
+        if this.cIoctlPtr(this.fd, I2C_RDWR, req) < 0 {
+            return nil, error("linux_i2c: transfer with 0x" + hex(addr) + " failed (no acknowledge?)")
+        }
+        return bytes(rx.bytes(0, n)), nil
+    }
+
+    // Addresses 0x08..0x77 that acknowledge a one-byte read.
+    scan() {
+        let found = []
+        for a in 8..120 {
+            const [_, err] = this.read(a, 1)
+            if err == nil { found.push(a) }
+        }
+        return found, nil
+    }
+}

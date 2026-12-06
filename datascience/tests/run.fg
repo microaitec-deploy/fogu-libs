@@ -1,0 +1,42 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out and compares the
+// output (the expected files come from the old native fogu:* modules).
+//
+//   fogu tests/run.fg            (from libs/datascience; runs the files with the same fogu, FOGU_BIN picks another)
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+let failed = 0
+let passed = 0
+for name in fs.list(dir)? {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    const src = path.join(dir, stem + ".fg")
+    if !fs.exists(src) {
+        continue
+    }
+    const r = process.run(bin, [stem + ".fg"], { cwd: dir })?
+    const want = fs.readText(path.join(dir, name))?
+    if r.stdout == want {
+        passed += 1
+        print("ok  ", stem)
+    } else {
+        failed += 1
+        print("FAIL", stem)
+        print(r.stdout + r.stderr)
+    }
+}
+// files the tests write
+for f in fs.list(dir)? {
+    if f.contains(".tmp.") {
+        fs.remove(path.join(dir, f))?
+    }
+}
+print(`${passed} passed, ${failed} failed`)
+if failed > 0 {
+    Fogu.exit(1)
+}

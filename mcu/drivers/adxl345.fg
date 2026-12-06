@@ -1,0 +1,151 @@
+// mcu/drivers/adxl345 — Analog Devices ADXL345 3-axis accelerometer over I2C
+// (0x53 with the SDO / ALT ADDRESS pin low, as on the usual boards; 0x1D
+// with it high).
+//
+//   import mcu from "mcu"
+//   import adxl345 from "mcu/drivers/adxl345"
+//
+//   const bus = mcu.i2c()
+//   if !adxl345.begin(bus, 0x53) { print("no ADXL345") }
+//   adxl345.range(4)                                        // ±2 (after begin), 4, 8 or 16 g
+//   if adxl345.read() {
+//       print(adxl345.x(), adxl345.y(), adxl345.z())        // mg: 0 0 1000 lying flat
+//   }
+//
+// Units: acceleration in thousandths of g (mg). The chip runs in "full
+// resolution": one step is 1/256 g (3.9 mg, typical) in every range, so
+// range() changes only where the values stop, not how fine they are.
+// 100 measurements a second after begin(); rate() changes that.
+//
+// Taps, free fall, activity, the FIFO and the interrupt pins are not
+// supported. One device at a time (begin() selects it).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x53
+export const ADDRESS_ALT = 0x1D
+
+const REG_DEVID = 0x00
+const REG_BW_RATE = 0x2C
+const REG_POWER_CTL = 0x2D
+const REG_DATA_FORMAT = 0x31
+const REG_DATA = 0x32
+
+const DEVID = 0xE5
+const FULL_RES = 0x08
+const MEASURE = 0x08
+const RATE_100HZ = 0x0A
+
+let bus: i2c = nil
+let addr: uint8 = 0x53
+let outX = 0
+let outY = 0
+let outZ = 0
+
+// Acceleration in mg from a raw value in full resolution: 256 steps per g.
+export fn convert(raw: int): int {
+    // raw is a signed 16-bit value: raw * 125 fits easily
+    return bits.divRound(raw * 125, 32)
+}
+
+// The six data bytes (X, Y, Z; low byte first, signed) → x(), y(), z().
+// False when there are fewer. read() calls this; it is exported so that the
+// conversion can be checked without a chip.
+export fn decode(d: bytes): bool {
+    if d.len() < 6 {
+        return false
+    }
+    outX = convert(bits.s16(d[1], d[0]))
+    outY = convert(bits.s16(d[3], d[2]))
+    outZ = convert(bits.s16(d[5], d[4]))
+    return true
+}
+
+// Selects the sensor on `i2cBus` at `address`, sets 100 measurements a
+// second and full resolution with the ±2 g range, starts measuring and waits
+// 12 ms for the first measurement (the datasheet's turn-on time at 100 Hz is
+// 11.1 ms). False when nothing answers there or the chip is not an ADXL345
+// (its identity register is not 0xE5).
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    const id = bus.writeRead(addr, [REG_DEVID], 1)
+    if id.len() < 1 || id[0] != DEVID {
+        return false
+    }
+    if !bus.write(addr, [REG_BW_RATE, RATE_100HZ]) || !bus.write(addr, [REG_DATA_FORMAT, FULL_RES]) || !bus.write(addr, [REG_POWER_CTL, MEASURE]) {
+        return false
+    }
+    mcu.delay(12ms)
+    return true
+}
+
+// The measuring range: ±2, ±4, ±8 or ±16 g. False for another number or
+// when the chip does not answer.
+export fn range(g: int): bool {
+    let code = 0
+    if g == 4 {
+        code = 1
+    } else if g == 8 {
+        code = 2
+    } else if g == 16 {
+        code = 3
+    } else if g != 2 {
+        return false
+    }
+    return bus.write(addr, [REG_DATA_FORMAT, FULL_RES | code])
+}
+
+// Measurements per second: 25, 50, 100, 200, 400 or 800 (above 200 the bus
+// must run at 400 kHz). False for another number or when the chip does not
+// answer.
+export fn rate(hz: int): bool {
+    let code = 0
+    if hz == 25 {
+        code = 0x08
+    } else if hz == 50 {
+        code = 0x09
+    } else if hz == 100 {
+        code = RATE_100HZ
+    } else if hz == 200 {
+        code = 0x0B
+    } else if hz == 400 {
+        code = 0x0C
+    } else if hz == 800 {
+        code = 0x0D
+    } else {
+        return false
+    }
+    return bus.write(addr, [REG_BW_RATE, code])
+}
+
+// Stops measuring (standby, about 0.1 µA) or starts again; the first new
+// measurement is ready one period of rate() and 1.1 ms later, and read()
+// gives the old one until then. False when the chip does not answer.
+export fn standby(on: bool): bool {
+    if on {
+        return bus.write(addr, [REG_POWER_CTL, 0x00])
+    }
+    return bus.write(addr, [REG_POWER_CTL, MEASURE])
+}
+
+// Reads the three axes in one transfer (the latest measurement; it does not
+// wait for a new one). False when the chip does not answer; the last good
+// values stay.
+export fn read(): bool {
+    return decode(bus.writeRead(addr, [REG_DATA], 6))
+}
+
+// Acceleration of the last read() along X, Y and Z, in mg.
+export fn x(): int {
+    return outX
+}
+
+export fn y(): int {
+    return outY
+}
+
+export fn z(): int {
+    return outZ
+}

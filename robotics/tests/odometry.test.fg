@@ -1,0 +1,123 @@
+import { test, expect } from "fogu:test"
+import { Pose, DifferentialOdometry, MecanumOdometry, purePursuit, wrapAngle } from "../motion/odometry.fg"
+import { MecanumDrive } from "../motion/kinematics.fg"
+import { PI } from "../math/trig.fg"
+
+const EPS = 1.0e-9
+
+test("pose algebra", () => {
+    let a = new Pose(1, 2, PI / 2)
+    const b = a.compose(new Pose(1, 0, 0))            // one metre "forward" = +y in the world
+    expect(b.x).toBeCloseTo(1.0, EPS)
+    expect(b.y).toBeCloseTo(3.0, EPS)
+    const o = a.compose(a.inverse())
+    expect(o.x).toBeCloseTo(0.0, EPS)
+    expect(o.y).toBeCloseTo(0.0, EPS)
+    expect(o.theta).toBeCloseTo(0.0, EPS)
+    expect(a.transform(0, 1)).toEqual(a.compose(new Pose(0, 1, 0)).transform(0, 0))
+    const p = a.transform(2, 1)
+    expect(p[0]).toBeCloseTo(0.0, EPS)
+    expect(p[1]).toBeCloseTo(4.0, EPS)
+    const l = a.toLocal(0, 4)
+    expect(l[0]).toBeCloseTo(2.0, EPS)
+    expect(l[1]).toBeCloseTo(1.0, EPS)
+    const rel = a.relative(new Pose(1, 5, PI))
+    expect(rel.x).toBeCloseTo(3.0, EPS)
+    expect(rel.y).toBeCloseTo(0.0, EPS)
+    expect(rel.theta).toBeCloseTo(PI / 2, EPS)
+    expect(a.distanceTo(new Pose(4, 6, 0))).toBeCloseTo(5.0, EPS)
+    expect(a.bearingTo(0, 2)).toBeCloseTo(PI / 2, EPS)
+    expect(wrapAngle(3 * PI)).toBeCloseTo(PI, EPS)
+    expect(wrapAngle(-3 * PI / 2)).toBeCloseTo(PI / 2, EPS)
+})
+
+test("differential odometry: straight line and exact arc", () => {
+    let odo = new DifferentialOdometry(1440, 0.0325, 0.14)
+    odo.update(500, -200)                             // first call: reference only
+    expect(odo.pose.x).toBe(0.0)
+    odo.update(500 + 1440, -200 + 1440)               // one wheel turn each
+    expect(odo.pose.x).toBeCloseTo(2 * PI * 0.0325, EPS)
+    expect(odo.pose.y).toBeCloseTo(0.0, EPS)
+    expect(odo.pose.theta).toBeCloseTo(0.0, EPS)
+
+    let arc = new DifferentialOdometry(1440, 0.0325, 0.14)
+    arc.update(0, 0)
+    arc.update(1000, 2000, 0.5)
+    // Reference (Python): dθ = 1.0129…, chord from R sin dθ / R (1 - cos dθ).
+    expect(arc.pose.theta).toBeCloseTo(1.0129142980324233, EPS)
+    expect(arc.pose.x).toBeCloseTo(0.17815943186004052, EPS)
+    expect(arc.pose.y).toBeCloseTo(0.09882798535914003, EPS)
+    expect(arc.distance).toBeCloseTo(0.21271200258680892, EPS)
+    expect(arc.v).toBeCloseTo(0.21271200258680892 / 0.5, EPS)
+    expect(arc.w).toBeCloseTo(1.0129142980324233 / 0.5, EPS)
+})
+
+test("differential odometry: many small steps equal one big arc; full circle returns home", () => {
+    let one = new DifferentialOdometry(1000, 0.05, 0.2)
+    let many = new DifferentialOdometry(1000, 0.05, 0.2)
+    one.update(0, 0)
+    many.update(0, 0)
+    one.update(3000, 5000)
+    for i in 1..101 { many.update(30 * i, 50 * i) }
+    expect(many.pose.x).toBeCloseTo(one.pose.x, EPS)
+    expect(many.pose.y).toBeCloseTo(one.pose.y, EPS)
+    expect(many.pose.theta).toBeCloseTo(one.pose.theta, EPS)
+    // Spin in place: dθ = (dr - dl) / W, so ∓πW/4 turns a quarter.
+    let spin = new DifferentialOdometry(1000, 0.05, 0.2)
+    spin.advance(-PI * 0.2 / 4, PI * 0.2 / 4)
+    expect(spin.pose.theta).toBeCloseTo(PI / 2, EPS)
+    expect(spin.pose.x).toBeCloseTo(0.0, EPS)
+    // A full circle of radius 1 m to the left.
+    let circle = new DifferentialOdometry(1000, 0.05, 0.2)
+    for i in 0..36 { circle.advance(2 * PI * 0.9 / 36, 2 * PI * 1.1 / 36) }
+    expect(circle.pose.x).toBeCloseTo(0.0, 1.0e-9)
+    expect(circle.pose.y).toBeCloseTo(0.0, 1.0e-9)
+    expect(circle.distance).toBeCloseTo(2 * PI, EPS)
+    circle.reset(1, 1, 0)
+    expect(circle.pose.x).toBe(1.0)
+    expect(circle.distance).toBe(0.0)
+})
+
+test("mecanum odometry", () => {
+    let odo = new MecanumOdometry(0.20, 0.15)
+    odo.advance(-0.1, 0.1, 0.1, -0.1)                 // strafe left 10 cm
+    expect(odo.pose.x).toBeCloseTo(0.0, EPS)
+    expect(odo.pose.y).toBeCloseTo(0.1, EPS)
+    expect(odo.pose.theta).toBeCloseTo(0.0, EPS)
+    // Drive a quarter circle while facing the centre: integrate the wheel
+    // travel produced by the inverse kinematics.
+    let drive = new MecanumDrive(0.20, 0.15)
+    let o2 = new MecanumOdometry(0.20, 0.15)
+    const steps = 50
+    const dt = 1.0 / steps
+    const s = drive.inverse(0.0, -PI / 2, PI / 2)     // vy = -ω r with r = 1: orbit a point 1 m ahead
+    for i in 0..steps { o2.advance(s.fl * dt, s.fr * dt, s.rl * dt, s.rr * dt) }
+    expect(o2.pose.theta).toBeCloseTo(PI / 2, EPS)
+    expect(o2.pose.x).toBeCloseTo(1.0, EPS)           // centre at (1, 0): ends at (1, -1) facing +y
+    expect(o2.pose.y).toBeCloseTo(-1.0, EPS)
+})
+
+test("pure pursuit", () => {
+    const path = [[0, 0], [2, 0], [2, 2]]
+    // On the path, heading along it: target straight ahead, no curvature.
+    const a = purePursuit(new Pose(0.5, 0, 0), path, 0.5)
+    expect(a.target[0]).toBeCloseTo(1.0, EPS)
+    expect(a.target[1]).toBeCloseTo(0.0, EPS)
+    expect(a.curvature).toBeCloseTo(0.0, EPS)
+    // Offset 0.3 to the right of the path: steer left. Target (0.5 + 0.4, 0); curvature 2 * 0.3 / 0.25.
+    const b = purePursuit(new Pose(0.5, -0.3, 0), path, 0.5)
+    expect(b.target[0]).toBeCloseTo(0.9, EPS)
+    expect(b.curvature).toBeCloseTo(2.4, EPS)
+    // Near the corner the look-ahead point is on the second segment.
+    const c = purePursuit(new Pose(1.8, 0, 0), path, 0.5)
+    expect(c.target[0]).toBeCloseTo(2.0, EPS)
+    expect(c.target[1]).toBeCloseTo(0.458257569495584, EPS)
+    expect(c.curvature).toBeGreaterThan(0.0)
+    // Closer to the end than the look-ahead: aim at the end.
+    const d = purePursuit(new Pose(2, 1.8, PI / 2), path, 0.5)
+    expect(d.target).toEqual([2.0, 2.0])
+    expect(d.distance).toBeCloseTo(0.2, EPS)
+    // Far from the path: fall back to the end point.
+    const e = purePursuit(new Pose(-5, -5, 0), path, 0.5)
+    expect(e.target).toEqual([2.0, 2.0])
+})

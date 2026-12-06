@@ -1,0 +1,24 @@
+// Driver test: 74HC595 on simulated chips (hc595.json) that shift bit by bit
+// and report their outputs at every latch: two cascaded chips on SPI (latch
+// = chip select PB2), then one chip on three plain pins. The chip is
+// write-only, so there is no "absent" case: nothing can tell.
+// boards: host
+// not on: bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hc595 from "mcu/drivers/hc595"
+
+const dev = mcu.spi({ cs: "PB2" })
+print("bad count", hc595.begin(dev, 0), hc595.begin(dev, 9))
+print("begin", hc595.begin(dev, 2), hc595.outputs())
+print("write", hc595.write(0, true), hc595.write(15, true), hc595.get(0), hc595.get(15), hc595.get(1))
+print("byte", hc595.writeByte(0, 0b10100101), hc595.getByte(0), hc595.getByte(1))
+// two changes, one latch
+print("together", hc595.set(8, true), hc595.set(15, false), hc595.update())
+print("fill", hc595.fill(0xFF))
+print("refused", hc595.write(16, true), hc595.write(-1, true), hc595.writeByte(2, 0), hc595.writeByte(0, 256), hc595.fill(-1), hc595.get(16), hc595.getByte(2))
+
+print("pins", hc595.beginPins(mcu.pin("PB0"), mcu.pin("PB1"), mcu.pin("PC0"), 1), hc595.outputs())
+print("write", hc595.write(7, true), hc595.write(0, true))
+print("byte", hc595.writeByte(0, 0x5A))
+print("refused", hc595.write(8, true), hc595.beginPins(mcu.pin("PB0"), mcu.pin("PB1"), mcu.pin("PC0"), 0))
+print("done")

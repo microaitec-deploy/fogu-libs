@@ -1,0 +1,47 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { TCS34725, dn40, mccamy, toRgb8 } from "../sensors/tcs34725.fg"
+
+// r = 1200, g = 1500, b = 900, c = 3400 at 50.4 ms, gain 4x. Expected values
+// computed independently from DN40 and McCamy's formula.
+test("DN40 lux and colour temperature", () => {
+    const x = dn40(1200, 1500, 900, 3400, 50.4, 4)
+    expect(x.ir).toBeCloseTo(100.0)
+    expect(x.colorTemperature).toBeCloseTo(4161.909090909091, 1.0e-6)
+    expect(x.lux).toBeCloseTo(1836.626984126984, 1.0e-6)
+    expect(mccamy(1200, 1500, 900)).toBeCloseTo(4220.943317599461, 1.0e-5)
+    expect(toRgb8(1200, 1500, 900, 3400)).toEqual([90, 113, 68])
+    expect(toRgb8(1, 1, 1, 0)).toEqual([0, 0, 0])
+})
+
+test("driver over the bus", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x29, new RegisterDevice())
+    c.set(0x92, 0x44)
+    c.set(0x93, 0x01)
+    c.setU16LE(0xB4, 3400).setU16LE(0xB6, 1200).setU16LE(0xB8, 1500).setU16LE(0xBA, 900)
+    let s = new TCS34725(bus)
+    expect(s.begin()?).toBe(0x44)
+    expect(c.get(0x80)).toBe(0x03)                  // PON | AEN
+    s.configure(50.4, 4)?
+    expect(c.get(0x81)).toBe(0xEB)                  // 256 - 21 cycles
+    expect(c.get(0x8F)).toBe(0x01)
+    expect(s.integrationMs()).toBeCloseTo(50.4)
+    expect(s.dataReady()?).toBe(true)
+    const m = s.read()?
+    expect([m.r, m.g, m.b, m.c]).toEqual([1200, 1500, 900, 3400])
+    expect(m.lux).toBeCloseTo(1836.626984126984, 1.0e-6)
+    expect(m.colorTemperature).toBeCloseTo(4161.909090909091, 1.0e-6)
+    s.disable()?
+    expect(c.get(0x80)).toBe(0x00)
+    const [_, err] = s.configure(50, 2)
+    expect(err).toBeError()
+    return nil
+})
+
+test("unknown id", () => {
+    let bus = new MockI2C()
+    bus.attach(0x29, new RegisterDevice())
+    const [_, err] = new TCS34725(bus).begin()
+    expect(err.message).toBe("tcs34725: unexpected id 0x00")
+})

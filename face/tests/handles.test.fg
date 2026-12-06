@@ -1,0 +1,46 @@
+// Native handles: lifetime, release and the library lookup.
+import { test, expect } from "fogu:test"
+import face from "../main.fg"
+
+test("the native library is found", () => {
+    expect(face.load()).toBe(true)
+    expect(face.libraryPath()).toContain("fogu_face")
+})
+
+test("free() releases a database", () => {
+    const before = face.handles()
+    const a = face.db()
+    const b = face.db({ threshold: 0.5 })
+    expect(face.handles()).toBe(before + 2)
+    a.free()
+    b.close()
+    b.free()
+    expect(face.handles()).toBe(before)
+    expect(a.handle()).toBe(0)
+})
+
+test("fields follow every change", () => {
+    const db = face.db()
+    db.add("ana", [1, 0])?
+    db.add("bob", [0, 1])?
+    expect(db.size).toBe(2)
+    expect(db.names).toEqual(["ana", "bob"])
+    db.remove("bob")
+    expect(db.names).toEqual(["ana"])
+    expect(db.toString()).toBe("<FaceDb size=1 threshold=0.363>")
+    db.free()
+})
+
+test("detection and comparisons create no handles", () => {
+    const before = face.handles()
+    face.detect(Fogu.asset("tests/fixtures/solvay.jpg"))?
+    face.compare([1, 0], [1, 1])?
+    expect(face.handles()).toBe(before)
+})
+
+test("freeAll() releases everything", () => {
+    face.db()
+    face.db()
+    face.freeAll()
+    expect(face.handles()).toBe(0)
+})

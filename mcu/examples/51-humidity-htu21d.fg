@@ -1,0 +1,24 @@
+// 51 - HTU21D / SHT21 / Si7021 temperature and humidity sensor.
+// Wiring: VIN to 3.3 V (the bare chips take at most 3.6 V), GND, SDA, SCL (address 0x40).
+import mcu from "mcu"
+import htu21d from "mcu/drivers/htu21d"
+
+const bus = mcu.i2c()
+mcu.delay(15ms)                               // the sensor wants 15 ms after power-up
+if !htu21d.begin(bus) {
+    print("no HTU21D at 0x40: check the wiring")
+}
+
+loop {
+    if htu21d.read() {
+        // 2469 = 24.69 C, 3234 = 32.34 %
+        print(htu21d.temperature(), "x 0.01 C ", htu21d.humidity(), "x 0.01 %")
+    } else {
+        print("read failed")
+    }
+    const reg = htu21d.userRegister()
+    if reg >= 0 && (reg & 0x40) != 0 {
+        print("the sensor's supply is below 2.25 V")
+    }
+    mcu.delay(2s)
+}

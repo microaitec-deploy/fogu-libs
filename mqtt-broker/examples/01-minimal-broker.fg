@@ -1,0 +1,46 @@
+// 01 — A minimal MQTT broker that any MQTT client can use.
+//
+//   fogu examples/01-minimal-broker.fg          serve on 0.0.0.0:1883 until Ctrl+C
+//   fogu examples/01-minimal-broker.fg --demo   connect a client, exchange messages, stop
+//
+// While it serves, try any client:
+//   mosquitto_sub -h 127.0.0.1 -t 'demo/#' -v
+//   mosquitto_pub -h 127.0.0.1 -t demo/hello -m world
+import mqttd from "mqtt-broker"
+import mqtt from "fogu:mqtt"
+
+const demo = Fogu.args.contains("--demo")
+let addr = "0.0.0.0:1883"          // every interface, the standard MQTT port
+if demo {
+    addr = "127.0.0.1:0"           // port 0: any free port (b.port tells which)
+}
+const b = mqttd.start({ tcp: addr })?
+
+if !demo {
+    print(`MQTT broker listening on ${b.tcp} — Ctrl+C to stop`)
+    Fogu.signal.wait()             // serve until Ctrl+C / SIGTERM
+    b.close()
+    Fogu.exit(0)
+}
+
+print("demo broker started on a free port")
+
+// --demo: a regular MQTT client (fogu:mqtt over TCP) talks to the broker
+const client = mqtt.connect(b.url, { clientId: "demo-client" })?
+client.subscribe("demo/#", { qos: 1 })?
+// fogu:mqtt's subscribe() returns before the broker has processed it: wait for it
+while b.stats().subscriptions == 0 {
+    Fogu.sleep(5ms)
+}
+client.publish("demo/hello", "world", { qos: 1 })?
+client.publish("demo/count", "42")?
+for i in 0..2 {
+    const m = client.next(2s)
+    print("received:", m.topic, m.data, "qos", m.qos)
+}
+print("clients:", b.clients().map((c) => `${c.clientId} (${c.transport}, MQTT v${c.version})`))
+const s = b.stats()
+print("stats: in", s.messagesIn, "out", s.messagesOut, "connections", s.connections)
+client.close()
+b.close()
+print("stopped")

@@ -1,0 +1,30 @@
+// 12. Events instead of polling: a handler runs on each button press
+// (debounced, through the pin's interrupt) and another every second, while
+// the main loop blinks the LED. Handlers are plain functions or () => { … }
+// without parameters; they run inside mcu.delay(...) and mcu.poll(), never in
+// the middle of a statement, so shared variables stay consistent.
+//
+//   fogu mcu run examples/12-events.fg     (NUCLEO: press B1, watch the console)
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+let presses = 0
+let seconds = 0
+
+fn tick() {
+    seconds += 1
+    print(`${seconds} s, ${presses} presses`)
+}
+
+mcu.button().onPress(() => {
+    presses += 1
+    print(`press ${presses} at ${mcu.millis()} ms`)
+})
+mcu.every(1s, tick)
+
+print("press the button")
+loop {
+    led.toggle()
+    mcu.delay(250ms)           // the handlers run while waiting
+}

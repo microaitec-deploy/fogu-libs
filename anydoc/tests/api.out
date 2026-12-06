@@ -1,0 +1,44 @@
+| a | b |
+| --- | --- |
+| 1 | 2 |
+
+| x | y |
+| --- | --- |
+| 1 | 2 |
+
+Hello **RTF**
+
+buffer docx
+# Quarterly report
+excel csv nil csv
+doc docx docm odt rtf epub pdf ppt pps pot pptx pptm ppsx ppsm odp xlsx xlsm xlsb xls ods csv
+pptx nil true false
+  doc doc
+  docx docx,docm
+  odt odt
+  rtf rtf
+  epub epub
+  pdf pdf
+  ppt ppt,pps,pot
+  pptx pptx,pptm,ppsx,ppsm
+  odp odp
+  excel xlsx,xlsm,xlsb,xls
+  ods ods
+  csv csv
+| name | qty | price |
+nil io
+malformed anydoc: fixtures/corrupt.docx: malformed document: unparseable xml: syntax error: tag not closed: `>` not found before end of input
+unsupported anydoc: <bytes>: unrecognized content: name the format ({ format: "csv" }) or the file name
+malformed
+unsupported
+malformed
+nil io
+docx 1 image/png word/media/dot.png 69 buffer
+PNG
+sample-0.png true false
+0
+pdf 0 Hello PDF A second line of text.
+report-0.png
+sample.csv=true sample.docx=true sample.epub=true sample.odt=true sample.pdf=true sample.pptx=true sample.rtf=true sample.xlsx=true
+pending 0
+false Plain text and **bold** and *italic*.

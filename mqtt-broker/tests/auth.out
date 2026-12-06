@@ -1,0 +1,16 @@
+anonymous: true
+wrong password: true
+unknown user: true
+rejected: 3
+clients: [k1(dev), screen(viewer)]
+seen: sensors/k1/temp cmd/reboot nil
+viewer subscriptions: [sensors/#]
+viewer got: sensors/k1/temp nil
+auth hook: bad token nope
+[connect error: bad user name or password]
+auth hook: good token abc123
+[connected]
+users are checked first (no hook call): [connected]
+auth hook: good token abc123
+[connected]
+intercepted: upper/done HELLO plain same nil

@@ -1,0 +1,30 @@
+// Find groups in unlabeled data with k-means, after scaling the features.
+import np from "datascience/array"
+import df from "datascience/dataframe"
+import ml from "datascience/ml"
+
+// customers: yearly spend (€) and visits per month — very different scales
+const customers = df.frame({
+    id: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    spend: [120, 150, 130, 2400, 2600, 2550, 900, 950, 1000],
+    visits: [1, 2, 1, 3, 4, 3, 12, 14, 13],
+})
+const X = customers.array("spend", "visits")
+
+// standardize each column to mean 0, std 1 so `spend` does not dominate
+const scaler = ml.scaler(X)
+print("column means:", np.array(scaler.mean).round(2).toList())
+const scaled = scaler.transform(X)
+
+const km = ml.train("kmeans", scaled, nil, { k: 3, seed: 3 })?
+const groups = km.predict(scaled)?
+const labeled = customers.withColumn("group", groups)
+print(labeled.toString())
+
+// describe each group
+const summary = labeled.groupBy("group", { customers: ["id", "count"], spend: "mean", visits: "mean" })
+print(summary.sort("spend").toString())
+
+// min-max scaling maps each column to 0..1
+const mm = ml.scaler(X, { method: "minmax" })
+print("customer 7 in 0..1:", np.array(mm.transform([[900, 12]])).round(3).toList())

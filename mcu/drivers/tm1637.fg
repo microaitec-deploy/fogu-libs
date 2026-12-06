@@ -1,0 +1,353 @@
+// mcu/drivers/tm1637 — the 4-digit 7-segment LED display modules with a
+// TM1637 chip (the "clock" modules with a colon in the middle, pins CLK and
+// DIO). The chip's two-wire protocol looks like I2C but is not (no address,
+// the low bit first): the driver makes it with two plain pins, any two.
+//
+//   import mcu from "mcu"
+//   import tm1637 from "mcu/drivers/tm1637"
+//
+//   if !tm1637.begin(mcu.pin("D2"), mcu.pin("D3")) {     // CLK, DIO
+//       print("no display")
+//   }
+//   tm1637.number(-42)                 // -999..9999, right aligned
+//   tm1637.clock(12, 34, true)         // "12:34", the colon on
+//   tm1637.brightness(2)               // 0 (dim) .. 7 (the default)
+//   tm1637.raw(0x76, 0x79, 0x38, 0x3F) // own segments: "HELO"
+//
+// Segments of a digit: bit 0 = a (top), then clockwise b, c, d (bottom), e,
+// f, and bit 6 = g (the middle bar). Bit 7 of the second digit is the colon
+// on the clock modules; on modules with decimal points bit 7 of each digit
+// is its point.
+//
+// Protocol (TM1637 datasheet): start = DIO falls while CLK is high; each byte
+// goes low bit first, DIO changing while CLK is low and taken by the chip on
+// the rising edge; after the eighth bit the chip pulls DIO low for one more
+// clock to acknowledge; stop = DIO rises while CLK is high. A change of the
+// display is two transfers: 0x40 (write data, the address counts up), then
+// 0xC0 (address 0) and the four digits. 0x88 + brightness turns the display
+// on, 0x80 turns it off.
+//
+// Wiring and speed: both lines are driven as open-drain lines, as the
+// TM1637's own DIO output is: low by the pin, high by a pull-up (the pin's
+// own and the ones on the module). Many modules also have a capacitor on
+// each line, which makes a rising edge slow, so the driver waits 100 µs
+// between edges, as the Arduino TM1637Display library does (bitDelay()
+// changes it; the TM1637 itself is specified for clocks of hundreds of kHz).
+// A change of the display then takes about 20 ms, during which the program
+// waits. On a 3.3 V board power the module from 3.3 V: its pull-ups go to its
+// supply.
+//
+// The answer of every function is whether the chip acknowledged every byte:
+// false means no display answers (not connected, CLK and DIO swapped, no
+// power). The chip's key scanning and the 6-digit modules are not covered.
+// One display (begin() selects it).
+
+import mcu from "mcu"
+
+// The segments of the digits 0..9 and A, b, C, d, E, F.
+const DIGITS = mcu.table([0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71])
+// The middle bar alone, nothing, and the colon / decimal point.
+export const MINUS = 0x40
+export const BLANK = 0x00
+export const DOT = 0x80
+
+let clk: pin = nil
+let dio: pin = nil
+let ready = false
+// the wait between two edges in µs, the brightness 0..7, display on
+let waitUs: uint16 = 100
+let level: uint8 = 7
+let lit = true
+// the segments of the four digits, left to right
+let s0: uint8 = 0
+let s1: uint8 = 0
+let s2: uint8 = 0
+let s3: uint8 = 0
+
+// A line is pulled low by the pin or left to the pull-ups: never driven high.
+fn clkLow() {
+    clk.low()
+    clk.output()
+}
+
+fn clkHigh() {
+    clk.inputPullUp()
+}
+
+fn dioLow() {
+    dio.low()
+    dio.output()
+}
+
+fn dioHigh() {
+    dio.inputPullUp()
+}
+
+// Start: DIO falls while CLK is high (both are high between transfers).
+fn start() {
+    dioLow()
+    mcu.delayUs(waitUs)
+}
+
+// Stop: DIO rises while CLK is high.
+fn stop() {
+    dioLow()
+    mcu.delayUs(waitUs)
+    clkHigh()
+    mcu.delayUs(waitUs)
+    dioHigh()
+    mcu.delayUs(waitUs)
+}
+
+// One byte, low bit first, and the chip's acknowledge: true when it pulled
+// DIO low during the ninth clock.
+fn send(b: int): bool {
+    for i in 0..8 {
+        clkLow()
+        mcu.delayUs(waitUs)
+        if ((b >> i) & 1) != 0 {
+            dioHigh()
+        } else {
+            dioLow()
+        }
+        mcu.delayUs(waitUs)
+        clkHigh()
+        mcu.delayUs(waitUs)
+    }
+    // the chip pulls DIO low from this falling edge to the next one
+    clkLow()
+    dioHigh()
+    mcu.delayUs(waitUs)
+    clkHigh()
+    mcu.delayUs(waitUs)
+    const ack = !dio.read()
+    if ack {
+        // hold the line low while the chip lets go of it
+        dioLow()
+    }
+    mcu.delayUs(waitUs)
+    clkLow()
+    mcu.delayUs(waitUs)
+    return ack
+}
+
+// A transfer of one command byte.
+fn command(b: int): bool {
+    start()
+    const ok = send(b)
+    stop()
+    return ok
+}
+
+// Sends the four digits. False when a byte was not acknowledged.
+fn show(): bool {
+    if !ready {
+        return false
+    }
+    // write data to the display, the address counting up
+    let ok = command(0x40)
+    start()
+    // address 0, then the digits
+    if !send(0xC0) {
+        ok = false
+    }
+    if !send(s0) {
+        ok = false
+    }
+    if !send(s1) {
+        ok = false
+    }
+    if !send(s2) {
+        ok = false
+    }
+    if !send(s3) {
+        ok = false
+    }
+    stop()
+    return ok
+}
+
+// Sends the brightness and whether the display is on.
+fn control(): bool {
+    if !ready {
+        return false
+    }
+    if lit {
+        return command(0x88 | level)
+    }
+    return command(0x80 | level)
+}
+
+fn put(pos: int, seg: int) {
+    if pos == 0 {
+        s0 = seg
+    } else if pos == 1 {
+        s1 = seg
+    } else if pos == 2 {
+        s2 = seg
+    } else {
+        s3 = seg
+    }
+}
+
+// Takes the pins wired to CLK and DIO, blanks the display and turns it on at
+// full brightness (7). False when the chip does not acknowledge: no display
+// (the functions below then answer false too).
+export fn begin(clock: pin, data: pin): bool {
+    clk = clock
+    dio = data
+    clkHigh()
+    dioHigh()
+    mcu.delayUs(waitUs)
+    s0 = 0
+    s1 = 0
+    s2 = 0
+    s3 = 0
+    level = 7
+    lit = true
+    ready = true
+    if !show() {
+        return false
+    }
+    return control()
+}
+
+// The wait between two edges of the lines, 1..1000 µs (100 by default; a
+// module without capacitors on its lines works with less). False outside that.
+export fn bitDelay(us: int): bool {
+    if us < 1 || us > 1000 {
+        return false
+    }
+    waitUs = us
+    return true
+}
+
+// The segments of a hexadecimal digit 0..15 ("0".."9", "A", "b", "C", "d", "E",
+// "F"); 0 (blank) for any other number.
+export fn glyph(v: int): int {
+    if v < 0 || v > 15 {
+        return 0
+    }
+    return DIGITS[v]
+}
+
+// Shows four digits given as segments (0..255 each, left to right). False
+// when one is outside 0..255 (nothing changes) or the chip does not answer.
+export fn raw(a: int, b: int, c: int, d: int): bool {
+    if a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255 {
+        return false
+    }
+    s0 = a
+    s1 = b
+    s2 = c
+    s3 = d
+    return show()
+}
+
+// Sets the segments (0..255) of one digit, 0 (left) .. 3 (right), and leaves
+// the others. False for another position or value, or when the chip does not answer.
+export fn digit(pos: int, seg: int): bool {
+    if pos < 0 || pos > 3 || seg < 0 || seg > 255 {
+        return false
+    }
+    put(pos, seg)
+    return show()
+}
+
+// Shows a number from -999 to 9999, right aligned, the colon off. False
+// outside that range (nothing changes) or when the chip does not answer.
+export fn number(n: int): bool {
+    if n < -999 || n > 9999 {
+        return false
+    }
+    let v = n
+    if v < 0 {
+        v = -v
+    }
+    s0 = 0
+    s1 = 0
+    s2 = 0
+    s3 = 0
+    let pos = 3
+    loop {
+        put(pos, DIGITS[v % 10])
+        v = v / 10
+        pos -= 1
+        if v == 0 {
+            break
+        }
+    }
+    if n < 0 {
+        // at most three digits were written: pos is 0..2
+        put(pos, MINUS)
+    }
+    return show()
+}
+
+// Shows two numbers of two digits each, 0..99, with leading zeros, and the
+// colon between them on or off: hours and minutes, minutes and seconds.
+// False outside 0..99 (nothing changes) or when the chip does not answer.
+export fn clock(left: int, right: int, colon: bool): bool {
+    if left < 0 || left > 99 || right < 0 || right > 99 {
+        return false
+    }
+    s0 = DIGITS[left / 10]
+    s1 = DIGITS[left % 10]
+    if colon {
+        s1 = s1 | DOT
+    }
+    s2 = DIGITS[right / 10]
+    s3 = DIGITS[right % 10]
+    return show()
+}
+
+// Shows a number from 0 to 0xFFFF as four hexadecimal digits. False outside
+// that range (nothing changes) or when the chip does not answer.
+export fn hex(n: int): bool {
+    if n < 0 || n > 0xFFFF {
+        return false
+    }
+    s0 = DIGITS[(n >> 12) & 15]
+    s1 = DIGITS[(n >> 8) & 15]
+    s2 = DIGITS[(n >> 4) & 15]
+    s3 = DIGITS[n & 15]
+    return show()
+}
+
+// Turns the colon (bit 7 of the second digit) on or off and leaves the
+// digits. False when the chip does not answer.
+export fn colon(on: bool): bool {
+    if on {
+        s1 = s1 | DOT
+    } else {
+        s1 = s1 & 0x7F
+    }
+    return show()
+}
+
+// Blanks the four digits (the display stays on). False when the chip does not answer.
+export fn clear(): bool {
+    s0 = 0
+    s1 = 0
+    s2 = 0
+    s3 = 0
+    return show()
+}
+
+// The brightness, 0 (dimmest, still lit) .. 7 (the default); also turns the
+// display on. False outside 0..7 (nothing changes) or when the chip does not answer.
+export fn brightness(b: int): bool {
+    if b < 0 || b > 7 {
+        return false
+    }
+    level = b
+    lit = true
+    return control()
+}
+
+// Turns the display off (false) or on again (true); the digits and the
+// brightness stay. False when the chip does not answer.
+export fn power(on: bool): bool {
+    lit = on
+    return control()
+}

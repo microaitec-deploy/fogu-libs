@@ -1,0 +1,34 @@
+// Driver test: AT24C EEPROMs on simulated memories (at24c.json): an AT24C32
+// at 0x57 (32-byte pages, 5 ms write cycle), an AT24C256 at 0x56 (64-byte
+// pages), one at 0x50 whose write cycle never ends, and nothing at 0x51.
+// The simulated EEPROM exists only in the host simulator.
+// boards: host
+import mcu from "mcu"
+import at24c from "mcu/drivers/at24c"
+
+const bus = mcu.i2c()
+print("begin", at24c.begin(bus, 0x57, 4096, 32), at24c.size())
+const head = at24c.read(0, 4)
+print("read", head.len(), head.text(), at24c.readByte(4095), at24c.readByte(4096))
+print("byte", at24c.writeByte(100, 0xA5), at24c.readByte(100))
+
+// 32 bytes 0x80..0x9F
+let pat = mcu.bytes(0)
+for i in 0..32 {
+    pat.push(0x80 + i)
+}
+// from 20: 12 bytes to the end of the page, then 20; from 64: a whole page, as 30 + 2
+print("write", at24c.write(20, pat), at24c.write(64, pat))
+print("read back", at24c.read(20, 32) == pat, at24c.read(64, 32) == pat)
+const tail = at24c.read(4092, 4)
+print("end", tail.len(), tail[3])
+print("out of range", at24c.read(4090, 7).len(), at24c.read(0, 33).len(), at24c.read(-1, 1).len(), at24c.read(0, 0).len(), at24c.write(4095, [1, 2]), at24c.write(-1, [1]), at24c.writeByte(4096, 1), at24c.writeByte(0, 256), at24c.writeByte(0, -1))
+
+// 64-byte pages: the last 32 bytes of an AT24C256 go as 30 + 2 (the frame limit)
+print("at24c256", at24c.begin(bus, 0x56, 32768, 64), at24c.write(32736, pat), at24c.read(32736, 32) == pat)
+
+// a write cycle that does not end: write() gives up after WRITE_TIMEOUT_MS
+print("timeout", at24c.begin(bus, 0x50, 4096, 32), at24c.writeByte(0, 1), at24c.ready())
+print("absent", at24c.begin(bus, 0x51, 4096, 32), at24c.read(0, 1).len(), at24c.readByte(0), at24c.writeByte(0, 1))
+print("bad begin", at24c.begin(bus, 0x57, 0, 32), at24c.begin(bus, 0x57, 65537, 32), at24c.begin(bus, 0x57, 4096, 0), at24c.size())
+print("done")

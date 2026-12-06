@@ -1,0 +1,25 @@
+// 50 - BMP180 / BMP085 barometer: temperature, pressure and altitude.
+// Wiring: VIN to 3.3 V (the bare chip takes at most 3.6 V; most modules have a
+// regulator and also take 5 V), GND, SDA, SCL (address 0x77).
+// The chip has no floats: values are ints in small units.
+import mcu from "mcu"
+import bmp180 from "mcu/drivers/bmp180"
+import bme280 from "mcu/drivers/bme280"       // only for altitudeOf()
+
+const bus = mcu.i2c()
+if !bmp180.begin(bus) {
+    print("no BMP180 at 0x77: check the wiring")
+}
+bmp180.oversampling(3)                        // 8 samples per pressure: least noise, 31 ms per read
+
+loop {
+    if bmp180.read() {
+        const t = bmp180.temperature()        // 2150 = 21.50 C
+        const p = bmp180.pressure()           // 100656 Pa = 1006.56 hPa
+        const a = bme280.altitudeOf(p, 101325)    // decimetres above the 1013.25 hPa level
+        print(t, "x 0.01 C ", p, "Pa ", a / 10, "m")
+    } else {
+        print("read failed")
+    }
+    mcu.delay(2s)
+}

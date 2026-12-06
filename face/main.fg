@@ -1,0 +1,87 @@
+// face — face detection and recognition for Fogu, on a native Rust core
+// reached through fogu:ffi (the old built-in `fogu:face` module).
+//
+//   import face from "face"
+//
+//   const found = face.detect("team.jpg")?            // [{ x, y, width, height, score }]
+//   const a = face.embedding("ana-1.jpg")?            // the largest face
+//   const b = face.embedding("ana-2.jpg")?
+//   print(face.compare(a, b)?)                        // { same: true, similarity: 0.71 }
+//
+//   const db = face.db()
+//   db.add("ana", "ana-1.jpg")?
+//   print(db.identify("unknown.jpg")?)                // { name: "ana", similarity: 0.68 } or nil
+//
+// - detection: SeetaFace (rustface); the model is embedded in the native library;
+// - recognition: 128-number embeddings from the SFace ONNX model (OpenCV Zoo,
+//   Apache-2.0) run by tract; downloaded once to `$FOGU_HOME/models` (or given
+//   with `face.useModel(path)` / `FOGU_FACE_MODEL`).
+//
+// Images: a path, a buffer with an encoded image (PNG, JPEG, WebP, GIF, BMP,
+// ICO, TIFF) or a fogu:image Image.
+
+import native from "./_native.fg"
+import { invoke, toImage, toBuffer } from "./_objects.fg"
+
+fn call(name, xs) {
+    return invoke("face." + name, xs)
+}
+
+// detect(image, { minSize = 40, threshold = 2.0, step = 4 }) → list · error —
+// `[{ x, y, width, height, score }]`, largest first.
+export fn detect(...xs) { return call("detect", xs) }
+
+// crop(image, face?, { margin = 0.2, size }) → Image · error — a fogu:image
+// Image of the face (the largest face when none is given).
+export fn crop(...xs) {
+    return toImage(call("crop", xs)?)
+}
+
+// cropBytes(image, face?, { margin = 0.2, size, format = "png" }) → buffer · error —
+// the crop encoded (png jpg webp bmp gif tiff ico), without going through fogu:image.
+export fn cropBytes(...xs) {
+    return toBuffer(call("crop", xs)?)
+}
+
+// embedding(image, face?) → list · error — 128 numbers; no face found is an error value.
+// (The old `face.embed`: `embed` is a Fogu keyword and cannot name an export.)
+export fn embedding(...xs) { return call("embed", xs) }
+
+// embedAll(image, detectOptions?) → list · error — `[{ face, embedding }]` for every face.
+export fn embedAll(...xs) { return call("embedAll", xs) }
+
+// compare(a, b, { threshold }) → { similarity, same } · error — embeddings, images or paths.
+export fn compare(...xs) { return call("compare", xs) }
+
+// similarity(a, b) → float · error — the cosine similarity of two embeddings, images or paths.
+export fn similarity(...xs) { return call("similarity", xs) }
+
+// db({ threshold }) → FaceDb — add, identify, remove, save, load; fields names, size, threshold.
+export fn db(...xs) { return call("db", xs) }
+
+// download({ timeout = 600 }) → str · error — the model path; downloads the
+// recognition model now instead of on the first embed (timeout in seconds).
+export fn download(...xs) { return call("download", xs) }
+
+// useModel(path) → nil · error — a local SFace-compatible ONNX model
+// (input 1x3x112x112, output 128).
+export fn useModel(...xs) { return call("useModel", xs) }
+
+// modelPath() → str — where the recognition model is (or will be downloaded); no download.
+export fn modelPath() { return call("modelPath", []) }
+
+// cosine similarity above which two faces are the same person (SFace)
+export const threshold = 0.363
+export const version = "0.1.0"
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (face databases) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", []) }

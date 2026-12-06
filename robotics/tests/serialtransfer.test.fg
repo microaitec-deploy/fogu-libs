@@ -1,0 +1,90 @@
+import { test, expect } from "fogu:test"
+import { pack, stuff, unstuff, crc, Parser, Writer, Reader } from "../protocols/serialtransfer.fg"
+
+// Expected packets come from an independent Python port of the Arduino
+// library (Packet::constructPacket + PacketCRC, polynomial 0x9B).
+test("packets match the reference implementation", () => {
+    const [a, e1] = pack("hello")
+    expect(e1).toBeNil()
+    expect(a.hex()).toBe("7e00ff0568656c6c6fcd81")
+    const [b, e2] = pack([1, 0x7E, 2, 3, 0x7E, 0x7E, 9], 5)
+    expect(e2).toBeNil()
+    expect(b.hex()).toBe("7e05010701030203010009cd81")
+})
+
+test("stuffing removes every start byte and is reversible", () => {
+    const s = stuff([0x7E, 0x7E, 1, 0x7E])
+    expect(s[0]).toBe(0)
+    expect(s[1]).toEqual([1, 2, 1, 0])
+    const [back, err] = unstuff(s[1], s[0])
+    expect(err).toBeNil()
+    expect(back).toEqual([0x7E, 0x7E, 1, 0x7E])
+    expect(stuff([1, 2])).toEqual([0xFF, [1, 2]])
+    const [_x, bad] = unstuff([5, 1], 0)
+    expect(bad).toBeError()
+    expect(crc([])).toBe(0)
+})
+
+test("typed writer / reader, little-endian", () => {
+    let w = new Writer()
+    w.f32(21.5).u16(1013).i16(-7).str("ok")
+    expect(w.size()).toBe(10)
+    const [p, err] = pack(w.bytes(), 3)
+    expect(err).toBeNil()
+    expect(p.hex()).toBe("7e03ff0a0000ac41f503f9ff6f6bf281")
+
+    let all = new Writer()
+    all.u8(200).i8(-3).u32(4000000000).i32(-123456).f64(3.141592653589793).bool(true).bool(false)
+    let r = new Reader(all.bytes())
+    expect(r.u8()).toBe(200)
+    expect(r.i8()).toBe(-3)
+    expect(r.u32()).toBe(4000000000)
+    expect(r.i32()).toBe(-123456)
+    expect(r.f64()).toBe(3.141592653589793)
+    expect(r.bool()).toBe(true)
+    expect(r.bool()).toBe(false)
+    expect(r.remaining()).toBe(0)
+})
+
+test("parser: chunked stream, noise, bad crc, bad stop byte", () => {
+    let rx = new Parser()
+    const [p1, _e1] = pack([1, 0x7E, 2, 3, 0x7E, 0x7E, 9], 5)
+    const [p2, _e2] = pack("hello", 9)
+    let corrupt = p2.copy()
+    corrupt[5] = 0x00
+    let noStop = p2.copy()
+    noStop[len(noStop) - 1] = 0x00
+    const wire = bytes([0x55, 0xAA]).concat(p1, corrupt, noStop, [0x7E, 1, 0xFF, 0], p2)
+    let got = []
+    let i = 0
+    while i < len(wire) {
+        let end = i + 5
+        if end > len(wire) { end = len(wire) }
+        for p in rx.feed(wire.slice(i, end)) { got.push(p) }
+        i = end
+    }
+    expect(got).toHaveLength(2)
+    expect(got[0].id).toBe(5)
+    expect(got[0].payload.toList()).toEqual([1, 0x7E, 2, 3, 0x7E, 0x7E, 9])
+    expect(got[1].id).toBe(9)
+    expect(got[1].payload.text()).toBe("hello")
+    expect(rx.packets).toBe(2)
+    expect(rx.crcErrors).toBe(1)
+    expect(rx.stopErrors).toBe(1)
+    expect(rx.payloadErrors).toBe(1)
+})
+
+test("payload limits", () => {
+    const [_a, e1] = pack([])
+    expect(e1).toBeError()
+    let big = []
+    for i in 0..255 { big.push(0x7E) }
+    const [_b, e2] = pack(big)
+    expect(e2).toBeError()
+    const [ok, e3] = pack(big.slice(0, 254), 1)
+    expect(e3).toBeNil()
+    expect(len(ok)).toBe(260)
+    expect(ok.slice(4, 258).includes(0x7E)).toBe(false)
+    let got = new Parser().feed(ok)
+    expect(got[0].payload.toList()).toEqual(big.slice(0, 254))
+})

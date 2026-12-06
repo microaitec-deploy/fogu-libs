@@ -1,0 +1,188 @@
+// robotics/displays/ssd1306 — SSD1306 OLED (128x64, 128x32, 96x16, 64x48) over
+// I2C, and the SH1106 (1.3" 128x64) variant.
+//
+// The driver owns a `Framebuffer` (`oled.fb`): draw on it, then `show()`.
+// Every I2C message starts with a control byte: 0x00 before commands, 0x40
+// before display data.
+//
+//   import { SSD1306 } from "robotics/displays/ssd1306"
+//   let oled = new SSD1306(bus, 128, 64)       // address 0x3C
+//   oled.begin()?
+//   oled.fb.text("Hello", 0, 0)
+//   oled.fb.rect(0, 16, 128, 48)
+//   oled.show()?
+//
+// SH1106: `new SSD1306(bus, 128, 64, 0x3C, { sh1106: true })` (page
+// addressing, 132-column RAM with the panel centred at column 2).
+
+import { I2CDevice } from "../core/bus.fg"
+import { Framebuffer } from "./framebuffer.fg"
+
+export const SET_CONTRAST = 0x81
+export const DISPLAY_ALL_ON_RESUME = 0xA4
+export const DISPLAY_ALL_ON = 0xA5
+export const NORMAL_DISPLAY = 0xA6
+export const INVERT_DISPLAY = 0xA7
+export const DISPLAY_OFF = 0xAE
+export const DISPLAY_ON = 0xAF
+export const SET_DISPLAY_OFFSET = 0xD3
+export const SET_COM_PINS = 0xDA
+export const SET_VCOM_DETECT = 0xDB
+export const SET_DISPLAY_CLOCK_DIV = 0xD5
+export const SET_PRECHARGE = 0xD9
+export const SET_MULTIPLEX = 0xA8
+export const SET_START_LINE = 0x40
+export const MEMORY_MODE = 0x20
+export const COLUMN_ADDR = 0x21
+export const PAGE_ADDR = 0x22
+export const COM_SCAN_INC = 0xC0
+export const COM_SCAN_DEC = 0xC8
+export const SEG_REMAP = 0xA0
+export const CHARGE_PUMP = 0x8D
+export const DEACTIVATE_SCROLL = 0x2E
+export const ACTIVATE_SCROLL = 0x2F
+export const SCROLL_RIGHT = 0x26
+export const SCROLL_LEFT = 0x27
+
+export struct SSD1306 {
+    dev = nil
+    fb = nil
+    width = 128
+    height = 64
+    sh1106 = false
+    externalVcc = false
+    columnOffset = 0
+    chunk = 31            // data bytes per I2C message (plus the control byte)
+    rotated = false
+
+    // opts: { sh1106, externalVcc, columnOffset, chunk }
+    new(bus, width: int = 128, height: int = 64, addr: int = 0x3C, opts = nil) {
+        this.dev = new I2CDevice(bus, addr)
+        this.width = width
+        this.height = height
+        this.fb = new Framebuffer(width, height)
+        const o = opts ?? {}
+        this.sh1106 = o.sh1106 ?? false
+        this.externalVcc = o.externalVcc ?? false
+        this.chunk = o.chunk ?? 31
+        if this.sh1106 {
+            this.columnOffset = o.columnOffset ?? 2
+        } else {
+            this.columnOffset = o.columnOffset ?? 0
+        }
+    }
+
+    // Sends command bytes (one message, control byte 0x00).
+    command(data) {
+        let list = data
+        if typeof(data) == "int" { list = [data] }
+        return this.dev.write([0x00].concat(list))
+    }
+
+    // The power-up sequence of the datasheet's application note.
+    begin() {
+        let comPins = 0x12                    // alternative COM pin configuration
+        let contrast = 0xCF
+        if this.height == 32 || this.height == 16 {
+            comPins = 0x02                    // sequential
+            contrast = 0x8F
+        }
+        let chargePump = 0x14                 // enable the internal DC/DC
+        let precharge = 0xF1
+        if this.externalVcc {
+            chargePump = 0x10
+            precharge = 0x22
+            contrast = 0x9F
+        }
+        this.command([DISPLAY_OFF])?
+        this.command([SET_DISPLAY_CLOCK_DIV, 0x80])?
+        this.command([SET_MULTIPLEX, this.height - 1])?
+        this.command([SET_DISPLAY_OFFSET, 0x00])?
+        this.command([SET_START_LINE])?
+        this.command([CHARGE_PUMP, chargePump])?
+        if !this.sh1106 { this.command([MEMORY_MODE, 0x00])? }       // horizontal addressing
+        this.command([SEG_REMAP + 1])?
+        this.command([COM_SCAN_DEC])?
+        this.command([SET_COM_PINS, comPins])?
+        this.command([SET_CONTRAST, contrast])?
+        this.command([SET_PRECHARGE, precharge])?
+        this.command([SET_VCOM_DETECT, 0x40])?
+        this.command([DISPLAY_ALL_ON_RESUME])?
+        this.command([NORMAL_DISPLAY])?
+        if !this.sh1106 { this.command([DEACTIVATE_SCROLL])? }
+        this.command([DISPLAY_ON])?
+        return nil
+    }
+
+    // Sends the framebuffer to the display RAM.
+    show() {
+        const w = this.width
+        const pages = this.fb.pages
+        if this.sh1106 {
+            for p in 0..pages {
+                const col = this.columnOffset
+                this.command([0xB0 + p, col % 16, 0x10 + col / 16])?
+                this.sendData(this.fb.buf.slice(p * w, (p + 1) * w))?
+            }
+            return nil
+        }
+        this.command([COLUMN_ADDR, this.columnOffset, this.columnOffset + w - 1])?
+        this.command([PAGE_ADDR, 0, pages - 1])?
+        return this.sendData(this.fb.buf)
+    }
+
+    sendData(data) {
+        const n = len(data)
+        let at = 0
+        while at < n {
+            let end = at + this.chunk
+            if end > n { end = n }
+            this.dev.write([0x40].concat(data.slice(at, end).toList()))?
+            at = end
+        }
+        return nil
+    }
+
+    // 0..255.
+    setContrast(value: int) { return this.command([SET_CONTRAST, value % 256]) }
+
+    // Inverts the panel (the RAM is untouched).
+    invert(on: bool = true) {
+        if on { return this.command([INVERT_DISPLAY]) }
+        return this.command([NORMAL_DISPLAY])
+    }
+
+    // Sleep (off) / wake (on); the RAM is kept.
+    power(on: bool) {
+        if on { return this.command([DISPLAY_ON]) }
+        return this.command([DISPLAY_OFF])
+    }
+
+    // Rotates the picture by 180 degrees (segment remap + COM scan direction).
+    rotate180(on: bool = true) {
+        this.rotated = on
+        if on {
+            this.command([SEG_REMAP])?
+            return this.command([COM_SCAN_INC])
+        }
+        this.command([SEG_REMAP + 1])?
+        return this.command([COM_SCAN_DEC])
+    }
+
+    // Continuous horizontal hardware scroll of pages startPage..endPage
+    // (SSD1306 only). `interval` is the 3-bit frame interval code (0 = 5 frames).
+    startScroll(right: bool = true, startPage: int = 0, endPage: int = 7, interval: int = 0) {
+        let cmd = SCROLL_LEFT
+        if right { cmd = SCROLL_RIGHT }
+        this.command([cmd, 0x00, startPage, interval, endPage, 0x00, 0xFF])?
+        return this.command([ACTIVATE_SCROLL])
+    }
+
+    stopScroll() { return this.command([DEACTIVATE_SCROLL]) }
+
+    // Clears the framebuffer and the display.
+    clear() {
+        this.fb.clear()
+        return this.show()
+    }
+}

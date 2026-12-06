@@ -1,0 +1,22 @@
+// Group rows and aggregate: totals per region, several statistics at once.
+import df from "datascience/dataframe"
+
+const raw = df.readCsv("examples/data/sales.csv")?
+const sales = raw.withColumn("revenue", "units * price")
+
+// { outputColumn: "agg" } aggregates the column of the same name;
+// { outputColumn: [column, "agg"] } names the source column
+const byRegion = sales.groupBy("region", {
+    revenue: "sum",
+    orders: ["date", "count"],
+    avgUnits: ["units", "mean"],
+}).sort("revenue", { desc: true })
+print(byRegion.toString())
+
+// group by two keys
+print(sales.groupBy(["region", "product"], { units: "sum" }).sort(["region", "product"]).head(6).toString())
+
+// quick counts and single values
+print(sales.valueCounts("product").toRows())
+print("best product:", sales.groupBy("product", { revenue: "sum" }).sort("revenue", { desc: true }).row(0))
+print("median units:", sales.median("units"), "distinct regions:", sales.nunique("region"))

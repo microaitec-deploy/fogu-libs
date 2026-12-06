@@ -1,0 +1,30 @@
+// 4. Count button presses, with debouncing: react only to a release -> press
+// edge, and ignore further edges for 50 ms. Each press toggles the LED and
+// prints the running count.
+//
+//   fogu mcu run examples/04-button-presses.fg     (NUCLEO: press B1, watch the console)
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const button = mcu.button().inputPullUp()
+const debounceMs: u8 = 50
+
+let wasPressed = false
+let lastEdge = 0
+let presses = 0
+
+print("press the button")
+loop {
+    const pressed = !button.read()
+    const now = mcu.millis()
+    if pressed != wasPressed && now - lastEdge >= debounceMs {
+        lastEdge = now
+        wasPressed = pressed
+        if pressed {
+            presses += 1
+            led.toggle()
+            print(`press ${presses} at ${now} ms`)
+        }
+    }
+}

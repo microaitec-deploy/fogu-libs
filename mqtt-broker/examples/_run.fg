@@ -1,0 +1,11 @@
+// run(spec) → [lines] — runs examples/_client.fg in another process and
+// returns what it printed. process.run waits cooperatively, so the broker's
+// hooks keep running in this program meanwhile.
+import process from "fogu:process"
+import json from "fogu:json"
+
+export fn run(spec) {
+    const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+    const r = process.run(bin, [Fogu.asset("examples/_client.fg"), json.stringify(spec)])?
+    return (r.stdout + r.stderr).trim().lines()
+}

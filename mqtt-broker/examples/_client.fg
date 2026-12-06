@@ -1,0 +1,40 @@
+// A tiny MQTT client run as a separate process by the examples:
+//   fogu examples/_client.fg '<json spec>'
+//   spec: { url, opts, subscribe: [filters], publish: [[topic, payload, qos, retain]],
+//           expect: n (messages to wait for), exit: true (leave without DISCONNECT) }
+//
+// Why a separate process: fogu:mqtt's connect() does not yield to other `fg`
+// tasks, so a fogu:mqtt client in the broker's own program would wait for an
+// `authorize` / `intercept` hook that the same program has to answer.
+import mqtt from "fogu:mqtt"
+import json from "fogu:json"
+import time from "fogu:time"
+
+const spec = json.parse(Fogu.args[0])?
+const [m, err] = mqtt.connect(spec.url, spec.opts ?? {})
+if err != nil {
+    const parts = err.message.split(": ")
+    print("connect refused:", parts[len(parts) - 1])
+    Fogu.exit(0)
+}
+print("connected as", m.clientId)
+for f in spec.subscribe ?? [] {
+    m.subscribe(f, { qos: 1 })?
+}
+for p in spec.publish ?? [] {
+    m.publish(p[0], p[1], { qos: p[2] ?? 0, retain: len(p) > 3 && p[3] })?
+}
+for i in 0..(spec.expect ?? 0) {
+    const x = m.next(3s)
+    if x == nil {
+        print("timeout")
+        break
+    }
+    print("got", x.topic, x.data)
+}
+time.delay(300ms)          // fogu:mqtt sends in the background: let it flush
+if spec.exit == true {
+    Fogu.exit(0)           // vanish without DISCONNECT (the will is published)
+}
+m.close()
+time.delay(100ms)

@@ -1,0 +1,31 @@
+// 69 - Hobby servos on the chip's own PWM (the Arduino Servo library's job).
+// Wiring (Uno): servo signal (orange / yellow) -> D9, a second servo -> D10,
+// servo red -> a separate 5 V supply (NOT the board's 5 V pin: a servo draws
+// up to 1 A or more when it starts), servo brown / black -> GND, and that
+// supply's GND to the board's GND.
+// Other boards: only the pin names change — Pico "GP14" / "GP15", STM32
+// "PA6" / "PA7" (TIM3), ESP "GPIO4" / "GPIO5". On the Uno only D9 and D10 can
+// make 50 Hz (see the driver's header).
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import servo from "mcu/drivers/servo"
+
+const pan = mcu.pwm("D9", { freq: 50 })
+const tilt = mcu.pwm("D10", { freq: 50 })
+// servo.range(1000, 2000)                    // for servos that want 1..2 ms for 0..180 degrees
+
+servo.write(pan, 90)
+print("pan at 90 degrees:", servo.pulseFor(90), "us")
+mcu.delay(1s)
+
+let angle = 0
+let step: i8 = 5                          // +5 or -5: one byte of RAM
+loop {
+    servo.write(pan, angle)                   // sweeps 0..180 and back
+    servo.write(tilt, 180 - angle)            // mirrors it
+    angle += step
+    if angle >= 180 || angle <= 0 {
+        step = -step
+    }
+    mcu.delay(50ms)
+}

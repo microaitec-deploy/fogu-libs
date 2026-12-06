@@ -1,0 +1,712 @@
+// tests/host/sim_gpio_more — more simulated devices on plain pins (motors,
+// displays, inputs), next to the timing sensors of sim_gpio.fg. Same rules:
+// a device is a function that watches pins with core.onChange, drives them
+// with core.drive, schedules with core.at and reports with core.logDevice.
+//
+// Scenario: "gpio": [ { "kind": "a4988", "step": "PB0", "dir": "PB1" }, … ].
+// A pin is a number or a name ("PB0", "D4", "GP4"), as the test names it.
+//
+//   a4988       a step/direction stepper driver (also "drv8825" with "min_pulse_us": 2)
+//   uln2003     a 28BYJ-48 motor on the four inputs of a ULN2003 board
+//   quadrature  a rotary encoder: a script of A / B / switch contacts at given times
+//   keypad      a matrix keypad: keys pressed during scripted intervals
+//   tm1637      a 4-digit display on the two-wire CLK / DIO protocol
+//   hd44780     a character display on six pins (RS, E, D4..D7)
+//
+// The motors report when they have been quiet for "quiet_ms" (50 ms): a test
+// waits that long after a move to get the line.
+import core from "./sim_core.fg"
+import i2cSim from "./sim_i2c.fg"
+
+fn pinNum(v) {
+    if typeof(v) != "str" {
+        return v
+    }
+    const c = v.slice(0, 1)
+    if c >= "0" && c <= "9" {
+        return core.num(v)
+    }
+    return core.pinNumber(v)
+}
+
+// ---- A4988 / DRV8825 ----------------------------------------------------------
+// A step on every rising edge of STEP, forward while DIR is high. The model
+// checks what the datasheet asks: STEP high and low for at least
+// "min_pulse_us" (A4988: 1 µs; DRV8825: 1.9 µs, give 2), DIR stable for
+// "setup_us" (1; the chips want 200 ns / 650 ns) before the edge, and no step
+// while ENABLE ("enable", optional, active low) is high. It reports the
+// steps of a burst, the position, the shortest and longest time between two
+// rising edges and the shortest high and low times; with "trace": true also
+// every interval.
+fn a4988(spec) {
+    const name = spec.kind
+    const step = pinNum(spec.step)
+    const dir = pinNum(spec.dir)
+    let en = -1
+    if spec.enable != nil {
+        en = pinNum(spec.enable)
+    }
+    const minPulse = core.num(spec.min_pulse_us ?? 1)
+    const setup = core.num(spec.setup_us ?? 1)
+    const quiet = core.num(spec.quiet_ms ?? 50) * 1000
+    let st = {
+        pos: 0, steps: 0, rose: -1, fell: -1, dirAt: -1, last: -1,
+        minGap: -1, maxGap: -1, minHigh: -1, minLow: -1,
+        short: 0, late: 0, disabled: 0, gaps: []
+    }
+    const report = () => {
+        let line = `[${name}] ${st.steps} steps, position ${st.pos}`
+        if st.minGap >= 0 {
+            line = line + `, interval ${st.minGap}..${st.maxGap} us`
+        }
+        if st.minHigh >= 0 {
+            line = line + `, high >= ${st.minHigh} us`
+        }
+        if st.minLow >= 0 {
+            line = line + `, low >= ${st.minLow} us`
+        }
+        if st.short > 0 {
+            line = line + `, ${st.short} pulses shorter than ${minPulse} us`
+        }
+        if st.late > 0 {
+            line = line + `, DIR changed less than ${setup} us before ${st.late} steps`
+        }
+        if st.disabled > 0 {
+            line = line + `, ${st.disabled} pulses while disabled`
+        }
+        core.logDevice(line)
+        if spec.trace == true && st.gaps.len() > 0 {
+            core.logDevice(`[${name}] intervals: ${st.gaps.join(" ")}`)
+        }
+        st.steps = 0
+        st.last = -1
+        st.fell = -1
+        st.minGap = -1
+        st.maxGap = -1
+        st.minHigh = -1
+        st.minLow = -1
+        st.short = 0
+        st.late = 0
+        st.disabled = 0
+        st.gaps = []
+    }
+    core.onChange(dir, () => {
+        st.dirAt = core.now()
+    })
+    core.onChange(step, () => {
+        const now = core.now()
+        const l = core.level(step)
+        if l == true {
+            st.rose = now
+            if st.fell >= 0 {
+                const low = now - st.fell
+                if st.minLow < 0 || low < st.minLow {
+                    st.minLow = low
+                }
+                if low < minPulse {
+                    st.short += 1
+                }
+            }
+            // ENABLE has a pull-down in the chip: only a driven high disables
+            if en >= 0 && core.level(en) == true {
+                st.disabled += 1
+            } else {
+                if core.level(dir) == true {
+                    st.pos += 1
+                } else {
+                    st.pos -= 1
+                }
+                st.steps += 1
+                if st.dirAt >= 0 && now - st.dirAt < setup {
+                    st.late += 1
+                }
+                if st.last >= 0 {
+                    const gap = now - st.last
+                    if st.minGap < 0 || gap < st.minGap {
+                        st.minGap = gap
+                    }
+                    if gap > st.maxGap {
+                        st.maxGap = gap
+                    }
+                    st.gaps.push(str(gap))
+                }
+                st.last = now
+            }
+            const mark = now
+            core.at(now + quiet, () => {
+                if st.rose == mark {
+                    report()
+                }
+            })
+        } else if l == false && st.rose >= 0 {
+            st.fell = now
+            const high = now - st.rose
+            if st.minHigh < 0 || high < st.minHigh {
+                st.minHigh = high
+            }
+            if high < minPulse {
+                st.short += 1
+            }
+        }
+    })
+}
+
+// ---- ULN2003 + 28BYJ-48 -------------------------------------------------------
+// The rotor follows the coils: the eight states of the half-step sequence
+// are A, AB, B, BC, C, CD, D, DA ("in1".."in4" drive coils A..D), and the rotor
+// goes to the state the coils show when it is one or two states away (two:
+// a full step). The pattern is looked at "settle_us" (10 µs) after the last
+// pin changed, because a program changes the pins one after the other. Three
+// or more states away, or a pattern that is none of the eight (opposite
+// coils, three coils), the real rotor does not follow: counted as invalid.
+// Reports the position in half-steps (4096 per turn of the output shaft), how
+// many moves were one and two states, the time between moves and whether the
+// coils are on.
+fn uln2003(spec) {
+    let pins = [pinNum(spec.in1), pinNum(spec.in2), pinNum(spec.in3), pinNum(spec.in4)]
+    const settle = core.num(spec.settle_us ?? 10)
+    const quiet = core.num(spec.quiet_ms ?? 50) * 1000
+    // pattern (bit 0 = IN1) → state
+    const phases = { "1": 0, "3": 1, "2": 2, "6": 3, "4": 4, "12": 5, "8": 6, "9": 7 }
+    let st = {
+        seq: 0, phase: -1, pos: 0, on: false, singles: 0, doubles: 0, badMove: 0, badPattern: 0,
+        last: -1, minGap: -1, maxGap: -1, events: 0
+    }
+    const report = () => {
+        let coils = "off"
+        if st.on {
+            coils = "on"
+        }
+        let line = `[uln2003] rotor at ${st.pos} half-steps, moves of 1: ${st.singles}, of 2: ${st.doubles}`
+        if st.minGap >= 0 {
+            line = line + `, interval ${st.minGap}..${st.maxGap} us`
+        }
+        line = line + `, coils ${coils}`
+        if st.badMove > 0 {
+            line = line + `, ${st.badMove} invalid transitions`
+        }
+        if st.badPattern > 0 {
+            line = line + `, ${st.badPattern} invalid patterns`
+        }
+        core.logDevice(line)
+        st.singles = 0
+        st.doubles = 0
+        st.badMove = 0
+        st.badPattern = 0
+        st.last = -1
+        st.minGap = -1
+        st.maxGap = -1
+    }
+    const look = () => {
+        const now = core.now()
+        let pattern = 0
+        for i in 0..4 {
+            if core.level(pins[i]) == true {
+                pattern = pattern | (1 << i)
+            }
+        }
+        st.on = pattern != 0
+        st.events += 1
+        const mark = st.events
+        core.at(now + quiet, () => {
+            if st.events == mark {
+                report()
+            }
+        })
+        if pattern == 0 {
+            return
+        }
+        const ph = phases[str(pattern)]
+        if ph == nil {
+            st.badPattern += 1
+            return
+        }
+        if st.phase < 0 {
+            st.phase = ph           // the first time: the rotor aligns, no step counted
+            return
+        }
+        const delta = (ph - st.phase + 8) % 8
+        if delta == 0 {
+            return
+        }
+        if delta == 1 || delta == 2 {
+            st.pos += delta
+        } else if delta == 6 || delta == 7 {
+            st.pos -= 8 - delta
+        } else {
+            st.badMove += 1
+            st.phase = ph
+            return
+        }
+        if delta == 1 || delta == 7 {
+            st.singles += 1
+        } else {
+            st.doubles += 1
+        }
+        st.phase = ph
+        if st.last >= 0 {
+            const gap = now - st.last
+            if st.minGap < 0 || gap < st.minGap {
+                st.minGap = gap
+            }
+            if gap > st.maxGap {
+                st.maxGap = gap
+            }
+        }
+        st.last = now
+    }
+    for p in pins {
+        core.onChange(p, () => {
+            st.seq += 1
+            const mark = st.seq
+            core.at(core.now() + settle, () => {
+                if st.seq == mark {
+                    look()
+                }
+            })
+        })
+    }
+}
+
+// ---- rotary encoder (KY-040, EC11) ----------------------------------------------
+// Three contacts to GND: "a", "b" and the push switch "sw" (optional). A closed
+// contact pulls its pin low; an open one lets go, so the pin reads high only
+// with the program's pull-up (without one the model says so once: on a real
+// board the pin would float). "script" is a list of events at absolute times
+// in µs:
+//   [t, "a", 0]            contact A closes (0) or opens (1) at t; also "b", "sw"
+//   [t, "a", 0, 3, 50]     the same with bounce: after t the contact goes back
+//                          and forth 3 times, an edge every 50 µs, and stays
+//   [t, "cw", 2, 1000]     2 clicks clockwise from rest, an edge every 1000 µs:
+//                          A closes, B closes, A opens, B opens (A leads)
+//   [t, "ccw", 2, 1000]    the same the other way: B leads
+fn quadrature(spec) {
+    let lines = { "a": pinNum(spec.a), "b": pinNum(spec.b) }
+    if spec.sw != nil {
+        lines["sw"] = pinNum(spec.sw)
+    }
+    let warned = {}
+    const set = (name, closed) => {
+        const n = lines[name]
+        if core.pinMode(n) != "pullup" && warned[name] == nil {
+            warned[name] = true
+            core.logDevice(`[quadrature] ${name} has no pull-up: the open contact floats`)
+        }
+        if closed {
+            core.drive(n, false)
+        } else {
+            core.release(n)
+        }
+    }
+    const plan = (t, name, closed) => {
+        core.at(t, () => {
+            set(name, closed)
+        })
+    }
+    for e in spec.script ?? [] {
+        const t = core.num(e[0])
+        const what = e[1]
+        if what == "cw" || what == "ccw" {
+            let first = "a"
+            let second = "b"
+            if what == "ccw" {
+                first = "b"
+                second = "a"
+            }
+            const gap = core.num(e[3])
+            for k in 0..core.num(e[2]) {
+                const t0 = t + 4 * k * gap
+                plan(t0, first, true)
+                plan(t0 + gap, second, true)
+                plan(t0 + 2 * gap, first, false)
+                plan(t0 + 3 * gap, second, false)
+            }
+        } else {
+            let closed = core.num(e[2]) == 0
+            plan(t, what, closed)
+            if e.len() > 3 {
+                const gap = core.num(e[4])
+                for k in 0..core.num(e[3]) {
+                    plan(t + (2 * k + 1) * gap, what, !closed)
+                    plan(t + (2 * k + 2) * gap, what, closed)
+                }
+            }
+        }
+    }
+}
+
+// ---- matrix keypad ----------------------------------------------------------------
+// Wires and contacts, nothing else: a pressed key joins its row wire to its
+// column wire ("rows" and "cols" are the pins, "keys" the names row by row,
+// "123A456B789C*0#D" by default). The wires that pressed keys join form a
+// net; a net with a pin the program drives low reads low on all its other
+// pins, one with a pin driven high reads high, and a net nobody drives is
+// left to the pull-ups. So three keys on the corners of a rectangle make the
+// fourth corner read as pressed, as on a real keypad without diodes. A net
+// driven low by one pin and high by another is a short between two outputs:
+// reported, once per time it happens.
+// "presses": [ ["5", 15000, 45000], … ]: the key is down from the first time
+// to the second (µs).
+fn keypad(spec) {
+    const rows = spec.rows.map((v) => pinNum(v))
+    const cols = spec.cols.map((v) => pinNum(v))
+    const keys = spec.keys ?? "123A456B789C*0#D"
+    const nr = rows.len()
+    const nc = cols.len()
+    let pins = []
+    for r in rows {
+        pins.push(r)
+    }
+    for c in cols {
+        pins.push(c)
+    }
+    let closed = []
+    for i in 0..(nr * nc) {
+        closed.push(false)
+    }
+    let st = { short: false }
+    const update = () => {
+        // net[i]: the lowest wire that wire i is joined to
+        let net = []
+        for i in 0..pins.len() {
+            net.push(i)
+        }
+        let changed = true
+        while changed {
+            changed = false
+            for k in 0..closed.len() {
+                if closed[k] {
+                    const r = int(k / nc)
+                    const c = nr + k % nc
+                    if net[r] < net[c] {
+                        net[c] = net[r]
+                        changed = true
+                    } else if net[c] < net[r] {
+                        net[r] = net[c]
+                        changed = true
+                    }
+                }
+            }
+        }
+        let short = false
+        for id in 0..pins.len() {
+            let low = false
+            let high = false
+            for i in 0..pins.len() {
+                if net[i] == id {
+                    const l = core.level(pins[i])
+                    if l == false {
+                        low = true
+                    } else if l == true {
+                        high = true
+                    }
+                }
+            }
+            if low && high {
+                short = true
+            }
+            for i in 0..pins.len() {
+                if net[i] == id && core.level(pins[i]) == nil {
+                    if low {
+                        core.drive(pins[i], false)
+                    } else if high {
+                        core.drive(pins[i], true)
+                    } else {
+                        core.release(pins[i])
+                    }
+                }
+            }
+        }
+        if short && !st.short {
+            core.logDevice("[keypad] short: pressed keys join a pin driven low to a pin driven high")
+        }
+        st.short = short
+    }
+    const plan = (t, k, down) => {
+        core.at(t, () => {
+            closed[k] = down
+            update()
+        })
+    }
+    for e in spec.presses ?? [] {
+        const k = keys.index_of(e[0])
+        if k < 0 {
+            core.logDevice(`[keypad] no key "${e[0]}"`)
+        } else {
+            plan(core.num(e[1]), k, true)
+            plan(core.num(e[2]), k, false)
+        }
+    }
+    for p in pins {
+        core.onChange(p, update)
+    }
+}
+
+// ---- TM1637 4-digit display ---------------------------------------------------------
+// The chip's side of the two-wire protocol of its datasheet, on the pins
+// "clk" and "dio". The module's pull-ups hold both lines high; a line is low
+// when the program drives it low or, for DIO, while the chip acknowledges.
+//   start       DIO falls while CLK is high
+//   a bit       taken from DIO on the rising edge of CLK, the low bit first
+//   acknowledge the chip pulls DIO low from the falling edge after the eighth
+//               bit to the next falling edge
+//   stop        DIO rises while CLK is high
+// The first byte of a transfer is a command: 0x40 data (bit 2: fixed address,
+// bit 1: read keys — neither is modelled), 0xC0 + address followed by the
+// segments of the digits from that address on (six registers), 0x80 display
+// control (bit 3: on, bits 0..2: brightness). Every transfer is a line of the
+// log, with what the four digits show after it: the 7-segment shapes of
+// 0..9 A b C d E F and "-" are named, other shapes are "?", bit 7 is ":" after
+// the second digit and "." elsewhere. It also reports a stop in the middle of
+// a byte and a DIO pin driven high against the acknowledge.
+fn tm1637(spec) {
+    const clk = pinNum(spec.clk)
+    const dio = pinNum(spec.dio)
+    // the shapes by their segments: a = bit 0 … g = bit 6
+    const shapes = {
+        "0": "abcdef", "1": "bc", "2": "abdeg", "3": "abcdg", "4": "bcfg", "5": "acdfg", "6": "acdefg",
+        "7": "abc", "8": "abcdefg", "9": "abcdfg", "A": "abcefg", "b": "cdefg", "C": "adef", "d": "bcdeg",
+        "E": "adefg", "F": "aefg", "-": "g", " ": ""
+    }
+    let names = {}
+    for ch in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "b", "C", "d", "E", "F", "-", " "] {
+        let m = 0
+        for seg in shapes[ch].chars() {
+            m = m | (1 << "abcdefg".index_of(seg))
+        }
+        names[str(m)] = ch
+    }
+    let st = {
+        c: true, d: true, pull: false, active: false, bits: 0, cur: 0, bytes: [],
+        mem: [0, 0, 0, 0, 0, 0], fought: false
+    }
+    const picture = () => {
+        let out = ""
+        for i in 0..4 {
+            out = out + (names[str(st.mem[i] & 0x7F)] ?? "?")
+            if (st.mem[i] & 0x80) != 0 {
+                if i == 1 {
+                    out = out + ":"
+                } else {
+                    out = out + "."
+                }
+            }
+        }
+        return out
+    }
+    const finish = () => {
+        let line = "[tm1637]" + core.hexList(st.bytes)
+        // the clock rises once for the stop itself, which counted as a bit
+        if st.bits > 1 {
+            line = line + ` (stop after ${st.bits - 1} bits of a byte)`
+        }
+        if st.bytes.len() == 0 {
+            core.logDevice(line + " empty transfer")
+            return
+        }
+        const cmd = st.bytes[0]
+        if (cmd & 0xC0) == 0x40 {
+            if (cmd & 0x06) != 0 {
+                line = line + ": fixed address / key reading is not modelled"
+            }
+        } else if (cmd & 0xC0) == 0xC0 {
+            let addr = cmd & 0x07
+            for i in 1..st.bytes.len() {
+                if addr < 6 {
+                    st.mem[addr] = st.bytes[i]
+                }
+                addr += 1
+            }
+            line = line + `: "${picture()}"`
+        } else if (cmd & 0xC0) == 0x80 {
+            if (cmd & 0x08) != 0 {
+                line = line + `: on, brightness ${cmd & 0x07}`
+            } else {
+                line = line + ": off"
+            }
+        } else {
+            line = line + ": not a command"
+        }
+        core.logDevice(line)
+    }
+    const change = () => {
+        const c = core.level(clk) != false
+        const d = !st.pull && core.level(dio) != false
+        const pc = st.c
+        const pd = st.d
+        st.c = c
+        st.d = d
+        if st.pull && core.level(dio) == true && !st.fought {
+            st.fought = true
+            core.logDevice("[tm1637] DIO is driven high while the chip acknowledges")
+        }
+        if c && pc && pd && !d {
+            st.active = true
+            st.bits = 0
+            st.cur = 0
+            st.bytes = []
+        } else if c && pc && !pd && d {
+            if st.active {
+                finish()
+            }
+            st.active = false
+        } else if c && !pc {
+            if st.active && st.bits < 8 {
+                if d {
+                    st.cur = st.cur | (1 << st.bits)
+                }
+                st.bits += 1
+            }
+        } else if !c && pc && st.active {
+            if st.pull {
+                // the end of the ninth clock: let DIO go
+                st.pull = false
+                core.drive(dio, true)
+                st.bytes.push(st.cur)
+                st.cur = 0
+                st.bits = 0
+                st.d = core.level(dio) != false
+            } else if st.bits == 8 {
+                st.pull = true
+                core.drive(dio, false)
+                st.d = false
+            }
+        }
+    }
+    core.drive(clk, true)
+    core.drive(dio, true)
+    core.onChange(clk, change)
+    core.onChange(dio, change)
+}
+
+// ---- HD44780 on six plain pins (4-bit bus) ------------------------------------
+// "kind": "hd44780", "rs", "e", "d4".."d7" (R/W tied to GND), "size":
+// [columns, rows]. The display memory and the instructions are those of the
+// I2C backpack model of sim_i2c.fg (the same chip): every falling edge of E
+// hands it RS and D4..D7. On top of that this model checks the timing of the
+// HD44780U datasheet (fosc 270 kHz) and logs what breaks it:
+// - E high for at least 1 µs (the datasheet: 450 ns; the clock here counts µs,
+//   and a pin access takes 2 µs here, so only a driver that skips the access
+//   itself would fail this one);
+// - RS and D4..D7 unchanged while E is high (they are latched when E falls);
+// - power-up: the first E pulse at least 40 ms after the start;
+// - no E pulse while the chip executes the last instruction: in 8-bit mode,
+//   4.1 ms after the first function set, 100 µs after the second, 37 µs
+//   after the others; in 4-bit mode 1.52 ms after clear (01) and return home
+//   (02, 03), 37 µs after any other instruction or a character.
+// Its picture (the display memory) is printed at the end with the logs.
+let lcdModels = []
+
+fn hd44780(spec) {
+    const rs = pinNum(spec.rs)
+    const e = pinNum(spec.e)
+    const d = [pinNum(spec.d4), pinNum(spec.d5), pinNum(spec.d6), pinNum(spec.d7)]
+    const model = i2cSim.newHd44780(spec)
+    lcdModels.push(model)
+    let st = { e: false, rose: 0, busyUntil: 40000, early: 0, half: false, hiNib: 0, faults: 0 }
+    const fault = (msg) => {
+        st.faults += 1
+        if st.faults <= 5 {
+            core.logDevice(`[hd44780] at ${core.now()} µs: ${msg}`)
+        }
+    }
+    const watchData = () => {
+        if st.e {
+            fault("RS or D4..D7 changed while E is high")
+        }
+    }
+    core.onChange(rs, watchData)
+    for p in d {
+        core.onChange(p, watchData)
+    }
+    core.onChange(e, () => {
+        const high = core.level(e) == true
+        if high == st.e {
+            return
+        }
+        st.e = high
+        if high {
+            st.rose = core.now()
+            if core.now() < st.busyUntil {
+                fault(`E rises ${st.busyUntil - core.now()} µs too early (the chip is busy or not powered up yet)`)
+            }
+            return
+        }
+        if core.now() - st.rose < 1 {
+            fault("E high for less than 1 µs")
+        }
+        let nib = 0
+        for i in 0..4 {
+            if core.level(d[i]) == true {
+                nib = nib | (1 << i)
+            }
+        }
+        const r = core.level(rs) == true
+        let b = (nib << 4) | 0x08
+        if r {
+            b = b | 0x01
+        }
+        const wasFour = model.fourBit
+        model.write(b | 0x04)
+        model.write(b)
+        if !wasFour {
+            st.early += 1
+            if st.early == 1 {
+                st.busyUntil = core.now() + 4100
+            } else if st.early == 2 {
+                st.busyUntil = core.now() + 100
+            } else {
+                st.busyUntil = core.now() + 37
+            }
+            return
+        }
+        if !st.half {
+            st.half = true
+            st.hiNib = nib
+            return
+        }
+        st.half = false
+        const v = (st.hiNib << 4) | nib
+        if !r && v >= 1 && v <= 3 {
+            st.busyUntil = core.now() + 1520
+        } else {
+            st.busyUntil = core.now() + 37
+        }
+    })
+}
+
+// What the displays on plain pins show at the end.
+export fn pictures() {
+    const out = []
+    for m in lcdModels {
+        for line in m.dump() {
+            if !line.contains("backlight=") {
+                out.push(line)
+            } else {
+                // no backlight pin here: the rest of the status line
+                out.push(line.slice(0, line.index_of(" backlight=")))
+            }
+        }
+    }
+    return out
+}
+
+// Attaches the device of `spec` when its kind is one of this file's; false otherwise.
+export fn attach(spec) {
+    if spec.kind == "a4988" || spec.kind == "drv8825" {
+        a4988(spec)
+    } else if spec.kind == "uln2003" {
+        uln2003(spec)
+    } else if spec.kind == "quadrature" {
+        quadrature(spec)
+    } else if spec.kind == "keypad" {
+        keypad(spec)
+    } else if spec.kind == "tm1637" {
+        tm1637(spec)
+    } else if spec.kind == "hd44780" {
+        hd44780(spec)
+    } else {
+        return false
+    }
+    return true
+}

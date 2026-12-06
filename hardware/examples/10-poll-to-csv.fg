@@ -1,0 +1,51 @@
+// 10 — A data logger: poll a Modbus device every second and append each sample
+// to a CSV file. A read that fails (cable pulled, device rebooting) is logged
+// and the loop carries on.
+//
+//   fogu 05-modbus-simulator.fg &          start the simulator (or use a real device)
+//   fogu 10-poll-to-csv.fg 127.0.0.1:1502 5
+//   (arguments: address, number of samples; 0 = forever)
+import modbus from "hardware/modbus"
+import fs from "fogu:fs"
+import time from "fogu:time"
+
+fn arg(i, def) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return def
+}
+
+const address = arg(0, "127.0.0.1:1502")
+const samples = int(arg(1, "5"))
+const file = "samples.csv"
+
+const plc = modbus.connect(address, { unit: 1, timeout: 1s })?
+if !fs.exists(file) {
+    fs.writeText(file, "time,temperature,counter\n")?
+}
+
+// One sample as a map. Note: readHolding returns a plain list on success, so
+// `const [regs, err] = plc.readHolding(...)` would destructure the list itself.
+// Use `?` inside a function and return `value, nil` explicitly instead.
+fn sample() {
+    const regs: list<u16> = plc.readHolding(0, 3)?   // what comes back: registers, 0..65535
+    return { temperature: modbus.toFloat(regs.slice(0, 2)), counter: regs[2] }, nil
+}
+
+let n = 0
+while samples == 0 || n < samples {
+    const now = time.Date().toISOString()
+    const [s, err] = sample()
+    if err != nil {
+        print(now, "read failed:", err.message)
+    } else {
+        const row = `${now},${s.temperature},${s.counter}`
+        fs.append(file, row + "\n")?
+        print(row)
+    }
+    n += 1
+    time.delay(1s)
+}
+plc.close()
+print(`${n} polls done, data in ${file}`)

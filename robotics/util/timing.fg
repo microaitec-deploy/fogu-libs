@@ -1,0 +1,170 @@
+// robotics/util/timing — small non-blocking timing tools; every one takes the
+// time in milliseconds explicitly (use `millis()` of core/bus.fg).
+//
+//   import { Interval, Stopwatch, RateLimiter, Watchdog } from "robotics/util/timing"
+//   let blink = new Interval(500)
+//   if blink.ready(millis()) { led.write(!on) }        // the "millis() - last >= period" idiom
+//
+//   let dog = new Watchdog(2000)
+//   dog.feed(millis())                                   // on every good reading
+//   if dog.expired(millis()) { motors.stop() }
+
+// True once per period, without blocking.
+export struct Interval {
+    periodMs = 1000
+    lastMs = nil
+
+    new(periodMs: int) {
+        this.periodMs = periodMs
+    }
+
+    // The first call starts the period; later calls answer true when a
+    // period has passed (and start the next one from the ideal time, so the
+    // rate does not drift; after a long stall it restarts from `nowMs`).
+    ready(nowMs: int): bool {
+        if this.lastMs == nil {
+            this.lastMs = nowMs
+            return false
+        }
+        if nowMs - this.lastMs < this.periodMs { return false }
+        this.lastMs += this.periodMs
+        if nowMs - this.lastMs >= this.periodMs { this.lastMs = nowMs }
+        return true
+    }
+
+    reset(nowMs: int) {
+        this.lastMs = nowMs
+    }
+
+    // Milliseconds until the next `ready`.
+    remaining(nowMs: int): int {
+        if this.lastMs == nil { return this.periodMs }
+        const left = this.periodMs - (nowMs - this.lastMs)
+        if left < 0 { return 0 }
+        return left
+    }
+}
+
+// An empty lap list, stored as packed ints (8 bytes per lap).
+fn emptyLaps(): list<int> {
+    const laps: list<int> = []
+    return laps
+}
+
+// Elapsed time with pause/resume and laps.
+export struct Stopwatch {
+    running = false
+    startedMs = 0
+    accumulatedMs = 0
+    laps = []
+    lapStartMs = 0
+
+    new() {
+        this.laps = emptyLaps()
+    }
+
+    start(nowMs: int) {
+        if !this.running {
+            this.running = true
+            this.startedMs = nowMs
+        }
+        return this
+    }
+
+    // Pauses; `start` resumes.
+    stop(nowMs: int) {
+        if this.running {
+            this.accumulatedMs += nowMs - this.startedMs
+            this.running = false
+        }
+        return this
+    }
+
+    elapsed(nowMs: int): int {
+        if this.running { return this.accumulatedMs + nowMs - this.startedMs }
+        return this.accumulatedMs
+    }
+
+    // Records and returns the time since the previous lap (or the start).
+    lap(nowMs: int): int {
+        const total = this.elapsed(nowMs)
+        const d = total - this.lapStartMs
+        this.lapStartMs = total
+        this.laps.push(d)
+        return d
+    }
+
+    reset() {
+        this.running = false
+        this.accumulatedMs = 0
+        this.lapStartMs = 0
+        this.laps = emptyLaps()
+        return this
+    }
+}
+
+// Token bucket: `rate` events per second on average, bursts up to `burst`.
+export struct RateLimiter {
+    rate = 1.0
+    burst = 1.0
+    tokens = 1.0
+    lastMs = nil
+
+    new(rate, burst = 1) {
+        this.rate = float(rate)
+        this.burst = float(burst)
+        this.tokens = float(burst)
+    }
+
+    // True (and the cost is taken) when the event may happen now.
+    allow(nowMs: int, cost = 1): bool {
+        if this.lastMs != nil {
+            this.tokens += (nowMs - this.lastMs) * this.rate / 1000.0
+            if this.tokens > this.burst { this.tokens = this.burst }
+        }
+        this.lastMs = nowMs
+        if this.tokens + 1.0e-9 >= cost {
+            this.tokens -= cost
+            return true
+        }
+        return false
+    }
+}
+
+// Software watchdog: expires when it is not fed for `timeoutMs`.
+export struct Watchdog {
+    timeoutMs = 1000
+    lastFedMs = nil
+    onExpire = nil        // (silentMs), fired once per expiry by `check`
+    fired = false
+
+    new(timeoutMs: int, onExpire = nil) {
+        this.timeoutMs = timeoutMs
+        this.onExpire = onExpire
+    }
+
+    feed(nowMs: int) {
+        this.lastFedMs = nowMs
+        this.fired = false
+    }
+
+    // True when the last feed is older than the timeout. A watchdog that
+    // was never fed starts counting at the first call.
+    expired(nowMs: int): bool {
+        if this.lastFedMs == nil {
+            this.lastFedMs = nowMs
+            return false
+        }
+        return nowMs - this.lastFedMs > this.timeoutMs
+    }
+
+    // `expired`, calling `onExpire` once each time the watchdog trips.
+    check(nowMs: int): bool {
+        const e = this.expired(nowMs)
+        if e && !this.fired {
+            this.fired = true
+            if this.onExpire != nil { this.onExpire(nowMs - this.lastFedMs) }
+        }
+        return e
+    }
+}

@@ -1,0 +1,29 @@
+// 06 — handle failures: every operational problem is an `error` value whose
+// `err.cause.message` says what went wrong.
+//
+//   fogu examples/06-errors.fg
+import anydoc from "anydoc"
+
+fn describe(file) {
+    const [md, err] = anydoc.convert(file)
+    if err == nil {
+        return `ok (${len(md)} chars)`
+    }
+    return match err.cause.message {
+        "io" => "cannot read the file"
+        "unsupported" => "not a document anydoc knows"
+        "malformed" => "corrupt document"
+        "encrypted" => "password-protected: ask for an unlocked copy"
+        "needsOcr" => `scanned PDF: ${err.message}`
+        "resourceLimit" => "too large or too deeply nested"
+        _ => `failed: ${err.message}`
+    }
+}
+
+for file in ["examples/data/letter.rtf", "examples/data/missing.docx", "examples/data/broken.docx", "examples/03-from-bytes.fg"] {
+    print(file, "->", describe(file))
+}
+
+// bytes with no signature and no hint
+const [_md, err] = anydoc.convertBytes("just some text")
+print(err.cause.message, "|", err.message)

@@ -1,0 +1,81 @@
+# The registers are those of the datasheet's table 2: 0x01..0x08 digits 0..7,
+# 0x09 decode mode, 0x0A intensity, 0x0B scan limit, 0x0C shutdown (1 = on),
+# 0x0F display test. A segment byte is DP A B C D E F G (table 6).
+bad count false false
+begin true 1
+# -1234: DIG0 "4" = B C F G = 0x33 = 51, DIG4 "-" = G = 0x01
+number true 51 1
+# "A" = A B C E F G = 0x77, with DP 0xF7 = 247
+digit true 247
+code B true true
+settings true true true true true
+# "8" = 0x7F = 127, "F" = A E F G = 0x47 = 71
+pattern 127 71 0
+refused false false false false false false
+refused false false false false false false false -1
+matrix true 2
+rows true true
+# module 0 row 4: x 3 = bit 4 = 0x10; module 1 row 7: x 7 on then off, x 1 = 0x40; row 0: x 0 = 0x80
+pixels true true true true true
+shown 16 64 128
+second true true
+refused false false false false false
+done
+# begin(): display test off, scan limit 7, decode 0, intensity 8, digits 0..7 blank, shutdown off
+[spi] PB2: 0F 00 -> 00 00
+[spi] PB2: 0B 07 -> 00 00
+[spi] PB2: 09 00 -> 00 00
+[spi] PB2: 0A 08 -> 00 00
+[spi] PB2: 01 00 -> 00 00
+[spi] PB2: 02 00 -> 00 00
+[spi] PB2: 03 00 -> 00 00
+[spi] PB2: 04 00 -> 00 00
+[spi] PB2: 05 00 -> 00 00
+[spi] PB2: 06 00 -> 00 00
+[spi] PB2: 07 00 -> 00 00
+[spi] PB2: 08 00 -> 00 00
+[spi] PB2: 0C 01 -> 00 00
+# number(-1234): "4" 0x33, "3" = A B C D G = 0x79, "2" = A B D E G = 0x6D, "1" = B C = 0x30, "-" 0x01, three blanks
+[spi] PB2: 01 33 -> 00 00
+[spi] PB2: 02 79 -> 00 00
+[spi] PB2: 03 6D -> 00 00
+[spi] PB2: 04 30 -> 00 00
+[spi] PB2: 05 01 -> 00 00
+[spi] PB2: 06 00 -> 00 00
+[spi] PB2: 07 00 -> 00 00
+[spi] PB2: 08 00 -> 00 00
+# "A." at digit 7; decode mode: digit 6 only; Code B character 12 (H) at digit 6
+[spi] PB2: 08 F7 -> 00 00
+[spi] PB2: 09 40 -> 00 00
+[spi] PB2: 07 0C -> 00 00
+# intensity 3, test on, test off, shutdown, on
+[spi] PB2: 0A 03 -> 00 00
+[spi] PB2: 0F 01 -> 00 00
+[spi] PB2: 0F 00 -> 00 00
+[spi] PB2: 0C 00 -> 00 00
+[spi] PB2: 0C 01 -> 00 00
+# what the chip shows, DIG7 on the left: "A." "H" (Code B 12 = B C E F G) blank "-" "1" "2" "3" "4"
+[max7219 #0] on, test off, intensity 3, scan limit 7, decode 40, digits 0..7: 33 79 6D 30 01 00 0C F7
+[max7219 #0] | _                   _   _      |
+[max7219 #0] ||_| |_|      _    |  _|  _| |_| |
+[max7219 #0] || |.| |           | |_   _|   | |
+# the chain on PB1: module 0 row 0 = 0x81, row 4 = 0x10
+[max7219 #0] on, test off, intensity 8, scan limit 7, decode 00, digits 0..7: 81 00 00 00 10 00 00 00
+[max7219 #0] #......#
+[max7219 #0] ........
+[max7219 #0] ........
+[max7219 #0] ........
+[max7219 #0] ...#....
+[max7219 #0] ........
+[max7219 #0] ........
+[max7219 #0] ........
+# module 1: row 0 = 0x80, row 2 = 0xFF, row 7 = 0x40 but only rows 0..3 are scanned
+[max7219 #1] on, test off, intensity 15, scan limit 3, decode 00, digits 0..7: 80 00 FF 00 00 00 00 40
+[max7219 #1] #.......
+[max7219 #1] ........
+[max7219 #1] ########
+[max7219 #1] ........
+[max7219 #1] ........
+[max7219 #1] ........
+[max7219 #1] ........
+[max7219 #1] ........

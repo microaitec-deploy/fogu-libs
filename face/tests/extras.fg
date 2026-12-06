@@ -1,0 +1,31 @@
+import face from "../main.fg"
+// What the library adds to the old module: buffers as images, cropBytes,
+// modelPath and the library helpers. (No recognition model needed.)
+import image from "fogu:image"
+
+const photo = "fixtures/solvay.jpg"
+const data = image.open(photo)?.encode("png")   // a buffer with an encoded image
+const byPath = face.detect(photo)?
+const byBuffer = face.detect(data)?
+print(typeof(data), len(byBuffer), byBuffer == byPath)
+print(len(face.detect(image.open(photo)?.encode("jpg"))?) > 20)
+
+// crops as encoded bytes, in any format fogu:image can read back
+const png = face.cropBytes(photo, nil, { size: 64 })?
+print(typeof(png), png.slice(1, 4).text())
+const back = image.decode(png)?
+print(back.width, back.height)
+const jpg = face.cropBytes(data, byPath[2], { format: "jpg" })?
+print(jpg[0], jpg[1], image.decode(jpg)?.width)
+print(face.crop(data, byPath[2])?.width)
+
+// errors
+const [_b, err] = face.detect(bytes("not an image"))
+print(err.message.starts_with("face.detect: cannot decode the image"))
+
+// the model location (no download)
+print(face.modelPath().ends_with("face_recognition_sface_2021dec.onnx"))
+const [_m, err2] = face.useModel("fixtures/missing.onnx")
+print(err2.message)
+
+print(face.version, face.libraryPath() == nil || face.libraryPath().contains("fogu_face"))

@@ -1,0 +1,274 @@
+import { test, expect } from "fogu:test"
+import {
+    Stepper, TrapezoidProfile, SCurveProfile, driverOutput, fullStepOutput, halfStepOutput,
+    fullStepPattern, halfStepPattern, CW, CCW
+} from "../motion/stepper.fg"
+import { MockPin } from "../core/mock.fg"
+
+// Runs a move on a simulated microsecond clock (jumping to each due step).
+fn simulate(m, limitSteps: int): map {
+    let now = 0
+    let peak = 0.0
+    let steps = 0
+    let lastSpeed = 0.0
+    const start = m.currentPos
+    while m.run(now) {
+        let s = m.speed
+        if s < 0.0 { s = -s }
+        if s > peak { peak = s }
+        lastSpeed = s
+        const due = m.nextStepTime()
+        if due == nil { break }
+        now = due
+        steps += 1
+        if steps > limitSteps { break }
+    }
+    return { time: now / 1.0e6, peak: peak, moved: m.currentPos - start, lastSpeed: lastSpeed }
+}
+
+test("ramp constants follow Austin's equations", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(1000)
+    m.setAcceleration(500)
+    // c0 = 0.676 * sqrt(2 / a) * 1e6 = 42753.99 µs ; cmin = 1e6 / vmax
+    expect(m.c0).toBeCloseTo(42753.994, 0.001)
+    expect(m.cmin).toBeCloseTo(1000.0)
+    m.moveTo(10)
+    expect(m.stepInterval).toBe(42753)
+    expect(m.direction).toBe(CW)
+    expect(m.n).toBe(1)
+    // After the first step: c1 = c0 - 2 c0 / (4 * 1 + 1) = 0.6 c0
+    m.run(42753)
+    expect(m.cn).toBeCloseTo(25652.396, 0.001)
+    expect(m.currentPos).toBe(1)
+})
+
+test("triangular move: reaches the target, respects max speed, ends stopped", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(1000)
+    m.setAcceleration(500)
+    m.moveTo(2000)
+    const r = simulate(m, 100000)
+    expect(m.currentPos).toBe(2000)
+    expect(m.distanceToGo()).toBe(0)
+    expect(m.speed).toBe(0.0)
+    expect(m.isRunning()).toBe(false)
+    expect(r.peak <= 1000.0).toBe(true)
+    expect(r.peak).toBeGreaterThan(950.0)
+    // Ideal: 2 s up + 2 s down.
+    expect(r.time).toBeGreaterThan(3.9)
+    expect(r.time).toBeLessThan(4.2)
+    // The last steps are slow: deceleration really happened.
+    expect(r.lastSpeed).toBeLessThan(80.0)
+})
+
+test("trapezoidal move with a cruise phase, backwards", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(1000)
+    m.setAcceleration(500)
+    m.setCurrentPosition(100)
+    m.moveTo(-4900)
+    const r = simulate(m, 100000)
+    expect(m.currentPos).toBe(-4900)
+    expect(r.moved).toBe(-5000)
+    expect(r.peak).toBeCloseTo(1000.0, 1.0e-6)
+    // Ideal: 2 s + 3 s cruise + 2 s.
+    expect(r.time).toBeGreaterThan(6.9)
+    expect(r.time).toBeLessThan(7.2)
+    expect(m.speed).toBe(0.0)
+})
+
+test("speed never jumps: every interval change obeys the ramp", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(2000)
+    m.setAcceleration(1000)
+    m.moveTo(3000)
+    let now = 0
+    let prev = 0.0
+    let worst = 0.0
+    while m.run(now) {
+        // dv per step = a * dt = a / v  (after the first few steps)
+        if prev > 200.0 {
+            let dv = m.speed - prev
+            if dv < 0.0 { dv = -dv }
+            const allowed = 1000.0 / prev * 1.25 + 0.5
+            if dv - allowed > worst { worst = dv - allowed }
+        }
+        prev = m.speed
+        now = m.nextStepTime() ?? now
+    }
+    expect(worst).toBe(0.0)
+    expect(m.currentPos).toBe(3000)
+})
+
+test("stop() decelerates and halts short of the target", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(1000)
+    m.setAcceleration(500)
+    m.moveTo(100000)
+    let now = 0
+    while m.currentPos < 1500 {
+        m.run(now)
+        now = m.nextStepTime()
+    }
+    expect(m.speed).toBeCloseTo(1000.0, 1.0e-6)
+    m.stop()
+    // v² / 2a = 1000 steps to stop (+1).
+    expect(m.targetPos - m.currentPos).toBe(1001)
+    const r = simulate(m, 100000)
+    expect(m.speed).toBe(0.0)
+    expect(m.currentPos).toBe(2501)
+    expect(r.lastSpeed).toBeLessThan(80.0)
+})
+
+test("retargeting behind the motor reverses through zero speed", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(500)
+    m.setAcceleration(500)
+    m.moveTo(5000)
+    let now = 0
+    while m.currentPos < 400 {
+        m.run(now)
+        now = m.nextStepTime()
+    }
+    m.moveTo(0)
+    let furthest = 0
+    let guard = 0
+    while m.run(now) && guard < 100000 {
+        if m.currentPos > furthest { furthest = m.currentPos }
+        now = m.nextStepTime() ?? now
+        guard += 1
+    }
+    expect(m.currentPos).toBe(0)
+    expect(m.speed).toBe(0.0)
+    expect(furthest).toBeGreaterThan(400)       // it had to brake first
+    expect(furthest).toBeLessThan(700)          // 500² / (2 * 500) = 250 steps to stop
+})
+
+test("constant speed: runSpeed and runSpeedToPosition", () => {
+    let m = new Stepper()
+    m.setMaxSpeed(1000)
+    m.setSpeed(200)                             // 5000 µs per step
+    expect(m.stepInterval).toBe(5000)
+    let count = 0
+    for t in 0..100 {
+        if m.runSpeed(t * 1000) { count += 1 }  // 100 ms in 1 ms polls
+    }
+    expect(count).toBe(19)                      // steps at 5, 10, … 95 ms
+    expect(m.currentPos).toBe(19)
+    m.setSpeed(-5000)
+    expect(m.speed).toBe(-1000.0)               // limited to max speed
+    expect(m.direction).toBe(CCW)
+    let p = new Stepper()
+    p.setMaxSpeed(1000)
+    p.moveTo(-3)
+    p.setSpeed(100)
+    let now = 0
+    for i in 0..10 {
+        now += 10000
+        p.runSpeedToPosition(now)
+    }
+    expect(p.currentPos).toBe(-3)
+    expect(p.runSpeedToPosition(now + 10000)).toBe(false)
+})
+
+test("STEP/DIR output pulses the pins", () => {
+    let step = new MockPin(2)
+    let dir = new MockPin(3)
+    let m = new Stepper(driverOutput(step, dir))
+    m.setMaxSpeed(1000)
+    m.setAcceleration(1000)
+    m.moveTo(3)
+    simulate(m, 1000)
+    expect(step.history).toEqual([1, 0, 1, 0, 1, 0])
+    expect(dir.history).toEqual([1, 1, 1])
+    m.moveTo(1)
+    simulate(m, 1000)
+    expect(dir.history).toEqual([1, 1, 1, 0, 0])
+    expect(m.currentPos).toBe(1)
+})
+
+test("4-wire full-step and half-step sequences", () => {
+    expect(fullStepPattern(0)).toEqual([1, 0, 1, 0])
+    expect(fullStepPattern(1)).toEqual([0, 1, 1, 0])
+    expect(fullStepPattern(2)).toEqual([0, 1, 0, 1])
+    expect(fullStepPattern(3)).toEqual([1, 0, 0, 1])
+    expect(fullStepPattern(4)).toEqual([1, 0, 1, 0])
+    expect(fullStepPattern(-1)).toEqual([1, 0, 0, 1])
+    expect(halfStepPattern(1)).toEqual([1, 0, 1, 0])
+    expect(halfStepPattern(-1)).toEqual([1, 0, 0, 1])
+    // Each half step changes exactly one coil.
+    for i in 0..8 {
+        const a = halfStepPattern(i)
+        const b = halfStepPattern(i + 1)
+        let changed = 0
+        for k in 0..4 {
+            if a[k] != b[k] { changed += 1 }
+        }
+        expect(changed).toBe(1)
+    }
+    const pins = [new MockPin(1), new MockPin(2), new MockPin(3), new MockPin(4)]
+    let m = new Stepper(fullStepOutput(pins[0], pins[1], pins[2], pins[3]))
+    m.setMaxSpeed(100)
+    m.setAcceleration(100)
+    m.moveTo(2)
+    simulate(m, 100)
+    expect(pins.map((p) => p.value)).toEqual([0, 1, 0, 1])
+    let h = new Stepper(halfStepOutput(pins[0], pins[1], pins[2], pins[3]))
+    h.setMaxSpeed(100)
+    h.setAcceleration(100)
+    h.moveTo(-2)
+    simulate(h, 100)
+    expect(pins.map((p) => p.value)).toEqual([0, 0, 0, 1])
+})
+
+test("trapezoid profile (closed form)", () => {
+    // 10 units, vmax 2, a 1: ramps of 2 s (2 units each), 3 s cruise -> 7 s.
+    let p = new TrapezoidProfile(10, 2, 1)
+    expect(p.duration).toBeCloseTo(7.0)
+    expect(p.peak).toBeCloseTo(2.0)
+    expect(p.at(1).position).toBeCloseTo(0.5)
+    expect(p.at(1).velocity).toBeCloseTo(1.0)
+    expect(p.at(2).position).toBeCloseTo(2.0)
+    expect(p.at(3.5).position).toBeCloseTo(5.0)
+    expect(p.at(3.5).velocity).toBeCloseTo(2.0)
+    expect(p.at(3.5).acceleration).toBeCloseTo(0.0)
+    expect(p.at(6).position).toBeCloseTo(9.5)
+    expect(p.at(6).velocity).toBeCloseTo(1.0)
+    expect(p.at(6).acceleration).toBeCloseTo(-1.0)
+    expect(p.at(7).position).toBeCloseTo(10.0)
+    expect(p.at(99).velocity).toBeCloseTo(0.0)
+    // Too short to reach vmax: triangle, peak = sqrt(d * a).
+    let t = new TrapezoidProfile(-1, 2, 1)
+    expect(t.peak).toBeCloseTo(1.0)
+    expect(t.duration).toBeCloseTo(2.0)
+    expect(t.at(1).position).toBeCloseTo(-0.5)
+    expect(t.at(1).velocity).toBeCloseTo(-1.0)
+    expect(t.at(2).position).toBeCloseTo(-1.0)
+})
+
+test("s-curve profile respects both limits and is smooth at the ends", () => {
+    let p = new SCurveProfile(100, 50, 100)
+    // T = max(1.875 * 100 / 50, sqrt(5.7735 * 100 / 100)) = 3.75 s
+    expect(p.duration).toBeCloseTo(3.75)
+    expect(p.at(0).position).toBeCloseTo(0.0)
+    expect(p.at(0).velocity).toBeCloseTo(0.0)
+    expect(p.at(0).acceleration).toBeCloseTo(0.0)
+    expect(p.at(3.75).position).toBeCloseTo(100.0)
+    expect(p.at(3.75).velocity).toBeCloseTo(0.0)
+    expect(p.at(1.875).position).toBeCloseTo(50.0)
+    expect(p.at(1.875).velocity).toBeCloseTo(50.0)
+    let vmax = 0.0
+    let amax = 0.0
+    for i in 0..376 {
+        const s = p.at(i / 100.0)
+        if s.velocity > vmax { vmax = s.velocity }
+        let a = s.acceleration
+        if a < 0.0 { a = -a }
+        if a > amax { amax = a }
+    }
+    expect(vmax <= 50.0 + 1.0e-9).toBe(true)
+    expect(amax <= 100.0).toBe(true)
+    let q = new SCurveProfile(1, 50, 2)          // acceleration-limited
+    expect(q.duration).toBeCloseTo(1.6990442448471226, 1.0e-9)
+})

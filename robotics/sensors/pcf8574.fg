@@ -1,0 +1,81 @@
+// robotics/sensors/pcf8574 — NXP/TI PCF8574 8-bit quasi-bidirectional I/O
+// expander (I2C 0x20..0x27; PCF8574A 0x38..0x3F). `pin(n)` gives an object
+// with the Pin contract of core/bus.fg, so the expander's pins work wherever
+// a GPIO pin does (buttons, LCD backpacks, keypads…).
+//
+//   import { PCF8574 } from "robotics/sensors/pcf8574"
+//   let io = new PCF8574(bus, 0x20)
+//   io.begin()?                             // all pins high (inputs)
+//   const led = io.pin(0)
+//   led.write(0)?                           // sink current: LED on
+//   const button = io.pin(7)
+//   button.mode("pullup")?                  // weak internal pull-up
+//   print(button.read()?)
+
+import { level } from "../core/bus.fg"
+import { bit, writeBit } from "../core/bits.fg"
+
+// One pin of a PCF8574.
+export struct PCF8574Pin {
+    chip = nil
+    number = 0
+
+    new(chip, number: int) {
+        this.chip = chip
+        this.number = number
+    }
+
+    // The chip has no direction register: an input is a pin left high.
+    mode(m: str) {
+        if m == "in" || m == "pullup" { return this.chip.setPin(this.number, 1) }
+        if m == "out" { return nil }
+        return nil, error("pcf8574: unknown pin mode '" + m + "'")
+    }
+
+    write(v) { return this.chip.setPin(this.number, v) }
+    read() { return this.chip.getPin(this.number) }
+}
+
+export struct PCF8574 {
+    bus = nil
+    addr = 0x20
+    state = 0xFF            // the output latch
+
+    new(bus, addr: int = 0x20) {
+        this.bus = bus
+        this.addr = addr
+    }
+
+    // Releases every pin (all high), the power-on state.
+    begin() { return this.writePort(0xFF) }
+
+    // Writes the 8 output latches at once.
+    writePort(value: int) {
+        this.bus.write(this.addr, [value % 256])?
+        this.state = value % 256
+        return nil
+    }
+
+    // The levels on the 8 pins.
+    readPort() {
+        const b = this.bus.read(this.addr, 1)?
+        return b[0], nil
+    }
+
+    setPin(n: int, v) {
+        if n < 0 || n > 7 { return nil, error("pcf8574: pin must be 0..7") }
+        return this.writePort(writeBit(this.state, n, level(v) == 1))
+    }
+
+    getPin(n: int) {
+        if n < 0 || n > 7 { return nil, error("pcf8574: pin must be 0..7") }
+        const p = this.readPort()?
+        if bit(p, n) { return 1, nil }
+        return 0, nil
+    }
+
+    // Inverts one output latch.
+    toggle(n: int) { return this.setPin(n, !bit(this.state, n)) }
+
+    pin(n: int) { return new PCF8574Pin(this, n) }
+}

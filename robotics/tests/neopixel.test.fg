@@ -1,0 +1,111 @@
+import { test, expect } from "fogu:test"
+import { Strip, rgb, rgbw, unpack, gamma8, gamma32, colorHSV, wheel, dim, blend, encodeSpi } from "../displays/neopixel.fg"
+
+test("packing", () => {
+    expect(rgb(0x12, 0x34, 0x56)).toBe(0x123456)
+    expect(rgbw(1, 2, 3, 4)).toBe(0x04010203)
+    expect(unpack(0x04010203)).toEqual([1, 2, 3, 4])
+    expect(dim(0xFF8040, 128)).toBe(0x7F4020)
+    expect(blend(0x000000, 0xFF00FF, 255)).toBe(0xFF00FF)
+    expect(blend(0x640000, 0x000064, 51)).toBe(0x500014)
+})
+
+test("gamma table (2.6) matches Adafruit_NeoPixel", () => {
+    expect([0, 1, 28, 29, 64, 127, 128, 200, 254, 255].map((x) => gamma8(x))).toEqual([0, 0, 1, 1, 7, 42, 42, 136, 252, 255])
+    expect(gamma32(0x40C8FF)).toBe(0x0788FF)
+})
+
+test("ColorHSV integer formula", () => {
+    expect(colorHSV(0)).toBe(0xFF0000)
+    expect(colorHSV(21845)).toBe(0x00FF00)
+    expect(colorHSV(43690)).toBe(0x0000FF)
+    expect(colorHSV(10922)).toBe(0xFFFF00)
+    expect(colorHSV(65535)).toBe(0xFF0000)
+    expect(colorHSV(65536 + 21845)).toBe(0x00FF00)
+    expect(colorHSV(5000, 200, 100)).toBe(0x643915)
+    expect(colorHSV(30000, 128, 255)).toBe(0x7FFFDE)
+    expect(colorHSV(50000, 255, 10)).toBe(0x06000A)
+    expect(colorHSV(12345, 0, 255)).toBe(0xFFFFFF)
+    expect(colorHSV(12345, 255, 0)).toBe(0x000000)
+})
+
+test("wheel", () => {
+    expect(wheel(0)).toBe(0xFF0000)
+    expect(wheel(85)).toBe(0x00FF00)
+    expect(wheel(170)).toBe(0x0000FF)
+    expect(wheel(255)).toBe(0xFF0000)
+    expect(wheel(64)).toBe(rgb(63, 192, 0))
+})
+
+test("wire order and brightness", () => {
+    let s = new Strip(2)
+    s.setPixel(0, 0x112233).setRGB(1, 255, 128, 0)
+    expect(s.toBytes().hex()).toBe("221133" + "80ff00")
+    s.setBrightness(127)
+    expect(s.toBytes().toList()).toEqual([17, 8, 25, 64, 127, 0])
+    s.setBrightness(0)
+    expect(s.toBytes().toList()).toEqual([0, 0, 0, 0, 0, 0])
+    expect(s.getPixel(0)).toBe(0x112233)        // pixels keep their value
+
+    let rgbStrip = new Strip(1, "RGB")
+    expect(rgbStrip.setPixel(0, 0x112233).toBytes().hex()).toBe("112233")
+    let w = new Strip(2, "GRBW")
+    w.setPixel(0, rgbw(1, 2, 3, 4)).setPixel(5, 0xFFFFFF)
+    expect(w.bytesPerPixel()).toBe(4)
+    expect(w.toBytes().hex()).toBe("0201030400000000")
+})
+
+test("SPI bit stream: 3 SPI bits per data bit", () => {
+    expect(encodeSpi([0xFF, 0x00, 0xA5], 0).toList()).toEqual([0xDB, 0x6D, 0xB6, 0x92, 0x49, 0x24, 0xD3, 0x49, 0xA6])
+    let s = new Strip(4)
+    s.fill(0x00FF00)
+    const out = s.toSpiBytes()
+    expect(len(out)).toBe(4 * 3 * 3 + 90)
+    expect(out.slice(0, 9).hex()).toBe("db6db6" + "924924" + "924924")
+    expect(out.slice(36).toList().all((b) => b == 0)).toBe(true)
+    expect(len(s.toSpiBytes(15))).toBe(51)
+})
+
+test("effects are deterministic frames", () => {
+    let s = new Strip(8)
+    s.rainbow(1000)
+    expect(s.pixels).toEqual([0xFF0000, 0xFFA400, 0x19FF00, 0x00FF10, 0x00C7FF, 0x0002FF, 0x4100FF, 0xFF0056])
+    s.rainbow(0, 1, 255, 255, false)
+    expect(s.pixels[2]).toBe(colorHSV(16384))
+
+    s.theaterChase(0xFFFFFF, 0)
+    expect(s.pixels.map((p) => p != 0)).toEqual([true, false, false, true, false, false, true, false])
+    s.theaterChase(0xFFFFFF, 1)
+    expect(s.pixels.map((p) => p != 0)).toEqual([false, true, false, false, true, false, false, true])
+    s.theaterChase(0xFFFFFF, 3)
+    expect(s.pixels[0]).toBe(0xFFFFFF)
+
+    s.colorWipe(0x0000FF, 3)
+    expect(s.pixels).toEqual([0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0])
+
+    s.comet(0xFF0000, 4, 3)
+    expect(s.pixels).toEqual([0, 0x3F0000, 0x7F0000, 0xBF0000, 0xFF0000, 0, 0, 0])
+    s.comet(0xFF0000, 1, 3)
+    expect(s.pixels.slice(0, 3)).toEqual([0xBF0000, 0xFF0000, 0])
+    s.comet(0xFF0000, 1, 3, true)
+    expect(s.pixels[7]).toBe(0x7F0000)
+    expect(s.pixels[6]).toBe(0x3F0000)
+
+    s.clear().setPixel(0, 0x808080)
+    s.fade(64)
+    expect(s.pixels[0]).toBe(0x606060)
+    s.rotate(3)
+    expect(s.pixels[3]).toBe(0x606060)
+    s.rotate(-4)
+    expect(s.pixels[7]).toBe(0x606060)
+    s.fill(0xFFFFFF, 2, 3)
+    expect(s.pixels.map((p) => p == 0xFFFFFF)).toEqual([false, false, true, true, true, false, false, false])
+})
+
+test("current estimate", () => {
+    let s = new Strip(10)
+    s.fill(0xFFFFFF)
+    expect(s.currentMa()).toBeCloseTo(610.0)
+    s.clear()
+    expect(s.currentMa()).toBeCloseTo(10.0)
+})

@@ -1,0 +1,111 @@
+// robotics/filters/kalman — scalar Kalman filters:
+//   Kalman1D      the textbook one-state filter (process noise q, measurement noise r);
+//   SimpleKalman  the arithmetic of the Arduino "SimpleKalmanFilter" library;
+//   KalmanAngle   the two-state angle + gyro-bias filter of the TKJ Electronics
+//                 "KalmanFilter" library (accelerometer angle + gyro rate).
+//
+//   import { KalmanAngle } from "robotics/filters/kalman"
+//   let k = new KalmanAngle()
+//   k.setAngle(accelRoll)
+//   const roll = k.update(accelRoll, gyroRateDps, dt)     // degrees, deg/s, seconds
+
+import math from "fogu:math"
+
+export struct Kalman1D {
+    q = 0.01          // process noise variance
+    r = 1.0           // measurement noise variance
+    x = 0.0           // state estimate
+    p = 1.0           // estimate variance
+    k = 0.0           // last gain
+
+    new(q: float = 0.01, r: float = 1.0, initial: float = 0.0, p: float = 1.0) {
+        this.q = q
+        this.r = r
+        this.x = initial
+        this.p = p
+    }
+
+    update(z): float {
+        this.p += this.q
+        this.k = this.p / (this.p + this.r)
+        this.x += this.k * (z - this.x)
+        this.p = (1.0 - this.k) * this.p
+        return this.x
+    }
+
+    value(): float { return this.x }
+}
+
+export struct SimpleKalman {
+    errMeasure = 1.0
+    errEstimate = 1.0
+    q = 0.01
+    last = 0.0
+    gain = 0.0
+
+    new(errMeasure: float, errEstimate: float, q: float) {
+        this.errMeasure = errMeasure
+        this.errEstimate = errEstimate
+        this.q = q
+    }
+
+    update(measurement): float {
+        this.gain = this.errEstimate / (this.errEstimate + this.errMeasure)
+        const current = this.last + this.gain * (measurement - this.last)
+        this.errEstimate = (1.0 - this.gain) * this.errEstimate + math.abs(this.last - current) * this.q
+        this.last = current
+        return current
+    }
+
+    value(): float { return this.last }
+}
+
+export struct KalmanAngle {
+    qAngle = 0.001
+    qBias = 0.003
+    rMeasure = 0.03
+    angle = 0.0
+    bias = 0.0
+    rate = 0.0
+    p00 = 0.0
+    p01 = 0.0
+    p10 = 0.0
+    p11 = 0.0
+
+    new(qAngle: float = 0.001, qBias: float = 0.003, rMeasure: float = 0.03) {
+        this.qAngle = qAngle
+        this.qBias = qBias
+        this.rMeasure = rMeasure
+    }
+
+    // Sets the starting angle (use the first accelerometer angle).
+    setAngle(angle: float) {
+        this.angle = angle
+    }
+
+    // `newAngle` from the accelerometer, `newRate` from the gyro (same angle
+    // unit per second), `dt` in seconds. Returns the filtered angle.
+    update(newAngle: float, newRate: float, dt: float): float {
+        // Predict.
+        this.rate = newRate - this.bias
+        this.angle += dt * this.rate
+        this.p00 += dt * (dt * this.p11 - this.p01 - this.p10 + this.qAngle)
+        this.p01 -= dt * this.p11
+        this.p10 -= dt * this.p11
+        this.p11 += this.qBias * dt
+        // Update.
+        const s = this.p00 + this.rMeasure
+        const k0 = this.p00 / s
+        const k1 = this.p10 / s
+        const y = newAngle - this.angle
+        this.angle += k0 * y
+        this.bias += k1 * y
+        const p00 = this.p00
+        const p01 = this.p01
+        this.p00 -= k0 * p00
+        this.p01 -= k0 * p01
+        this.p10 -= k1 * p00
+        this.p11 -= k1 * p01
+        return this.angle
+    }
+}

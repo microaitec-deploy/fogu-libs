@@ -1,0 +1,99 @@
+
+// 24. Tasks, as a self-test: three things at once without a state machine —
+// a blink task, a "sensor" task reading analog0 every 200 ms, a serial echo
+// task — while the main program prints a status every 500 ms. On the ESP
+// chips the tasks are preemptive (esp-rtos); on the RP2040, STM32 and Uno
+// they switch at delay / yield / channel / mutex points. Compare with example
+// 06, which does two things at once by hand. Prints `ok …` / `FAIL …` lines
+// and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/24-tasks.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+let passed: u8 = 0
+let failed: u8 = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const led = mcu.led().output()
+const sensor = mcu.analog("analog0")
+const readings = mcu.channel(8, "int")
+const lock = mcu.mutex()
+let blinks = 0
+let samples = 0
+let echoed = 0
+let stop = false
+
+fn blinker() {
+    while !stop {
+        led.toggle()
+        blinks += 1
+        mcu.delay(100ms)
+    }
+}
+
+fn sampler() {
+    while !stop {
+        const v = sensor.read()
+        lock.lock()
+        samples += 1
+        lock.unlock()
+        readings.trySend(v)
+        mcu.delay(200ms)
+    }
+}
+
+fn echo() {
+    while !stop {
+        while mcu.serial.available() {
+            const c = mcu.serial.read()
+            mcu.serial.write(c)
+            echoed += 1
+        }
+        mcu.delay(5ms)
+    }
+}
+
+if !mcu.tasksSupported() {
+    print("skip tasks (not on this chip)")
+    print("done: 0 ok, 0 failed")
+} else {
+    const t1 = mcu.task(blinker, { name: "blink" })
+    const t2 = fg sampler()
+    const t3 = mcu.task(echo, { name: "echo", priority: 2 })
+    check(`${mcu.tasks()} tasks created`, mcu.tasks() == 3 && t1.ok() && t2.ok() && t3.ok())
+
+    // the main program keeps its own loop
+    let reports = 0
+    const t0 = mcu.millis()
+    while mcu.millis() - t0 < 3000 {
+        mcu.delay(500ms)
+        reports += 1
+        let last = -1
+        while readings.available() {
+            last = readings.receive()
+        }
+        print(`${mcu.elapsed(t0)} ms: ${blinks} blinks, ${samples} samples (last ${last}), ${echoed} echoed`)
+    }
+    stop = true
+    mcu.delay(250ms)
+
+    check(`main reported ${reports}x`, reports == 6)
+    check(`blink task: ${blinks} blinks`, blinks >= 27 && blinks <= 33)
+    check(`sampler: ${samples} samples`, samples >= 13 && samples <= 17)
+    check("tasks stopped", !t1.running() && !t2.running())
+    for i in 0..mcu.tasks() {
+        print("  ", mcu.taskInfo(i))
+    }
+    check("mutex free", lock.tryLock())
+    lock.unlock()
+    print(`done: ${passed} ok, ${failed} failed`)
+}

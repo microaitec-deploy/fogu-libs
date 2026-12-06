@@ -1,0 +1,10 @@
+// Driver test: DS3231 with nothing on the bus (no scenario): every function
+// answers with its "failed" value instead of stopping.
+import mcu from "mcu"
+import ds3231 from "mcu/drivers/ds3231"
+
+const bus = mcu.i2c()
+print("begin", ds3231.begin(bus), "lost power", ds3231.lostPower())
+print("read", ds3231.read(), ds3231.year(), ds3231.month(), ds3231.day(), ds3231.hour(), ds3231.minute(), ds3231.second())
+print("set", ds3231.set(2026, 11, 16, 12, 0, 0), "temperature", ds3231.temperature())
+print("done")

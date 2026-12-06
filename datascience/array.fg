@@ -1,0 +1,43 @@
+// datascience/array — n-dimensional float64 arrays in the style of NumPy.
+//
+//   import np from "datascience/array"
+//   const a = np.array([[1, 2], [3, 4]])
+//   print(a.shape, a.T().toList(), a.mul(10).add(1).toList())
+//
+// Operations return new arrays (`set` changes one in place); binary operations
+// take a number, a list or an array and broadcast like NumPy. Arrays live in
+// native memory: `a.free()` releases one (they are not garbage-collected).
+
+import native from "./_native.fg"
+import { invoke } from "./_objects.fg"
+
+fn call(name, xs) {
+    return invoke("np." + name, xs, false)
+}
+
+export fn array(...xs) { return call("array", xs) }
+export fn zeros(...xs) { return call("zeros", xs) }
+export fn ones(...xs) { return call("ones", xs) }
+export fn full(...xs) { return call("full", xs) }
+export fn eye(...xs) { return call("eye", xs) }
+export fn arange(...xs) { return call("arange", xs) }
+export fn linspace(...xs) { return call("linspace", xs) }
+export fn random(...xs) { return call("random", xs) }
+export fn randn(...xs) { return call("randn", xs) }
+export fn concat(...xs) { return call("concat", xs) }
+export fn stack(...xs) { return call("stack", xs) }
+export fn where(...xs) { return call("where", xs) }
+
+// ---------- native library and handles ----------
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (arrays, frames, models, scalers) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }

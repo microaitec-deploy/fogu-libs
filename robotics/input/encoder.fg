@@ -1,0 +1,189 @@
+// robotics/input/encoder — quadrature decoding for motor encoders and for
+// rotary knobs with detents.
+//
+// `QuadratureDecoder` counts the edges of two channels A and B with the
+// classic 16-entry transition table: +1 when A leads B, -1 when B leads A,
+// and invalid double transitions (both channels changed: a missed edge) are
+// counted in `errors`. `RotaryEncoder` turns the count into one step per
+// detent, like the RotaryEncoder library.
+//
+// Feed the levels from an interrupt-like polling loop; a PC polling pins
+// through sysfs or Firmata keeps up with knobs, not with fast motor encoders.
+//
+//   import { QuadratureDecoder, RotaryEncoder } from "robotics/input/encoder"
+//   let enc = new QuadratureDecoder()            // x4: every edge counts
+//   enc.update(a.read()?, b.read()?, millis())
+//   print(enc.count, enc.revolutions(4 * 600))     // a 600 PPR encoder
+//
+//   let knob = new RotaryEncoder()               // detent when both lines are high
+//   knob.onTurn = (delta, position) => print(delta, position)
+//   knob.tick(a.read()?, b.read()?, millis())
+
+import { level } from "../core/bus.fg"
+
+// Index: previous state * 4 + new state, state = A * 2 + B.
+// A leads B (00 -> 10 -> 11 -> 01 -> 00) counts up.
+const TABLE = [0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0]
+
+export const QUARTER = 1      // every edge is a step (x4 decoding)
+export const HALF = 2         // two edges per step (x2)
+export const FULL = 4         // one step per full quadrature cycle (x1)
+
+// Division rounding towards minus infinity.
+fn floorDiv(a: int, b: int): int {
+    const q = a / b
+    if a % b != 0 && a < 0 { return q - 1 }
+    return q
+}
+
+export struct QuadratureDecoder {
+    edgesPerStep = 1
+    state = -1            // last A * 2 + B, -1 before the first update
+    count = 0             // edges, signed
+    direction = 0         // +1 / -1 of the last edge, 0 before any
+    errors = 0            // invalid transitions seen
+    lastEdgeMs = nil
+    speed = 0.0           // edges per second between the last two edges
+
+    new(edgesPerStep: int = 1) {
+        this.edgesPerStep = edgesPerStep
+    }
+
+    // Feeds the two channel levels; returns the edge delta: -1, 0 or +1.
+    // The first call only records the starting state.
+    update(a, b, nowMs = nil): int {
+        const s = level(a) * 2 + level(b)
+        if this.state < 0 {
+            this.state = s
+            return 0
+        }
+        if s == this.state { return 0 }
+        const d = TABLE[this.state * 4 + s]
+        this.state = s
+        if d == 0 {
+            this.errors += 1
+            return 0
+        }
+        this.count += d
+        this.direction = d
+        if nowMs != nil {
+            if this.lastEdgeMs != nil && nowMs > this.lastEdgeMs {
+                this.speed = d * 1000.0 / (nowMs - this.lastEdgeMs)
+            }
+            this.lastEdgeMs = nowMs
+        }
+        return d
+    }
+
+    // Steps at the configured resolution.
+    position(): int { return floorDiv(this.count, this.edgesPerStep) }
+
+    // Turns of the shaft, given the edges per revolution (4 x PPR).
+    revolutions(edgesPerRev: int): float { return float(this.count) / edgesPerRev }
+
+    // Angle in degrees, wrapped to [0, 360).
+    angle(edgesPerRev: int): float {
+        let c = this.count % edgesPerRev
+        if c < 0 { c += edgesPerRev }
+        return c * 360.0 / edgesPerRev
+    }
+
+    // Edges per second; zero when no edge arrived in the last `timeoutMs`.
+    velocity(nowMs: int, timeoutMs: int = 500): float {
+        if this.lastEdgeMs == nil || nowMs - this.lastEdgeMs > timeoutMs { return 0.0 }
+        return this.speed
+    }
+
+    // Revolutions per minute.
+    rpm(edgesPerRev: int, nowMs: int, timeoutMs: int = 500): float {
+        return this.velocity(nowMs, timeoutMs) * 60.0 / edgesPerRev
+    }
+
+    reset(count: int = 0) {
+        this.count = count
+        this.errors = 0
+        this.speed = 0.0
+        this.lastEdgeMs = nil
+    }
+}
+
+export const FOUR3 = "four3"      // 4 edges per detent, resting with both lines high (most knobs with pull-ups)
+export const FOUR0 = "four0"      // 4 edges per detent, resting with both lines low
+export const TWO03 = "two03"      // 2 edges per detent, resting at 00 and 11
+
+export struct RotaryEncoder {
+    latch = "four3"
+    decoder = nil
+    position = 0
+    base = 0              // offset between the edge count and `position`
+    direction = 0         // of the last detent step
+    onTurn = nil          // (delta, position)
+    min = nil             // optional limits of `position`
+    max = nil
+    lastStepMs = nil
+    stepIntervalMs = nil  // time between the last two detents
+
+    new(latch: str = "four3") {
+        this.latch = latch
+        this.decoder = new QuadratureDecoder()
+    }
+
+    // Limits the position to [lo, hi] (a menu index, a volume…).
+    setLimits(lo: int, hi: int) {
+        this.min = lo
+        this.max = hi
+        if this.position < lo { this.position = lo }
+        if this.position > hi { this.position = hi }
+    }
+
+    setPosition(p: int) {
+        this.position = p
+        this.decoder.count = 0
+        this.base = p
+    }
+
+    // Feeds the two lines; returns the detent steps made: -1, 0 or +1.
+    tick(a, b, nowMs = nil): int {
+        this.decoder.update(a, b, nowMs)
+        const s = this.decoder.state
+        let raw = nil
+        if this.latch == "four3" {
+            if s == 3 { raw = floorDiv(this.decoder.count, 4) }
+        } else if this.latch == "four0" {
+            if s == 0 { raw = floorDiv(this.decoder.count, 4) }
+        } else if s == 0 || s == 3 {
+            raw = floorDiv(this.decoder.count, 2)
+        }
+        if raw == nil { return 0 }
+        let next = this.base + raw
+        if this.min != nil && next < this.min {
+            // Pin the position at the limit: further turns do not accumulate.
+            this.base += this.min - next
+            next = this.min
+        }
+        if this.max != nil && next > this.max {
+            this.base -= next - this.max
+            next = this.max
+        }
+        const delta = next - this.position
+        if delta == 0 { return 0 }
+        this.position = next
+        if delta > 0 {
+            this.direction = 1
+        } else {
+            this.direction = -1
+        }
+        if nowMs != nil {
+            if this.lastStepMs != nil { this.stepIntervalMs = nowMs - this.lastStepMs }
+            this.lastStepMs = nowMs
+        }
+        if this.onTurn != nil { this.onTurn(delta, next) }
+        return delta
+    }
+
+    // Knob speed in detents per second from the last two steps (0 when unknown).
+    stepsPerSecond(): float {
+        if this.stepIntervalMs == nil || this.stepIntervalMs <= 0 { return 0.0 }
+        return 1000.0 / this.stepIntervalMs
+    }
+}

@@ -1,0 +1,115 @@
+// Sized storage (Fogu 0.8.3): the numeric buffers of the library are packed
+// lists. They must keep looking and behaving like the plain lists they were.
+import { test, expect } from "fogu:test"
+import { window, Fft } from "../math/fft.fg"
+import { mul, mulVec, inverse } from "../math/matrix.fg"
+import { MovingAverage } from "../filters/average.fg"
+import { Stopwatch } from "../util/timing.fg"
+import { Strip, rgb, gamma8, encodeSpi } from "../displays/neopixel.fg"
+import { glyph, columns } from "../displays/font5x7.fg"
+import { encodeList, decode as cobsDecode, CobsStream } from "../protocols/cobs.fg"
+import { encode as slipEncode, SlipStream } from "../protocols/slip.fg"
+import { RegisterDevice } from "../core/mock.fg"
+import { Crc, crc32 } from "../math/crc.fg"
+import { band, pow2 } from "../core/bits.fg"
+
+test("fft: windows and magnitudes are lists of floats", () => {
+    let w = window("rectangle", 4)
+    expect(typeof(w)).toBe("list")
+    expect(w).toEqual([1.0, 1.0, 1.0, 1.0])
+    // Packed float storage: an int stored in it reads back as a float.
+    w[0] = 2
+    expect(str(w[0])).toBe("2.0")
+    let mags = new Fft(8, 8.0).magnitudes([1, 0, -1, 0, 1, 0, -1, 0])
+    expect(typeof(mags)).toBe("list")
+    expect(len(mags)).toBe(4)
+    expect(mags[2]).toBeCloseTo(1.0, 9)
+})
+
+test("matrix: computed rows are float rows, the shape is rows of lists", () => {
+    const p = mul([[1, 2], [3, 4]], [[5, 6], [7, 8]])
+    expect(p).toEqual([[19.0, 22.0], [43.0, 50.0]])
+    expect(str(p)).toBe("[[19.0, 22.0], [43.0, 50.0]]")
+    expect(typeof(p[0])).toBe("list")
+    expect(mulVec([[1, 2], [3, 4]], [1, 1])).toEqual([3.0, 7.0])
+    const [inv, err] = inverse([[4.0, 7.0], [2.0, 6.0]])
+    expect(err).toBe(nil)
+    expect(len(inv[0])).toBe(2)
+    expect(inv[0][0]).toBeCloseTo(0.6, 12)
+})
+
+test("moving average: the ring buffer is a list of floats", () => {
+    let avg = new MovingAverage(3)
+    expect(avg.buf).toEqual([0.0, 0.0, 0.0])
+    avg.update(3)
+    avg.update(6)
+    expect(avg.buf).toEqual([3.0, 6.0, 0.0])
+    expect(avg.value()).toBe(4.5)
+})
+
+test("stopwatch: laps stay a list of ints, also after reset", () => {
+    let sw = new Stopwatch()
+    sw.start(0)
+    sw.lap(10)
+    sw.lap(25)
+    expect(sw.laps).toEqual([10, 15])
+    sw.reset()
+    expect(sw.laps).toEqual([])
+    sw.start(100)
+    sw.lap(130)
+    expect(sw.laps).toEqual([30])
+})
+
+test("neopixel: pixels, gamma and SPI tables", () => {
+    let st = new Strip(3)
+    st.setPixel(0, rgb(1, 2, 3)).setPixel(2, 0xFFFFFFFF)
+    expect(st.pixels).toEqual([66051, 0, 4294967295])
+    st.rotate(1)
+    expect(st.pixels).toEqual([4294967295, 66051, 0])
+    expect(st.getPixel(1)).toBe(66051)
+    expect(gamma8(0)).toBe(0)
+    expect(gamma8(255)).toBe(255)
+    // 0x00 -> 100 100 100 100 100 100 100 100, 0xFF -> 110 110 ...
+    expect(encodeSpi([0x00, 0xFF], 0).toList()).toEqual([0x92, 0x49, 0x24, 0xDB, 0x6D, 0xB6])
+})
+
+test("font: glyph columns are byte lists", () => {
+    expect(glyph("!")).toEqual([0x00, 0x00, 0x5F, 0x00, 0x00])
+    expect(len(columns())).toBe(95 * 5)
+    expect(typeof(glyph("A"))).toBe("list")
+})
+
+test("cobs and slip: byte lists and stream buffers", () => {
+    expect(encodeList([0x11, 0x00, 0x22])).toEqual([2, 0x11, 2, 0x22])
+    const [d, err] = cobsDecode([2, 0x11, 2, 0x22])
+    expect(err).toBe(nil)
+    expect(d.toList()).toEqual([0x11, 0x00, 0x22])
+    let cs = new CobsStream()
+    expect(len(cs.feed([2, 0x11, 2]))).toBe(0)
+    expect(cs.pending).toEqual([2, 0x11, 2])
+    const got = cs.feed([0x22, 0, 1, 0])
+    expect(len(got)).toBe(2)
+    expect(got[0].toList()).toEqual([0x11, 0x00, 0x22])
+    expect(cs.pending).toEqual([])
+    expect(slipEncode([1, 0xC0, 0xDB]).toList()).toEqual([0xC0, 1, 0xDB, 0xDC, 0xDB, 0xDD, 0xC0])
+    let ss = new SlipStream()
+    expect(len(ss.feed([0xC0, 1, 0xDB]))).toBe(0)
+    expect(ss.pending).toEqual([1])
+    const pk = ss.feed([0xDC, 0xC0])
+    expect(pk[0].toList()).toEqual([1, 0xC0])
+    expect(ss.pending).toEqual([])
+})
+
+test("mock registers, CRC tables and bit tables", () => {
+    let dev = new RegisterDevice(8)
+    expect(dev.regs).toEqual([0, 0, 0, 0, 0, 0, 0, 0])
+    dev.set(2, [0xAB, 0xCD])
+    expect(dev.get(3)).toBe(0xCD)
+    expect(dev.regs.slice(2, 4)).toEqual([0xAB, 0xCD])
+    let c = new Crc(32, 0x04C11DB7, 0xFFFFFFFF, true, true, 0xFFFFFFFF)
+    expect(len(c.table)).toBe(256)
+    expect(c.table[1]).toBe(0x77073096)
+    expect(crc32("123456789")).toBe(0xCBF43926)
+    expect(band(0xF0F0, 0xFF00)).toBe(0xF000)
+    expect(pow2(61)).toBe(2305843009213693952)
+})

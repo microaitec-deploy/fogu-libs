@@ -1,0 +1,48 @@
+// Driver test: encoder decoding in the pins' change handlers (watch()), on a
+// simulated rotary encoder (encoder.json) that plays a script of contact
+// edges: A on PB0, B on PB1, the push switch on PB2. The script's times are
+// in encoder.json and repeated in encoder.expected.
+// boards: host
+// not on: pico uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import encoder from "mcu/drivers/encoder"
+
+// before begin(): nothing to read, poll() and watch() do nothing
+encoder.poll()
+encoder.watch()
+print("no begin", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+
+print("begin", encoder.begin(mcu.pin("PB0"), mcu.pin("PB1")), encoder.position())
+encoder.watch()
+// the knob's switch: the library's own debounced click, no driver
+let clicks = 0
+mcu.pin("PB2").onClick(() => {
+    clicks += 1
+})
+
+mcu.delay(20ms)
+print("cw 1", encoder.raw(), encoder.position(), encoder.delta())
+mcu.delay(20ms)
+print("cw 2", encoder.raw(), encoder.position(), encoder.delta())
+mcu.delay(20ms)
+print("ccw 1", encoder.raw(), encoder.position(), encoder.delta())
+mcu.delay(20ms)
+print("bounce", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+mcu.delay(20ms)
+print("one and back", encoder.raw(), encoder.position(), encoder.delta())
+mcu.delay(15ms)
+print("halfway", encoder.raw(), encoder.position())
+mcu.delay(5ms)
+print("and back", encoder.raw(), encoder.position(), encoder.delta())
+mcu.delay(80ms)
+print("switch", clicks, encoder.raw())
+// other encoders: 2 or 1 transitions per click
+print("detents", encoder.detents(2), encoder.position(), encoder.detents(1), encoder.position(), encoder.detents(3), encoder.detents(0), encoder.detents(4), encoder.position())
+encoder.reset()
+print("reset", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+// below zero, stopping one transition short of a click
+mcu.delay(30ms)
+print("ccw 2.75", encoder.raw(), encoder.position(), encoder.delta(), encoder.detents(2), encoder.position(), encoder.detents(1), encoder.position(), encoder.detents(4))
+mcu.delay(20ms)
+print("ccw 3", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+print("done")

@@ -1,0 +1,142 @@
+// robotics/sensors/tcs34725 — ams TCS34725 RGB + clear colour sensor (I2C 0x29).
+//
+// Lux and colour temperature follow ams application note DN40 (IR removal
+// from the clear channel, device factor 310); McCamy's formula is available
+// as an alternative for the colour temperature.
+//
+//   import { TCS34725 } from "robotics/sensors/tcs34725"
+//   let s = new TCS34725(bus)
+//   s.begin()?
+//   s.configure(50.4, 4)?                   // integration ms, gain 1/4/16/60
+//   const c = s.read()?                     // { r, g, b, c, lux, colorTemperature }
+
+import { I2CDevice } from "../core/bus.fg"
+import { hex } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const CMD = 0x80
+export const CMD_AUTO_INC = 0xA0
+export const REG_ENABLE = 0x00
+export const REG_ATIME = 0x01
+export const REG_WTIME = 0x03
+export const REG_CONTROL = 0x0F
+export const REG_ID = 0x12
+export const REG_STATUS = 0x13
+export const REG_CDATA = 0x14
+
+export const ENABLE_PON = 0x01
+export const ENABLE_AEN = 0x02
+
+const GAINS = [1, 4, 16, 60]
+
+// DN40 coefficients for the TCS3472x.
+const DF = 310.0
+const R_COEF = 0.136
+const G_COEF = 1.0
+const B_COEF = -0.444
+const CT_COEF = 3810.0
+const CT_OFFSET = 1391.0
+
+// DN40: { lux, colorTemperature (K), ir } from raw counts.
+export fn dn40(r: int, g: int, b: int, c: int, integrationMs: float, gain: int): map {
+    let ir = 0.0
+    if r + g + b > c { ir = (r + g + b - c) / 2.0 }
+    const r2 = r - ir
+    const g2 = g - ir
+    const b2 = b - ir
+    const cpl = integrationMs * gain / DF
+    let cct = 0.0
+    if r2 > 0.0 { cct = CT_COEF * b2 / r2 + CT_OFFSET }
+    let lux = (R_COEF * r2 + G_COEF * g2 + B_COEF * b2) / cpl
+    if lux < 0.0 { lux = 0.0 }
+    return { lux: lux, colorTemperature: cct, ir: ir }
+}
+
+// Correlated colour temperature in K by McCamy's formula (CIE xy from RGB).
+export fn mccamy(r: int, g: int, b: int): float {
+    const X = -0.14282 * r + 1.54924 * g - 0.95641 * b
+    const Y = -0.32466 * r + 1.57837 * g - 0.73191 * b
+    const Z = -0.68202 * r + 0.77073 * g + 0.56332 * b
+    const sum = X + Y + Z
+    if sum == 0.0 { return 0.0 }
+    const xc = X / sum
+    const yc = Y / sum
+    const n = (xc - 0.3320) / (0.1858 - yc)
+    return 449.0 * n * n * n + 3525.0 * n * n + 6823.3 * n + 5520.33
+}
+
+// Counts normalised to 0..255 per channel using the clear channel.
+export fn toRgb8(r: int, g: int, b: int, c: int): list {
+    if c == 0 { return [0, 0, 0] }
+    let out = []
+    for v in [r, g, b] {
+        let x = round(v * 255.0 / c)
+        if x > 255 { x = 255 }
+        out.push(x)
+    }
+    return out
+}
+
+export struct TCS34725 {
+    dev = nil
+    atime = 0xFF
+    gain = 1
+
+    new(bus, addr: int = 0x29) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the id (0x44 TCS34721/5, 0x4D TCS34723/7) and enables the ADC.
+    begin() {
+        const id = this.dev.readU8(CMD + REG_ID)?
+        if id != 0x44 && id != 0x4D && id != 0x10 {
+            return nil, error("tcs34725: unexpected id 0x" + hex(id))
+        }
+        this.configure(this.integrationMs(), this.gain)?
+        this.enable()?
+        return id, nil
+    }
+
+    enable() {
+        this.dev.writeU8(CMD + REG_ENABLE, ENABLE_PON)?
+        this.dev.delay(3)
+        return this.dev.writeU8(CMD + REG_ENABLE, ENABLE_PON + ENABLE_AEN)
+    }
+
+    disable() { return this.dev.updateReg(CMD + REG_ENABLE, ENABLE_PON + ENABLE_AEN, 0) }
+
+    integrationMs(): float { return (256 - this.atime) * 2.4 }
+
+    // Integration time in ms (2.4 .. 614.4, steps of 2.4) and gain (1, 4, 16 or 60).
+    configure(integrationMs, gain: int) {
+        const idx = GAINS.index_of(gain)
+        if idx < 0 { return nil, error("tcs34725: gain must be 1, 4, 16 or 60") }
+        let cycles = round(float(integrationMs) / 2.4)
+        if cycles < 1 { cycles = 1 }
+        if cycles > 256 { cycles = 256 }
+        this.atime = 256 - cycles
+        this.gain = gain
+        this.dev.writeU8(CMD + REG_ATIME, this.atime)?
+        return this.dev.writeU8(CMD + REG_CONTROL, idx)
+    }
+
+    // True when a complete integration cycle is available (STATUS.AVALID).
+    dataReady() {
+        const st = this.dev.readU8(CMD + REG_STATUS)?
+        return st % 2 == 1, nil
+    }
+
+    // Raw counts { c, r, g, b }.
+    readRaw() {
+        const d = this.dev.readReg(CMD_AUTO_INC + REG_CDATA, 8)?
+        return { c: d.readU16(0), r: d.readU16(2), g: d.readU16(4), b: d.readU16(6) }, nil
+    }
+
+    // Waits one integration period: { r, g, b, c, lux, colorTemperature, ir }.
+    read() {
+        this.dev.delay(int(this.integrationMs()) + 1)
+        const raw = this.readRaw()?
+        const x = dn40(raw.r, raw.g, raw.b, raw.c, this.integrationMs(), this.gain)
+        return raw.merge(x), nil
+    }
+}

@@ -1,0 +1,25 @@
+# datasheet, "measurement sequence example": high byte 1000_0011, low byte 1001_0000
+# = 33680 counts; 33680 / 1.2 = 28067 lx (28066.7)
+begin true
+lux 28067 280667 33680
+# the same counts in the 0.5 lx mode are half the light: 14033 lx, 14033.3
+fine true 14033 140333 true
+# 0 / 1.2, 1 / 1.2 = 0.83, 12 / 1.2 = 10, 65535 / 1.2 = 54612.5
+convert 0 1 10 54613
+absent false -1 -1 -1 false
+done
+[i2c] W 0x23: 01
+[i2c] W 0x23: 07
+[i2c] W 0x23: 10
+[i2c] R 0x23: 83 90
+[i2c] R 0x23: 83 90
+[i2c] R 0x23: 83 90
+[i2c] W 0x23: 11
+[i2c] R 0x23: 83 90
+[i2c] R 0x23: 83 90
+[i2c] W 0x23: 10
+[i2c] NACK 0x5C
+[i2c] NACK 0x5C
+[i2c] NACK 0x5C
+[i2c] NACK 0x5C
+[i2c] NACK 0x5C

@@ -1,0 +1,74 @@
+// robotics/sensors/max31855 — Maxim MAX31855 cold-junction compensated
+// thermocouple-to-digital converter (SPI, read only).
+//
+// Each read clocks out one 32-bit frame: 14-bit thermocouple temperature
+// (0.25 C), fault flag, 12-bit internal (cold junction) temperature
+// (0.0625 C) and three fault detail bits.
+//
+//   import { MAX31855 } from "robotics/sensors/max31855"
+//   let tc = new MAX31855(spi)            // an SPI bus or an SPIDevice with its CS pin
+//   print(tc.temperature()?)                // degrees Celsius; a fault is an error value
+//   const m = tc.read()?                    // { thermocouple, internal, fault, raw }
+
+import { toBytes } from "../core/bus.fg"
+import { toSigned } from "../core/bits.fg"
+
+export const FAULT_OPEN = "open circuit"
+export const FAULT_SHORT_GND = "short to GND"
+export const FAULT_SHORT_VCC = "short to VCC"
+
+// { thermocouple (C), internal (C), fault (nil or a description), raw }
+// from the 4 bytes of a frame (most significant first).
+export fn decode(frame): map {
+    const b = toBytes(frame)
+    const hi = b[0] * 256 + b[1]
+    const lo = b[2] * 256 + b[3]
+    let fault = nil
+    if hi % 2 == 1 {
+        if lo % 2 == 1 {
+            fault = FAULT_OPEN
+        } else if (lo / 2) % 2 == 1 {
+            fault = FAULT_SHORT_GND
+        } else if (lo / 4) % 2 == 1 {
+            fault = FAULT_SHORT_VCC
+        } else {
+            fault = "fault"
+        }
+    }
+    return {
+        thermocouple: toSigned(hi / 4, 14) * 0.25,
+        internal: toSigned(lo / 16, 12) * 0.0625,
+        fault: fault,
+        raw: hi * 65536 + lo
+    }
+}
+
+export fn celsiusToFahrenheit(c): float { return float(c) * 1.8 + 32.0 }
+
+export struct MAX31855 {
+    spi = nil
+
+    new(spi) {
+        this.spi = spi
+    }
+
+    // The decoded frame; `fault` is set instead of failing.
+    read() {
+        const rx = this.spi.transfer([0, 0, 0, 0])?
+        if len(rx) != 4 { return nil, error("max31855: expected 4 bytes, got " + str(len(rx))) }
+        return decode(rx), nil
+    }
+
+    // Thermocouple temperature in C; a fault is an error value.
+    temperature() {
+        const m = this.read()?
+        if m.fault != nil { return nil, error("max31855: thermocouple " + m.fault) }
+        return m.thermocouple, nil
+    }
+
+    // Cold-junction (chip) temperature in C.
+    internalTemperature() {
+        const m = this.read()?
+        return m.internal, nil
+    }
+}

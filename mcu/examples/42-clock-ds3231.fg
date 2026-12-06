@@ -1,0 +1,28 @@
+// 42 - DS3231 real-time clock: set it once, then print date and time.
+// Wiring: VCC to 3.3 V, GND, SDA, SCL (address 0x68); a CR2032 keeps it running.
+import mcu from "mcu"
+import ds3231 from "mcu/drivers/ds3231"
+
+const bus = mcu.i2c()
+if !ds3231.begin(bus) {
+    print("no DS3231 at 0x68")
+}
+if ds3231.lostPower() {
+    // first power-up, or the battery ran out: put today here
+    print("clock was stopped: setting it", ds3231.set(2026, 11, 16, 12, 0, 0))
+}
+
+// "07" for 7
+fn two(n: int): str {
+    if n < 10 {
+        return `0${n}`
+    }
+    return `${n}`
+}
+
+loop {
+    if ds3231.read() {
+        print(`${ds3231.year()}-${two(ds3231.month())}-${two(ds3231.day())} ${two(ds3231.hour())}:${two(ds3231.minute())}:${two(ds3231.second())}  weekday ${ds3231.weekday()}  ${ds3231.temperature() / 100} C`)
+    }
+    mcu.delay(1s)
+}

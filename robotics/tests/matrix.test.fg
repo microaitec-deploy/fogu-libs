@@ -1,0 +1,62 @@
+import { test, expect } from "fogu:test"
+import {
+    zeros, identity, diag, copy, add, sub, scale, mul, mulVec, transpose, det, inverse, solve,
+    leastSquares, dot, cross, norm, normalize, approx
+} from "../math/matrix.fg"
+
+test("construction and element-wise operations", () => {
+    expect(zeros(2, 3)).toEqual([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    expect(identity(2)).toEqual([[1.0, 0.0], [0.0, 1.0]])
+    expect(diag([2, 3])).toEqual([[2.0, 0.0], [0.0, 3.0]])
+    const a = [[1.0, 2.0], [3.0, 4.0]]
+    let b = copy(a)
+    b[0][0] = 9.0
+    expect(a[0][0]).toBe(1.0)
+    expect(add(a, a)).toEqual([[2.0, 4.0], [6.0, 8.0]])
+    expect(sub(a, identity(2))).toEqual([[0.0, 2.0], [3.0, 3.0]])
+    expect(scale(a, 2)).toEqual([[2.0, 4.0], [6.0, 8.0]])
+    expect(transpose([[1, 2, 3], [4, 5, 6]])).toEqual([[1, 4], [2, 5], [3, 6]])
+})
+
+test("products", () => {
+    const a = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    const b = [[7.0, 8.0], [9.0, 10.0], [11.0, 12.0]]
+    expect(mul(a, b)).toEqual([[58.0, 64.0], [139.0, 154.0]])
+    expect(mulVec(a, [1.0, 0.0, -1.0])).toEqual([-2.0, -2.0])
+})
+
+test("determinant, inverse and solve", (): error => {
+    expect(det([[4.0, 7.0], [2.0, 6.0]])).toBeCloseTo(10.0)
+    expect(det([[2, 0, 1], [1, 3, 2], [1, 1, 1]])).toBeCloseTo(0.0)
+    expect(det([[0.0, 2.0], [3.0, 0.0]])).toBeCloseTo(-6.0)
+    expect(det([[6, 1, 1], [4, -2, 5], [2, 8, 7]])).toBeCloseTo(-306.0)
+    const inv = inverse([[4.0, 7.0], [2.0, 6.0]])?
+    expect(approx(inv, [[0.6, -0.7], [-0.2, 0.4]])).toBe(true)
+    const m = [[2.0, -1.0, 0.0], [-1.0, 2.0, -1.0], [0.0, -1.0, 2.0]]
+    expect(approx(mul(m, inverse(m)?), identity(3))).toBe(true)
+    const [none, err] = inverse([[1.0, 2.0], [2.0, 4.0]])
+    expect(none).toBeNil()
+    expect(err.message).toBe("matrix.inverse: singular matrix")
+    // 2x + y = 5, x - y = 1  ->  x = 2, y = 1
+    const x = solve([[2.0, 1.0], [1.0, -1.0]], [5.0, 1.0])?
+    expect(x[0]).toBeCloseTo(2.0)
+    expect(x[1]).toBeCloseTo(1.0)
+    return nil
+})
+
+test("least squares line fit", (): error => {
+    // y = 2x + 1 sampled at x = 0..3
+    const a = [[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [3.0, 1.0]]
+    const fit = leastSquares(a, [1.0, 3.0, 5.0, 7.0])?
+    expect(fit[0]).toBeCloseTo(2.0)
+    expect(fit[1]).toBeCloseTo(1.0)
+    return nil
+})
+
+test("vectors", () => {
+    expect(dot([1, 2, 3], [4, 5, 6])).toBeCloseTo(32.0)
+    expect(cross([1, 0, 0], [0, 1, 0])).toEqual([0, 0, 1])
+    expect(norm([3, 4])).toBeCloseTo(5.0)
+    expect(normalize([0.0, 5.0])).toEqual([0.0, 1.0])
+    expect(normalize([0.0, 0.0])).toEqual([0.0, 0.0])
+})

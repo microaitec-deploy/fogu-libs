@@ -1,0 +1,83 @@
+// robotics/sensors/mcp3008 — Microchip MCP3008 / MCP3004 10-bit and MCP3208 /
+// MCP3204 12-bit SPI analog-to-digital converters (SPI mode 0).
+//
+//   import { MCP3008 } from "robotics/sensors/mcp3008"
+//   let adc = new MCP3008(spi, csPin, 3.3)   // cs = nil when the backend drives chip select
+//   print(adc.read(0)?)                     // 0..1023
+//   print(adc.readVolts(0)?)                // against VREF
+//   print(adc.readDifferential(0)?)         // CH0 - CH1
+
+import { SPIDevice } from "../core/bus.fg"
+
+export struct MCP3008 {
+    dev = nil
+    vref = 3.3
+    channels = 8
+
+    new(spi, cs = nil, vref = 3.3) {
+        this.dev = new SPIDevice(spi, cs)
+        this.vref = float(vref)
+    }
+
+    // Start bit, then SGL/DIFF + D2 D1 D0; the 10 result bits follow a null bit.
+    sample(config: int) {
+        const rx = this.dev.transfer([0x01, config * 16, 0x00])?
+        return (rx[1] % 4) * 256 + rx[2], nil
+    }
+
+    // Single-ended reading of channel 0..7: 0..1023.
+    read(channel: int) {
+        if channel < 0 || channel >= this.channels { return nil, error("mcp3008: channel out of range") }
+        return this.sample(8 + channel)
+    }
+
+    // Pseudo-differential reading, `pair` 0..7 as in the datasheet:
+    // 0 = CH0-CH1, 1 = CH1-CH0, 2 = CH2-CH3, 3 = CH3-CH2, …
+    readDifferential(pair: int) {
+        if pair < 0 || pair >= this.channels { return nil, error("mcp3008: pair out of range") }
+        return this.sample(pair)
+    }
+
+    toVolts(raw: int): float { return raw * this.vref / 1024.0 }
+
+    readVolts(channel: int) {
+        const raw = this.read(channel)?
+        return this.toVolts(raw), nil
+    }
+}
+
+// The 12-bit MCP3208 (8 channels) / MCP3204 (4 channels).
+export struct MCP3208 {
+    dev = nil
+    vref = 3.3
+    channels = 8
+
+    new(spi, cs = nil, vref = 3.3) {
+        this.dev = new SPIDevice(spi, cs)
+        this.vref = float(vref)
+    }
+
+    // Five leading zeros, start bit, SGL/DIFF, D2 | D1 D0 … | 12 result bits.
+    sample(config: int) {
+        const rx = this.dev.transfer([0x04 + config / 4, (config % 4) * 64, 0x00])?
+        return (rx[1] % 16) * 256 + rx[2], nil
+    }
+
+    // Single-ended reading of channel 0..7: 0..4095.
+    read(channel: int) {
+        if channel < 0 || channel >= this.channels { return nil, error("mcp3208: channel out of range") }
+        return this.sample(8 + channel)
+    }
+
+    readDifferential(pair: int) {
+        if pair < 0 || pair >= this.channels { return nil, error("mcp3208: pair out of range") }
+        return this.sample(pair)
+    }
+
+    toVolts(raw: int): float { return raw * this.vref / 4096.0 }
+
+    readVolts(channel: int) {
+        const raw = this.read(channel)?
+        return this.toVolts(raw), nil
+    }
+}

@@ -1,0 +1,217 @@
+// tests/host/sim_core — what the simulated `mcu` module and its devices share:
+// a virtual clock in microseconds, timers on it, the pins, and the logs.
+// Nothing here waits for real time: mcu.delay(1s) moves the clock by 1 s.
+
+let nowUs = 0
+let timers = []          // { at, run }, sorted by `at`
+let busLog = []          // bus transfers, in the order they happened
+let deviceLog = []       // what the devices on plain pins noticed
+let pins = {}            // "4" → { mode, out, ext, listeners, handlers }
+
+// "0x76" or "118" or 118 → 118
+export fn num(v) {
+    if typeof(v) != "str" {
+        return v
+    }
+    const s = v.lower()
+    if s.starts_with("0x") {
+        let h = s.slice(2)
+        if h.len() % 2 == 1 {
+            h = "0" + h
+        }
+        let n = 0
+        for b in bytes(h, "hex") {
+            n = n * 256 + b
+        }
+        return n
+    }
+    return int(v)
+}
+
+// 10 → "0A"
+export fn hex2(b) {
+    return bytes([b & 0xFF]).hex().upper()
+}
+
+// [1, 171] → " 01 AB"
+export fn hexList(list) {
+    let s = ""
+    for b in list {
+        s = s + " " + hex2(b)
+    }
+    return s
+}
+
+// [1, 171] → "01AB"
+export fn hexKey(list) {
+    let s = ""
+    for b in list {
+        s = s + hex2(b)
+    }
+    return s
+}
+
+export fn now() {
+    return nowUs
+}
+
+// Runs `run` when the clock reaches `us` (an absolute time).
+export fn at(us, run) {
+    let i = 0
+    while i < timers.len() && timers[i].at <= us {
+        i += 1
+    }
+    timers.insert(i, { at: us, run: run })
+}
+
+// Moves the clock on by `us`, running the timers that fall due on the way.
+export fn advance(us) {
+    const target = nowUs + us
+    loop {
+        if timers.len() == 0 || timers[0].at > target {
+            break
+        }
+        const t = timers.shift()
+        if t.at > nowUs {
+            nowUs = t.at
+        }
+        t.run()
+    }
+    if target > nowUs {
+        nowUs = target
+    }
+}
+
+export fn logBus(line) {
+    busLog.push(line)
+}
+
+export fn logDevice(line) {
+    deviceLog.push(line)
+}
+
+export fn busLines() {
+    return busLog
+}
+
+export fn deviceLines() {
+    return deviceLog
+}
+
+// ---- pins -----------------------------------------------------------------
+// A pin is known by its number: "GP4", "D4" and 4 are pin 4 ("A0".."A5" are
+// 14..19, as on an Arduino Uno; "PB5" is 105: port letter * 100 + number).
+
+export fn pinNumber(name) {
+    if typeof(name) != "str" {
+        return name
+    }
+    const s = name.upper()
+    let digits = ""
+    let i = s.len() - 1
+    while i >= 0 && s.slice(i, i + 1) >= "0" && s.slice(i, i + 1) <= "9" {
+        digits = s.slice(i, i + 1) + digits
+        i -= 1
+    }
+    if digits == "" {
+        return -1
+    }
+    const n = int(digits)
+    const head = s.slice(0, i + 1)
+    if head == "A" {
+        return 14 + n
+    }
+    if head.len() == 2 && head.starts_with("P") {
+        return (head.slice(1, 2).code() - 65) * 100 + n
+    }
+    return n
+}
+
+fn pinOf(n) {
+    const k = str(n)
+    if pins[k] == nil {
+        pins[k] = { mode: "none", out: false, ext: false, driven: false, listeners: [], handlers: [] }
+    }
+    return pins[k]
+}
+
+// What the program drives on the pin: true / false, or nil while it is an input.
+export fn level(n) {
+    let p = pinOf(n)
+    if p.mode == "out" {
+        return p.out
+    }
+    return nil
+}
+
+// What the program reads on the pin.
+export fn readPin(n) {
+    let p = pinOf(n)
+    if p.mode == "out" {
+        return p.out
+    }
+    if p.driven {
+        return p.ext
+    }
+    return p.mode == "pullup"
+}
+
+// A device sets what an input pin reads.
+export fn drive(n, high) {
+    let p = pinOf(n)
+    const before = readPin(n)
+    p.ext = high
+    p.driven = true
+    const after = readPin(n)
+    if before != after && p.mode != "out" {
+        for h in p.handlers {
+            h(after)
+        }
+    }
+}
+
+// A device stops driving the pin (an open contact, an open-drain output that
+// lets go): the pin reads its pull-up again, or low without one.
+export fn release(n) {
+    let p = pinOf(n)
+    const before = readPin(n)
+    p.driven = false
+    const after = readPin(n)
+    if before != after && p.mode != "out" {
+        for h in p.handlers {
+            h(after)
+        }
+    }
+}
+
+// A device asks to be told when what the program drives changes.
+export fn onChange(n, run) {
+    pinOf(n).listeners.push(run)
+}
+
+// The program asks to be told when an input pin changes: run(level).
+export fn onInput(n, run) {
+    pinOf(n).handlers.push(run)
+}
+
+// The program configures or drives the pin: mode "out" / "in" / "pullup" /
+// "pulldown" (nil keeps the mode), `out` the level of an output (nil keeps it).
+export fn setPin(n, mode, out) {
+    let p = pinOf(n)
+    const before = level(n)
+    if mode != nil {
+        p.mode = mode
+    }
+    if out != nil {
+        p.out = out
+    }
+    if level(n) != before {
+        for l in p.listeners {
+            l()
+        }
+    }
+}
+
+export fn pinMode(n) {
+    return pinOf(n).mode
+}

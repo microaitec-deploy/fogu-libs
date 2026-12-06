@@ -1,0 +1,23 @@
+// Filter rows with expressions, derive new columns, sort and pick columns.
+import df from "datascience/dataframe"
+
+const raw = df.readCsv("examples/data/sales.csv")?
+const sales = raw.dropNil()            // skip the row with a missing value
+
+// a derived column from an expression
+const orders = sales.withColumn("revenue", "round(units * price, 2)")
+
+// big coffee orders, highest revenue first
+const bigCoffee = orders
+    .filter("product == 'coffee' and units >= 14")
+    .sort("revenue", { desc: true })
+    .selectColumns("date", "region", "units", "revenue")
+print(bigCoffee.toString())
+
+// conditional labels and string functions
+const labeled = orders.withColumn("size", "if(units >= 10, 'large', 'small')")
+print(labeled.selectColumns("date", "region", "units", "size").head(5).toString())
+print("February rows:", orders.filter("startsWith(date, '2026-02')").rows)
+
+// sort by several columns: region, then units
+print(orders.sort(["region", "units"]).selectColumns("region", "product", "units").head(6).toString())

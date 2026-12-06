@@ -1,0 +1,513 @@
+import { test, expect } from "fogu:test"
+import math from "fogu:math"
+import fs from "fogu:fs"
+import { Module, blackbox, lit, mux, cat, rep } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+
+fn signed(v, w) {
+    if v >= (1 << (w - 1)) { return v - (1 << w) }
+    return v
+}
+
+fn flag(b) {
+    if b { return 1 }
+    return 0
+}
+
+// 32-bit product from 16-bit limbs, without leaving 64 bits.
+fn mul32(a, b) {
+    const al = a & 0xFFFF
+    const ah = a >> 16
+    const bl = b & 0xFFFF
+    const bh = b >> 16
+    return (al * bl + (((ah * bl + al * bh) & 0xFFFF) << 16)) & 0xFFFFFFFF
+}
+
+// One output per operator, all fed by a, b (w bits) and n (shift amount).
+fn alu(w) {
+    let m = new Module(`alu${w}`)
+    const a = m.input("a", w)
+    const b = m.input("b", w)
+    const n = m.input("n", 6)
+    const out = fn(name, width, e) { m.assign(m.output(name, width), e) }
+    out("add", w, a.add(b))
+    out("sub", w, a.sub(b))
+    out("mul", w, a.mul(b))
+    out("band", w, a.and(b))
+    out("bor", w, a.or(b))
+    out("bxor", w, a.xor(b))
+    out("bnot", w, a.not())
+    out("neg", w, a.neg())
+    out("eq", 1, a.eq(b))
+    out("ne", 1, a.ne(b))
+    out("lt", 1, a.lt(b))
+    out("le", 1, a.le(b))
+    out("gt", 1, a.gt(b))
+    out("ge", 1, a.ge(b))
+    out("slt", 1, a.slt(b))
+    out("sle", 1, a.sle(b))
+    out("sgt", 1, a.sgt(b))
+    out("sge", 1, a.sge(b))
+    out("shl", w, a.shl(n))
+    out("shr", w, a.shr(n))
+    out("sar", w, a.sar(n))
+    out("shl3", w, a.shl(3))
+    out("shr3", w, a.shr(3))
+    out("sar3", w, a.sar(3))
+    out("rand", 1, a.redAnd())
+    out("ror", 1, a.redOr())
+    out("rxor", 1, a.redXor())
+    out("pick", w, mux(a.bit(0), a, b))
+    return m
+}
+
+fn checkAlu(sim, w, a, b, n) {
+    const mask = (1 << w) - 1
+    sim.set("a", a)
+    sim.set("b", b)
+    sim.set("n", n)
+    sim.eval()
+    const sa = signed(a, w)
+    const sb = signed(b, w)
+    const want = {
+        add: (a + b) & mask,
+        sub: (a - b) & mask,
+        mul: mul32(a, b) & mask,
+        band: a & b,
+        bor: a | b,
+        bxor: a ^ b,
+        bnot: mask - a,
+        neg: ((1 << w) - a) & mask,
+        eq: flag(a == b),
+        ne: flag(a != b),
+        lt: flag(a < b),
+        le: flag(a <= b),
+        gt: flag(a > b),
+        ge: flag(a >= b),
+        slt: flag(sa < sb),
+        sle: flag(sa <= sb),
+        sgt: flag(sa > sb),
+        sge: flag(sa >= sb),
+        shl: match n >= w { true => 0, false => (a << n) & mask },
+        shr: match n >= w { true => 0, false => a >> n },
+        sar: math.floor(float(sa) / math.pow(2, math.min(n, w))) & mask,
+        shl3: match 3 >= w { true => 0, false => (a << 3) & mask },
+        shr3: match 3 >= w { true => 0, false => a >> 3 },
+        sar3: math.floor(float(sa) / math.pow(2, math.min(3, w))) & mask,
+        rand: flag(a == mask),
+        ror: flag(a != 0),
+        rxor: math.popcount(a) % 2,
+        pick: match a % 2 == 1 { true => a, false => b },
+    }
+    for name, value in want {
+        if sim.get(name) != value {
+            return `${name}: a=${a} b=${b} n=${n} w=${w}: got ${sim.get(name)}, want ${value}`
+        }
+    }
+    return ""
+}
+
+test("operators agree with a reference, corner values and random values", () => {
+    math.seed(7)
+    for w in [1, 2, 8, 13, 31, 32] {
+        const sim = simulate(alu(w))?
+        const mask = (1 << w) - 1
+        const corners = [0, 1, mask, mask - 1, 1 << (w - 1), (1 << (w - 1)) - 1].map((v) => v & mask)
+        for a in corners {
+            for b in corners {
+                for n in [0, 1, w - 1, w, 40] {
+                    if n < 0 { continue }
+                    expect(checkAlu(sim, w, a, b, n)).toBe("")
+                }
+            }
+        }
+        for i in 0..150 {
+            expect(checkAlu(sim, w, math.randomInt(0, mask), math.randomInt(0, mask), math.randomInt(0, 40))).toBe("")
+        }
+    }
+})
+
+test("32-bit multiplication wraps like hardware", () => {
+    const sim = simulate(alu(32))?
+    for v in [[0xFFFFFFFF, 0xFFFFFFFF, 1], [65536, 65536, 0], [3, 0x80000001, 0x80000003], [0x12345678, 2, 0x2468ACF0]] {
+        sim.set("a", v[0])
+        sim.set("b", v[1])
+        sim.eval()
+        expect(sim.get("mul")).toBe(v[2])
+    }
+})
+
+test("slices, extensions, concatenation and repetition", () => {
+    let m = new Module("bits")
+    const a = m.input("a", 8)
+    m.assign(m.output("nib", 4), a.slice(6, 3))
+    m.assign(m.output("top", 1), a.bit(7))
+    m.assign(m.output("zx", 12), a.zext(12))
+    m.assign(m.output("sx", 12), a.sext(12))
+    m.assign(m.output("sx1", 4), a.bit(0).sext(4))
+    m.assign(m.output("joined", 13), cat(a.bit(0), a, lit(5, 4)))
+    m.assign(m.output("thrice", 6), rep(a.slice(1, 0), 3))
+    m.assign(m.output("sliced", 3), a.add(1).slice(4, 2))
+    const sim = simulate(m)?
+    for v in [0x00, 0xFF, 0x80, 0x7F, 0xA6, 0x59] {
+        sim.set("a", v)
+        sim.eval()
+        expect(sim.get("nib")).toBe((v >> 3) & 0xF)
+        expect(sim.get("top")).toBe(v >> 7)
+        expect(sim.get("zx")).toBe(v)
+        expect(sim.get("sx")).toBe(signed(v, 8) & 0xFFF)
+        expect(sim.get("sx1")).toBe((v & 1) * 15)
+        expect(sim.get("joined")).toBe(((v & 1) << 12) | (v << 4) | 5)
+        expect(sim.get("thrice")).toBe((v & 3) * 0b010101)
+        expect(sim.get("sliced")).toBe((((v + 1) & 0xFF) >> 2) & 7)
+        expect(sim.getSigned("sx")).toBe(signed(v, 8))
+    }
+})
+
+test("registers start at init, update together on the edge, reset to init", () => {
+    let m = new Module("swap")
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const x = m.outputReg("x", 4, { init: 3 })
+    const y = m.outputReg("y", 4, { init: 9 })
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(x, y)                                 // both read the values from before the edge
+        b.set(y, x)
+    })
+    const sim = simulate(m)?
+    expect([sim.get("x"), sim.get("y")]).toEqual([3, 9])
+    sim.tick()
+    expect([sim.get("x"), sim.get("y")]).toEqual([9, 3])
+    sim.tick(2)
+    expect([sim.get("x"), sim.get("y")]).toEqual([9, 3])
+    sim.set("rst", 1)
+    sim.tick()
+    expect([sim.get("x"), sim.get("y")]).toEqual([3, 9])
+})
+
+test("the last assignment in a clocked process wins", () => {
+    let m = new Module("last")
+    const clk = m.input("clk")
+    const sel = m.input("sel")
+    const q = m.outputReg("q", 4)
+    m.sync(clk, fn(b) {
+        b.set(q, 1)
+        b.when(sel, fn(c) { c.set(q, 2) })
+    })
+    const sim = simulate(m)?
+    sim.tick()
+    expect(sim.get("q")).toBe(1)
+    sim.set("sel", 1)
+    sim.tick()
+    expect(sim.get("q")).toBe(2)
+})
+
+test("synchronous and asynchronous reset, active high and low", () => {
+    let m = new Module("resets")
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const rstn = m.input("rst_n")
+    const s = m.outputReg("s", 4, { init: 5 })
+    const a = m.outputReg("a", 4, { init: 6 })
+    const n = m.outputReg("n", 4, { init: 7 })
+    m.sync(clk, { reset: rst }, fn(b) { b.set(s, s.add(1)) })
+    m.sync(clk, { reset: rst, async: true }, fn(b) { b.set(a, a.add(1)) })
+    m.sync(clk, { reset: rstn, async: true, activeLow: true }, fn(b) { b.set(n, n.add(1)) })
+    const sim = simulate(m)?
+    expect(sim.get("n")).toBe(7)                    // rst_n starts at 0: held in reset
+    sim.set("rst_n", 1)
+    sim.tick(3)
+    expect([sim.get("s"), sim.get("a"), sim.get("n")]).toEqual([8, 9, 10])
+    sim.set("rst", 1)
+    sim.eval()                                      // no clock edge yet
+    expect([sim.get("s"), sim.get("a"), sim.get("n")]).toEqual([8, 6, 10])
+    sim.tick()
+    expect([sim.get("s"), sim.get("a"), sim.get("n")]).toEqual([5, 6, 11])
+    sim.set("rst", 0)
+    sim.set("rst_n", 0)
+    sim.eval()
+    expect(sim.get("n")).toBe(7)
+    sim.tick()
+    expect([sim.get("s"), sim.get("a"), sim.get("n")]).toEqual([6, 7, 7])
+})
+
+test("two clocks, a falling-edge process and a clock made by a register", () => {
+    let m = new Module("clocks")
+    const clk = m.input("clk")
+    const other = m.input("other")
+    const p = m.outputReg("p", 8)
+    const f = m.outputReg("f", 8)
+    const o = m.outputReg("o", 8)
+    const slow = m.reg("slow")
+    const d = m.outputReg("d", 8)
+    m.sync(clk, fn(b) {
+        b.set(p, p.add(1))
+        b.set(slow, slow.not())
+    })
+    m.sync(clk, { edge: "neg" }, fn(b) { b.set(f, p) })
+    m.sync(other, fn(b) { b.set(o, o.add(1)) })
+    m.sync(slow, fn(b) { b.set(d, d.add(1)) })
+    const sim = simulate(m)?
+    sim.tick(6)
+    expect([sim.get("p"), sim.get("f"), sim.get("o"), sim.get("d")]).toEqual([6, 6, 0, 3])
+    sim.tick(4, "other")
+    expect([sim.get("p"), sim.get("o")]).toEqual([6, 4])
+    // By hand: the falling-edge register copies p half a period after it changed.
+    sim.set("clk", 1)
+    sim.eval()
+    expect([sim.get("p"), sim.get("f")]).toEqual([7, 6])
+    sim.set("clk", 0)
+    sim.eval()
+    expect([sim.get("p"), sim.get("f")]).toEqual([7, 7])
+})
+
+test("combinational process: blocking assignments, case, default", () => {
+    let m = new Module("decode")
+    const op = m.input("op", 2)
+    const a = m.input("a", 4)
+    const y = m.output("y", 4)
+    const carry = m.output("carry")
+    m.comb(fn(b) {
+        b.set(y, a)
+        b.set(carry, 0)
+        b.switch(op)
+            .on(0, fn(c) { c.set(y, a.not()) })
+            .on([1, 2], fn(c) {
+                c.set(y, y.add(1))                  // reads the default set above
+                c.when(a.eq(15), fn(d) { d.set(carry, 1) })
+            })
+            .otherwise(fn(c) { c.set(y, 0) })
+    })
+    const sim = simulate(m)?
+    const run = fn(opv, av) {
+        sim.set("op", opv)
+        sim.set("a", av)
+        sim.eval()
+        return [sim.get("y"), sim.get("carry")]
+    }
+    expect(run(0, 0b1010)).toEqual([0b0101, 0])
+    expect(run(1, 4)).toEqual([5, 0])
+    expect(run(2, 15)).toEqual([0, 1])
+    expect(run(3, 9)).toEqual([0, 0])
+})
+
+test("combinational logic settles in dependency order, across instances", () => {
+    let inc = new Module("inc")
+    inc.assign(inc.output("y", 8), inc.input("x", 8).add(inc.param("STEP", 1, 8)))
+    let top = new Module("chain")
+    const a = top.input("a", 8)
+    const y = top.output("y", 8)
+    const w2 = top.wire("w2", 8)
+    const w1 = top.wire("w1", 8)
+    // Declared and connected backwards on purpose.
+    top.instance(inc, "u3", { x: w2, y: y }, { STEP: 100 })
+    top.instance(inc, "u2", { x: w1, y: w2 }, { STEP: 10 })
+    top.instance(inc, "u1", { x: a, y: w1 })
+    const sim = simulate(top)?
+    sim.set("a", 5)
+    sim.eval()
+    expect(sim.get("y")).toBe(116)
+    expect(sim.get("u2.x")).toBe(6)
+    expect(sim.signals()).toContain("u3.y")
+})
+
+test("a combinational loop is an error value", () => {
+    let m = new Module("looped")
+    const a = m.input("a")
+    const x = m.wire("x")
+    const y = m.output("y")
+    m.assign(x, y.xor(a))
+    m.assign(y, x.not())
+    const [sim, err] = simulate(m)
+    expect(sim).toBeNil()
+    expect(err.message).toContain("combinational loop through")
+    expect(err.message).toContain("x")
+})
+
+test("a state machine with named states", () => {
+    let m = new Module("lights")
+    const clk = m.input("clk")
+    const go = m.input("go")
+    const st = m.fsm("state", ["RED", "GREEN", "YELLOW"])
+    m.assign(m.output("green"), st.is("GREEN"))
+    m.sync(clk, fn(b) {
+        st.cases(b, {
+            RED: fn(c) { c.when(go, fn(d) { st.goto(d, "GREEN") }) },
+            GREEN: fn(c) { st.goto(c, "YELLOW") },
+            YELLOW: fn(c) { st.goto(c, "RED") },
+        })
+    })
+    const sim = simulate(m)?
+    sim.tick(2)
+    expect(sim.get("state")).toBe(0)
+    sim.set("go", 1)
+    let seen = []
+    for i in 0..6 {
+        sim.tick()
+        seen.push([sim.get("state"), sim.get("green")])
+    }
+    expect(seen).toEqual([[1, 1], [2, 0], [0, 0], [1, 1], [2, 0], [0, 0]])
+})
+
+test("memory: initial words, write on the edge, read anywhere, direct access", () => {
+    let m = new Module("mem")
+    const clk = m.input("clk")
+    const we = m.input("we")
+    const addr = m.input("addr", 2)
+    const din = m.input("din", 8)
+    const store = m.memory("store", 8, 3, { init: [10, 20] })
+    m.assign(m.output("now", 8), store.read(addr))
+    const later = m.outputReg("later", 8)
+    m.sync(clk, fn(b) {
+        b.when(we, fn(c) { c.write(store, addr, din) })
+        b.set(later, store.read(addr))
+    })
+    const sim = simulate(m)?
+    expect(sim.mem("store")).toEqual([10, 20, 0])
+    sim.set("addr", 1)
+    sim.set("we", 1)
+    sim.set("din", 77)
+    sim.eval()
+    expect(sim.get("now")).toBe(20)
+    sim.tick()
+    expect([sim.get("now"), sim.get("later")]).toEqual([77, 20])
+    sim.set("addr", 3)                              // past the last word
+    sim.tick()
+    expect(sim.get("now")).toBe(0)
+    expect(sim.mem("store")).toEqual([10, 77, 0])   // the write to address 3 went nowhere
+    sim.memSet("store", 2, 99)
+    sim.set("addr", 2)
+    sim.set("we", 0)
+    sim.eval()
+    expect(sim.get("now")).toBe(99)
+})
+
+test("tristate pin: driven value or the outside value", () => {
+    let m = new Module("pad")
+    const oe = m.input("oe")
+    const pin = m.inout("pin")
+    m.tristate(pin, oe, 0)
+    m.assign(m.output("seen"), pin)
+    const sim = simulate(m)?
+    sim.set("pin", 1)                               // pull-up outside
+    sim.eval()
+    expect(sim.get("seen")).toBe(1)
+    sim.set("oe", 1)
+    sim.eval()
+    expect(sim.get("seen")).toBe(0)
+    sim.set("oe", 0)
+    sim.eval()
+    expect(sim.get("seen")).toBe(1)
+})
+
+test("waveform: VCD header, scopes and value changes", () => {
+    let child = new Module("half")
+    const cclk = child.input("clk")
+    const cq = child.outputReg("q", 3)
+    child.sync(cclk, fn(b) { b.set(cq, cq.add(1)) })
+    let top = new Module("wave")
+    const clk = top.input("clk")
+    const en = top.input("en")
+    const q = top.wire("q", 3)
+    top.instance(child, "u_half", { clk: clk, q: q })
+    top.assign(top.output("y"), q.bit(0).and(en))
+    const sim = simulate(top, { trace: true, period: 20 })?
+    sim.tick()
+    sim.set("en", 1)
+    sim.tick(2)
+    const text = sim.vcd()
+    const lines = text.lines()
+    expect(lines.slice(0, 13)).toEqual([
+        "$version Fogu fpga simulator $end",
+        "$timescale 1ns $end",
+        "$scope module wave $end",
+        "$var wire 1 ! clk $end",
+        "$var wire 1 \" en $end",
+        "$var wire 3 # q [2:0] $end",
+        "$var wire 1 $ y $end",
+        "$scope module u_half $end",
+        "$var wire 1 % clk $end",
+        "$var wire 3 & q [2:0] $end",
+        "$upscope $end",
+        "$upscope $end",
+        "$enddefinitions $end",
+    ])
+    // Time 0: everything. 10: rising edge. 20: falling edge and en. 30: next edge.
+    expect(text).toContain("#0\n0!\n0\"\nb000 #\n0$\n0%\nb000 &\n#10\n1!\nb001 #\n1%\nb001 &\n#20\n0!\n0%\n1\"\n1$\n#30\n1!\nb010 #\n0$\n1%\nb010 &\n")
+    expect(text.ends_with("#60\n0!\n0%\n")).toBe(true)       // three periods of 20
+    // Same run, same text.
+    const again = simulate(top, { trace: true, period: 20 })?
+    again.tick()
+    again.set("en", 1)
+    again.tick(2)
+    expect(again.vcd()).toBe(text)
+
+    const path = fs.tempDir() + "/fogu_fpga_wave_test.vcd"
+    expect(sim.writeVcd(path)).toBeNil()
+    expect(fs.readText(path)?).toBe(text)
+    fs.remove(path)?
+    const quiet = simulate(top)?
+    expect(quiet.writeVcd(path)).toBeError()
+})
+
+test("recorded runs keep inputs and outputs of every cycle", () => {
+    let m = new Module("acc")
+    const clk = m.input("clk")
+    const d = m.input("d", 4)
+    const sum = m.outputReg("sum", 8)
+    m.assign(m.output("odd"), sum.bit(0).xor(d.bit(0)))
+    m.sync(clk, fn(b) { b.set(sum, sum.add(d.zext(8))) })
+    const sim = simulate(m, { record: true })?
+    for v in [1, 2, 3] {
+        sim.set("d", v)
+        sim.tick()
+    }
+    const r = sim.recorded()
+    expect(r.clock).toBe("clk")
+    expect(r.inputs).toEqual([{ name: "d", width: 4 }])
+    expect(r.outputs).toEqual([{ name: "sum", width: 8 }, { name: "odd", width: 1 }])
+    // Each row: inputs, then the outputs just before the rising edge.
+    expect(r.rows).toEqual([[[1], [0, 1]], [[2], [1, 1]], [[3], [3, 0]]])
+})
+
+test("what cannot be simulated is an error value", () => {
+    const prim = blackbox("VENDOR_BUF")
+    prim.input("I")
+    prim.output("O")
+    let m = new Module("uses_prim")
+    const o = m.output("o")
+    m.instance(prim, "u", { I: m.input("i"), O: o })
+    const [a, e1] = simulate(m)
+    expect(a).toBeNil()
+    expect(e1.message).toContain("u.VENDOR_BUF is a blackbox and cannot be simulated")
+    let ok = new Module("fine")
+    ok.assign(ok.output("y"), ok.input("a"))
+    const [b, e2] = simulate(ok, { vcd: true })
+    expect(b).toBeNil()
+    expect(e2.message).toContain("unknown option 'vcd'")
+    const [c, e3] = simulate(ok, { period: 5 })
+    expect(c).toBeNil()
+    expect(e3.message).toContain("period must be an even int")
+    const [d, e4] = simulate("nope")
+    expect(d).toBeNil()
+    expect(e4.message).toContain("expects a Module")
+})
+
+test("a design that never settles is reported", () => {
+    // Two registers that toggle on the two edges of a clock they make themselves.
+    let m = new Module("ring")
+    const go = m.input("go")
+    const p = m.reg("p")
+    const n = m.reg("n")
+    const self = m.wire("self")
+    m.assign(self, p.xor(n).not().and(go))
+    m.assign(m.output("y"), p)
+    m.sync(self, fn(b) { b.set(p, p.not()) })
+    m.sync(self, { edge: "neg" }, fn(b) { b.set(n, n.not()) })
+    const sim = simulate(m)?
+    expect(sim.error).toBeNil()
+    sim.set("go", 1)
+    const err = sim.eval()
+    expect(err.message).toContain("does not settle")
+    expect(sim.error).toBeError()
+})

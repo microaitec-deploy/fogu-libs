@@ -1,0 +1,17 @@
+// Driver test: HTU21D on a simulated sensor that takes a command and then
+// stays silent for a second (htu21d-timeout.json): a measurement gives up
+// after 100 ms. "busy_ms" exists only in the host simulator.
+// boards: host
+import mcu from "mcu"
+import htu21d from "mcu/drivers/htu21d"
+
+const bus = mcu.i2c()
+print("begin", htu21d.begin(bus))
+mcu.delay(2s)
+const before = mcu.millis()
+print("temperature", htu21d.measureTemperature(), htu21d.temperature())
+const took = mcu.millis() - before
+print("gave up after 100 ms", took >= 100 && took < 110)
+// still busy: not even the commands are acknowledged
+print("read", htu21d.read(), "user register", htu21d.userRegister(), "heater", htu21d.heater(true))
+print("done")

@@ -1,0 +1,124 @@
+// robotics/sensors/ina219 — Texas Instruments INA219 high-side current / power
+// monitor (I2C 0x40..0x4F).
+//
+//   import { INA219 } from "robotics/sensors/ina219"
+//   let ina = new INA219(bus)
+//   ina.begin()?                            // 32 V, ±320 mV, 12-bit, continuous
+//   ina.calibrate(0.1, 3.2)?                // 0.1 ohm shunt, up to 3.2 A
+//   const m = ina.read()?                   // { busV, shuntV, loadV, current, power }
+
+import math from "fogu:math"
+import { I2CDevice } from "../core/bus.fg"
+
+export const REG_CONFIG = 0x00
+export const REG_SHUNT_VOLTAGE = 0x01    // signed, 10 uV per LSB
+export const REG_BUS_VOLTAGE = 0x02      // bits 15..3, 4 mV per LSB; CNVR bit 1, OVF bit 0
+export const REG_POWER = 0x03
+export const REG_CURRENT = 0x04
+export const REG_CALIBRATION = 0x05
+
+const SHUNT_RANGES = [40, 80, 160, 320]            // mV, PGA /1 /2 /4 /8
+
+export struct INA219 {
+    dev = nil
+    currentLsb = 0.0        // amperes per bit, set by calibrate()
+    powerLsb = 0.0          // watts per bit
+    calibration = 0
+    shuntOhms = 0.0
+
+    new(bus, addr: int = 0x40) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Resets the chip and writes the default configuration (0x399F).
+    begin() {
+        this.dev.writeU16BE(REG_CONFIG, 0x8000)?       // RST
+        this.dev.delay(1)
+        this.configure()?
+        return nil
+    }
+
+    // busRange 16 or 32 V; shuntRangeMv 40, 80, 160 or 320; `adc` is the
+    // 4-bit ADC setting used for both converters (3 = 12-bit, 0x9..0xF =
+    // 2..128 averaged samples); mode 7 = shunt and bus, continuous.
+    configure(busRange: int = 32, shuntRangeMv: int = 320, adc: int = 3, mode: int = 7) {
+        const pg = SHUNT_RANGES.index_of(shuntRangeMv)
+        if pg < 0 { return nil, error("ina219: shunt range must be 40, 80, 160 or 320 mV") }
+        if busRange != 16 && busRange != 32 { return nil, error("ina219: bus range must be 16 or 32 V") }
+        if adc < 0 || adc > 15 || mode < 0 || mode > 7 { return nil, error("ina219: invalid ADC setting or mode") }
+        let brng = 0
+        if busRange == 32 { brng = 1 }
+        const cfg = brng * 8192 + pg * 2048 + adc * 128 + adc * 8 + mode
+        this.dev.writeU16BE(REG_CONFIG, cfg)?
+        return cfg, nil
+    }
+
+    // Programs the calibration register for a shunt and the largest expected
+    // current: Current_LSB = maxAmps / 2^15, Cal = trunc(0.04096 / (Current_LSB * Rshunt)).
+    // Returns the calibration value.
+    calibrate(shuntOhms, maxAmps) { return this.calibrateLsb(shuntOhms, maxAmps / 32768.0) }
+
+    // The same with an explicit (rounder) Current_LSB, e.g. 0.0001 A.
+    calibrateLsb(shuntOhms, currentLsb) {
+        const cal = math.floor(0.04096 / (currentLsb * shuntOhms) + 1.0e-6)
+        if cal < 1 || cal > 0xFFFE {
+            return nil, error("ina219: calibration value " + str(cal) + " out of range")
+        }
+        this.dev.writeU16BE(REG_CALIBRATION, cal)?
+        this.calibration = cal
+        this.shuntOhms = float(shuntOhms)
+        // The LSB the truncated register really gives.
+        this.currentLsb = 0.04096 / (cal * shuntOhms)
+        this.powerLsb = 20.0 * this.currentLsb
+        return cal, nil
+    }
+
+    // Bus voltage (IN- to GND) in volts.
+    busVoltage() {
+        const raw = this.dev.readU16BE(REG_BUS_VOLTAGE)?
+        return (raw / 8) * 0.004, nil
+    }
+
+    // True when the current / power calculation overflowed (OVF).
+    overflow() {
+        const raw = this.dev.readU16BE(REG_BUS_VOLTAGE)?
+        return raw % 2 == 1, nil
+    }
+
+    // Shunt voltage in volts (signed).
+    shuntVoltage() {
+        const raw = this.dev.readI16BE(REG_SHUNT_VOLTAGE)?
+        return raw * 0.00001, nil
+    }
+
+    // Current in amperes (signed); needs calibrate().
+    current() {
+        if this.calibration == 0 { return nil, error("ina219: call calibrate() first") }
+        const raw = this.dev.readI16BE(REG_CURRENT)?
+        return raw * this.currentLsb, nil
+    }
+
+    // Power in watts; needs calibrate().
+    power() {
+        if this.calibration == 0 { return nil, error("ina219: call calibrate() first") }
+        const raw = this.dev.readU16BE(REG_POWER)?
+        return raw * this.powerLsb, nil
+    }
+
+    // { busV, shuntV, loadV, current, power }.
+    read() {
+        const busV = this.busVoltage()?
+        const shuntV = this.shuntVoltage()?
+        const current = this.current()?
+        const power = this.power()?
+        return { busV: busV, shuntV: shuntV, loadV: busV + shuntV, current: current, power: power }, nil
+    }
+
+    // Power-down (true) or back to continuous shunt + bus conversions.
+    sleep(on: bool) {
+        const cfg = this.dev.readU16BE(REG_CONFIG)?
+        let mode = 7
+        if on { mode = 0 }
+        return this.dev.writeU16BE(REG_CONFIG, cfg - cfg % 8 + mode)
+    }
+}

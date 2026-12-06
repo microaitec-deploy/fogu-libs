@@ -1,0 +1,70 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { BME280, altitude, seaLevelPressure, MODE_FORCED } from "../sensors/bme280.fg"
+
+// Calibration and raw values of the worked example in the BMP280 datasheet
+// (§3.12): adc_T = 519888, adc_P = 415148 -> 25.08 C, 100653.27 Pa.
+fn chip(id: int) {
+    let c = new RegisterDevice()
+    c.set(0xD0, id)
+    c.setU16LE(0x88, 27504).setI16LE(0x8A, 26435).setI16LE(0x8C, -1000)
+    c.setU16LE(0x8E, 36477).setI16LE(0x90, -10685).setI16LE(0x92, 3024).setI16LE(0x94, 2855)
+    c.setI16LE(0x96, 140).setI16LE(0x98, -7).setI16LE(0x9A, 15500).setI16LE(0x9C, -14600)
+    c.setI16LE(0x9E, 6000)
+    // dig_H1..H6 = 75, 370, 0, 313, 50, 30
+    c.set(0xA1, 75)
+    c.set(0xE1, [0x72, 0x01, 0x00, 0x13, 0x29, 0x03, 30])
+    // press 0x655AC, temp 0x7EED0, hum 30000
+    c.set(0xF7, [0x65, 0x5A, 0xC0, 0x7E, 0xED, 0x00, 0x75, 0x30])
+    return c
+}
+
+test("BME280: datasheet example", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x76, chip(0x60))
+    let s = new BME280(bus)
+    expect(s.begin()?).toBe(0x60)
+    expect(s.T).toEqual([0, 27504, 26435, -1000])
+    expect(s.P).toEqual([0, 36477, -10685, 3024, 2855, 140, -7, 15500, -14600, 6000])
+    expect(s.H).toEqual([0, 75, 370, 0, 313, 50, 30])
+    // reset, then ctrl_hum before ctrl_meas (normal mode, x1 everywhere)
+    expect(c.writes).toEqual([[0xE0, 0xB6], [0xF2, 0x01], [0xF5, 0x00], [0xF4, 0x27]])
+    const m = s.read()?
+    expect(m.temperature).toBeCloseTo(25.08247793081682, 1.0e-9)
+    expect(m.pressure).toBeCloseTo(100653.26677582515, 1.0e-6)
+    expect(m.humidity).toBeCloseTo(56.206268598219914, 1.0e-9)
+    return nil
+})
+
+test("BMP280: no humidity, forced mode with oversampling", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x77, chip(0x58))
+    let s = new BME280(bus, 0x77)
+    s.begin({ mode: MODE_FORCED, temperature: 2, pressure: 16, filter: 4, standby: 5 })?
+    expect(s.hasHumidity).toBe(false)
+    expect(c.get(0xF5)).toBe(5 * 32 + 4 * 4)
+    expect(c.get(0xF4)).toBe(2 * 32 + 5 * 4 + 1)
+    expect(s.measureTimeMs()).toBe(44)        // 1.25 + 2.3*2 + 2.3*16 + 0.575 = 43.2
+    const m = s.read()?
+    expect(m.temperature).toBeCloseTo(25.08247793081682, 1.0e-9)
+    expect(m.pressure).toBeCloseTo(100653.26677582515, 1.0e-6)
+    expect(m.humidity).toBeNil()
+    s.sleep()?
+    expect(c.get(0xF4)).toBe(2 * 32 + 5 * 4)
+    return nil
+})
+
+test("wrong chip id and missing device are errors", () => {
+    let bus = new MockI2C()
+    bus.attach(0x76, new RegisterDevice().set(0xD0, 0x55))
+    const [_, err] = new BME280(bus).begin()
+    expect(err).toBeError()
+    const [_2, err2] = new BME280(bus, 0x77).begin()
+    expect(err2).toBeError()
+})
+
+test("altitude helpers", () => {
+    expect(altitude(100653.26677582515)).toBeCloseTo(56.077090182189835, 1.0e-6)
+    expect(altitude(101325.0)).toBeCloseTo(0.0, 1.0e-9)
+    expect(seaLevelPressure(95000.0, 540.0)).toBeCloseTo(101319.92188342201, 1.0e-6)
+})

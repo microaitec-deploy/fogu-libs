@@ -1,0 +1,77 @@
+// 08 — turn a folder of documents into heading-sized chunks for an LLM or a
+// search index, then search them.
+//
+//   fogu examples/08-search-index.fg [word]
+//
+// Markdown keeps the document's headings, so splitting at `#` lines gives
+// chunks that each carry a title: good units for embeddings, RAG prompts or a
+// plain keyword index like this one.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+// chunks(md, source) → [{ source, title, text }]
+fn chunks(md, source) {
+    let out = []
+    let title = path.basename(source)
+    let body = []
+    fn flush() {
+        const text = body.join("\n").trim()
+        if text != "" {
+            out.push({ source: source, title: title, text: text })
+        }
+        body = []
+    }
+    for line in md.lines() {
+        if line.starts_with("#") {
+            flush()
+            title = line.replace("#", "").trim()
+        } else {
+            body.push(line)
+        }
+    }
+    flush()
+    return out
+}
+
+let all = []
+const dir = "examples/data"
+for name in fs.list(dir)? {
+    if !anydoc.supported(name) {
+        continue
+    }
+    const [md, err] = anydoc.convert(path.join(dir, name))
+    if err != nil {
+        continue                      // skip what cannot be read
+    }
+    for c in chunks(md, name) {
+        all.push(c)
+    }
+}
+print(len(all), "chunks from", len(fs.list(dir)?), "files")
+
+// keyword index: lower-case word -> chunk numbers
+let index = {}
+for i, c in all {
+    for w in (c.title + " " + c.text).replace("\n", " ").lower().split(" ") {
+        const word = w.trim().replace("*", "").replace(".", "").replace(",", "")
+        if len(word) < 3 {
+            continue
+        }
+        const hits = index[word] ?? []
+        if !hits.contains(i) {
+            hits.push(i)
+        }
+        index[word] = hits
+    }
+}
+
+let query = "second"
+if len(Fogu.args) > 0 {
+    query = Fogu.args[0].lower()
+}
+for i in index[query] ?? [] {
+    const c = all[i]
+    const line = c.text.lines().find((l) => l.lower().contains(query)) ?? c.title
+    print(`- ${c.source} > ${c.title}: ${line}`)
+}

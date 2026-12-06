@@ -1,0 +1,50 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { TSL2561, calculateLux, INTEG_101MS, INTEG_13MS } from "../sensors/tsl2561.fg"
+
+// Expected values computed independently from the datasheet formulas.
+test("lux formula: every ratio segment (T package, 402 ms, 16x)", () => {
+    expect(calculateLux(1000, 300, 2, true)).toBeCloseTo(18.908904179446136, 1.0e-9)
+    expect(calculateLux(1000, 550, 2, true)).toBeCloseTo(5.35, 1.0e-9)
+    expect(calculateLux(1000, 700, 2, true)).toBeCloseTo(2.09, 1.0e-9)
+    expect(calculateLux(1000, 1000, 2, true)).toBeCloseTo(0.34, 1.0e-9)
+    expect(calculateLux(1000, 1400, 2, true)).toBe(0.0)
+    expect(calculateLux(0, 0, 2, true)).toBe(0.0)
+})
+
+test("lux formula: scaling and CS package", () => {
+    expect(calculateLux(500, 100, 1, false)).toBeCloseTo(760.5747992175541, 1.0e-6)
+    expect(calculateLux(120, 30, 0, true)).toBeCloseTo(75.69661554750427, 1.0e-6)
+    expect(calculateLux(1000, 300, 2, true, "CS")).toBeCloseTo(20.50932286840574, 1.0e-9)
+    expect(calculateLux(1000, 600, 2, true, "CS")).toBeCloseTo(5.44, 1.0e-9)
+})
+
+test("driver over the bus", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x39, new RegisterDevice())
+    c.set(0x8A, 0x1A)                           // TSL2561, revision 10
+    c.setU16LE(0xAC, 500).setU16LE(0xAE, 100)
+    let s = new TSL2561(bus)
+    expect(s.begin()?).toBe(0x1A)
+    expect(c.get(0x80)).toBe(0x03)
+    s.configure(INTEG_101MS, false)?
+    expect(c.get(0x81)).toBe(0x01)
+    const m = s.read()?
+    expect([m.broadband, m.ir, m.saturated]).toEqual([500, 100, false])
+    expect(m.lux).toBeCloseTo(760.5747992175541, 1.0e-6)
+    s.configure(INTEG_13MS, true)?
+    expect(c.get(0x81)).toBe(0x10)
+    c.setU16LE(0xAC, 5047)
+    expect((s.read()?).saturated).toBe(true)
+    s.powerOff()?
+    expect(c.get(0x80)).toBe(0x00)
+    return nil
+})
+
+test("a chip that does not power on is an error", () => {
+    let bus = new MockI2C()
+    let c = bus.attach(0x39, new RegisterDevice())
+    c.onRead = (reg, d) => 0
+    const [_, err] = new TSL2561(bus).begin()
+    expect(err).toBeError()
+})

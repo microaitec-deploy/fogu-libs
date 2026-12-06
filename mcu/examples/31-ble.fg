@@ -1,0 +1,48 @@
+
+// 31. Bluetooth Low Energy on the ESP boards, as a self-test: the board
+// advertises as "fogu-ble" with two bytes of manufacturer data, prints its
+// own address, then scans for 5 s and lists what it heard — a phone's
+// scanner app sees the beacon, and a second board running this example
+// shows up in the list (`ok another fogu board`). Prints `ok …` / `FAIL …` /
+// `skip …` lines and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/31-ble.fg --board esp32c3-supermini --port COM7 --seconds 20
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const addr = mcu.ble.address()
+check(`own address ${addr}`, addr.len() == 17)
+check("advertising as fogu-ble", mcu.ble.advertise({ name: "fogu-ble", data: [0xFF, 0xFF, 0x46, 0x47], interval: 100ms }))
+print("scanning 5 s…")
+const n = mcu.ble.scan(5s)
+check(`scan ran (${n} devices)`, n >= 0)
+let other = false
+for i in 0..n {
+    const name = mcu.ble.deviceName(i)
+    print(`  ${mcu.ble.deviceAddress(i)}  ${mcu.ble.deviceRssi(i)} dBm  seen ${mcu.ble.deviceSeen(i)}x  "${name}"  ${mcu.ble.deviceData(i)}`)
+    if name == "fogu-ble" {
+        other = true
+    }
+}
+if other {
+    check("another fogu board heard", true)
+} else {
+    print("skip another board (run this example on a second ESP board too)")
+}
+check("still advertising", true)
+print("the beacon stays on for 20 s (a phone's BLE scanner shows fogu-ble)…")
+mcu.delay(20s)
+mcu.ble.stop()
+print(`done: ${passed} ok, ${failed} failed`)

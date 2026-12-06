@@ -1,0 +1,422 @@
+// robotics/protocols/nmea — NMEA 0183 parser and builder (GPS/GNSS receivers),
+// in the spirit of TinyGPS++.
+//
+// Decodes GGA, RMC, GSA, GSV, VTG and GLL from any talker (GP, GN, GL, GA…),
+// verifies checksums, and keeps the latest fix in a streaming `Gps` object.
+//
+//   import { Gps, parse, encode, distanceBetween } from "robotics/protocols/nmea"
+//   let gps = new Gps()
+//   gps.feed(port.read())                  // bytes or text, any chunking
+//   if gps.fix { print(gps.lat, gps.lon, gps.altitude, gps.speedKmh()) }
+//   const [s, err] = parse("$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47")
+//   port.write(encode("PMTK220,200"))      // "$PMTK220,200*2C\r\n"
+
+import math from "fogu:math"
+import { sin, cos, atan2, DEG, RAD } from "../math/trig.fg"
+import { bxor } from "../core/bits.fg"
+
+export const KNOT_TO_KMH = 1.852
+export const KNOT_TO_MPS = 0.514444444444444
+export const KNOT_TO_MPH = 1.15077944802354
+
+const HEXU = "0123456789ABCDEF".chars()
+let HEXVAL = {}
+for i, c in HEXU { HEXVAL[c] = i }
+for i, c in "abcdef".chars() { HEXVAL[c] = 10 + i }
+
+fn xorText(body: str): int {
+    let c = 0
+    for b in bytes(body) { c = bxor(c, b) }
+    return c
+}
+
+// The checksum of a sentence body (the text between `$` and `*`).
+export fn checksum(body: str): int { return xorText(body) }
+
+// A complete sentence: `$` + body + `*` + two hex digits + CRLF.
+export fn encode(body: str): str {
+    const c = checksum(body)
+    return "$" + body + "*" + HEXU[c / 16] + HEXU[c % 16] + "\r\n"
+}
+
+// True when the text is a plain decimal number (optional sign, one dot).
+export fn isNumber(s: str): bool {
+    let digits = 0
+    let dots = 0
+    for i, c in s.chars() {
+        if c >= "0" && c <= "9" {
+            digits += 1
+        } else if c == "." {
+            dots += 1
+        } else if (c == "-" || c == "+") && i == 0 {
+            continue
+        } else {
+            return false
+        }
+    }
+    return digits > 0 && dots <= 1
+}
+
+fn isDigits(s: str): bool {
+    if len(s) == 0 { return false }
+    for c in s.chars() {
+        if c < "0" || c > "9" { return false }
+    }
+    return true
+}
+
+// A field as a float, or nil when empty or malformed.
+export fn num(s) {
+    if s == nil || !isNumber(s) { return nil }
+    return float(s)
+}
+
+// A field as an int, or nil when empty or malformed.
+export fn integer(s) {
+    if s == nil { return nil }
+    let t = s
+    if t.starts_with("-") || t.starts_with("+") { t = t.slice(1) }
+    if !isDigits(t) { return nil }
+    return int(s)
+}
+
+// `ddmm.mmmm` / `dddmm.mmmm` with a hemisphere letter -> decimal degrees
+// (south and west negative), or nil.
+export fn coordinate(value, hemisphere) {
+    const v = num(value)
+    if v == nil || v < 0.0 { return nil }
+    const deg = math.floor(v / 100.0)
+    const minutes = v - deg * 100.0
+    let d = deg + minutes / 60.0
+    if hemisphere == "S" || hemisphere == "W" { d = -d }
+    return d
+}
+
+// `hhmmss[.sss]` -> { hour, minute, second (float) }, or nil.
+export fn timeOfDay(s) {
+    if s == nil || len(s) < 6 || !isNumber(s) || !isDigits(s.slice(0, 6)) { return nil }
+    return { hour: int(s.slice(0, 2)), minute: int(s.slice(2, 4)), second: float(s.slice(4)) }
+}
+
+// `ddmmyy` -> { day, month, year } (years 80..99 are 19xx), or nil.
+export fn date(s) {
+    if s == nil || len(s) != 6 || !isDigits(s) { return nil }
+    let year = int(s.slice(4, 6))
+    if year >= 80 {
+        year += 1900
+    } else {
+        year += 2000
+    }
+    return { day: int(s.slice(0, 2)), month: int(s.slice(2, 4)), year: year }
+}
+
+// Checks the framing and the checksum of one line. Returns the body.
+export fn unwrap(line: str, requireChecksum: bool = true) {
+    const s = line.trim()
+    if !s.starts_with("$") && !s.starts_with("!") { return nil, error("nmea: sentence must start with '$'") }
+    const star = s.index_of("*")
+    if star < 0 {
+        if requireChecksum { return nil, error("nmea: missing checksum") }
+        return s.slice(1), nil
+    }
+    const body = s.slice(1, star)
+    const cs = s.slice(star + 1).chars()
+    if len(cs) < 2 || !HEXVAL.has(cs[0]) || !HEXVAL.has(cs[1]) {
+        return nil, error("nmea: malformed checksum")
+    }
+    const want = HEXVAL[cs[0]] * 16 + HEXVAL[cs[1]]
+    if checksum(body) != want { return nil, error("nmea: checksum mismatch") }
+    return body, nil
+}
+
+// True when the line is well framed and its checksum matches.
+export fn verify(line: str): bool {
+    const [_, err] = unwrap(line)
+    return err == nil
+}
+
+fn at(f: list, i: int) {
+    if i < len(f) { return f[i] }
+    return nil
+}
+
+fn decodeGGA(f: list, out: map) {
+    out.time = timeOfDay(at(f, 1))
+    out.lat = coordinate(at(f, 2), at(f, 3))
+    out.lon = coordinate(at(f, 4), at(f, 5))
+    out.quality = integer(at(f, 6)) ?? 0
+    out.satellites = integer(at(f, 7))
+    out.hdop = num(at(f, 8))
+    out.altitude = num(at(f, 9))
+    out.geoidSeparation = num(at(f, 11))
+    out.dgpsAge = num(at(f, 13))
+    out.valid = out.quality > 0 && out.lat != nil && out.lon != nil
+}
+
+fn decodeRMC(f: list, out: map) {
+    out.time = timeOfDay(at(f, 1))
+    out.status = at(f, 2)
+    out.lat = coordinate(at(f, 3), at(f, 4))
+    out.lon = coordinate(at(f, 5), at(f, 6))
+    out.speedKnots = num(at(f, 7))
+    out.course = num(at(f, 8))
+    out.date = date(at(f, 9))
+    let mv = num(at(f, 10))
+    if mv != nil && at(f, 11) == "W" { mv = -mv }
+    out.magneticVariation = mv
+    out.mode = at(f, 12)
+    out.valid = out.status == "A" && out.lat != nil && out.lon != nil
+}
+
+fn decodeGSA(f: list, out: map) {
+    out.selection = at(f, 1)
+    out.fixType = integer(at(f, 2)) ?? 1          // 1 none, 2 = 2D, 3 = 3D
+    out.prns = []
+    for i in 3..15 {
+        const p = integer(at(f, i))
+        if p != nil { out.prns.push(p) }
+    }
+    out.pdop = num(at(f, 15))
+    out.hdop = num(at(f, 16))
+    out.vdop = num(at(f, 17))
+    out.valid = out.fixType >= 2
+}
+
+fn decodeGSV(f: list, out: map) {
+    out.total = integer(at(f, 1))
+    out.index = integer(at(f, 2))
+    out.inView = integer(at(f, 3))
+    out.satellites = []
+    let i = 4
+    while i < len(f) {
+        const prn = integer(at(f, i))
+        if prn != nil {
+            out.satellites.push({
+                prn: prn,
+                elevation: integer(at(f, i + 1)),
+                azimuth: integer(at(f, i + 2)),
+                snr: integer(at(f, i + 3))
+            })
+        }
+        i += 4
+    }
+    out.valid = out.total != nil
+}
+
+fn decodeVTG(f: list, out: map) {
+    out.course = num(at(f, 1))
+    out.courseMagnetic = num(at(f, 3))
+    out.speedKnots = num(at(f, 5))
+    out.speedKmh = num(at(f, 7))
+    out.mode = at(f, 9)
+    out.valid = out.speedKnots != nil || out.speedKmh != nil
+}
+
+fn decodeGLL(f: list, out: map) {
+    out.lat = coordinate(at(f, 1), at(f, 2))
+    out.lon = coordinate(at(f, 3), at(f, 4))
+    out.time = timeOfDay(at(f, 5))
+    out.status = at(f, 6)
+    out.mode = at(f, 7)
+    out.valid = out.status == "A" && out.lat != nil && out.lon != nil
+}
+
+// Parses one sentence into a map: `{ talker, type, fields, valid, … }` with
+// the decoded values of the known types (missing values are nil). Unknown
+// types only carry `fields`. Framing and checksum problems are error values.
+export fn parse(line: str, requireChecksum: bool = true) {
+    const body = unwrap(line, requireChecksum)?
+    const f = body.split(",")
+    const id = f[0]
+    let out = { id: id, talker: "", type: id, fields: f.slice(1), valid: false }
+    if len(id) == 5 && !id.starts_with("P") {
+        out.talker = id.slice(0, 2)
+        out.type = id.slice(2)
+    }
+    const t = out.type
+    if t == "GGA" {
+        decodeGGA(f, out)
+    } else if t == "RMC" {
+        decodeRMC(f, out)
+    } else if t == "GSA" {
+        decodeGSA(f, out)
+    } else if t == "GSV" {
+        decodeGSV(f, out)
+    } else if t == "VTG" {
+        decodeVTG(f, out)
+    } else if t == "GLL" {
+        decodeGLL(f, out)
+    }
+    return out, nil
+}
+
+// Streaming decoder: feed it whatever the serial port delivers.
+export struct Gps {
+    pending = ""
+    fix = false               // a valid position is known
+    lat = nil                 // decimal degrees, north positive
+    lon = nil                 // decimal degrees, east positive
+    altitude = nil            // metres above mean sea level
+    speedKnots = nil
+    course = nil              // degrees true
+    satellites = nil          // satellites used (GGA)
+    satellitesInView = nil    // GSV
+    hdop = nil
+    pdop = nil
+    vdop = nil
+    quality = 0               // GGA: 0 none, 1 GPS, 2 DGPS, 4 RTK fixed, 5 RTK float
+    fixType = 1               // GSA: 1 none, 2 = 2D, 3 = 3D
+    time = nil                // { hour, minute, second }
+    date = nil                // { day, month, year }
+    sentences = 0             // sentences with a good checksum
+    failed = 0                // bad checksum or framing
+    withFix = 0               // sentences that carried a valid position
+    last = nil                // the last parsed sentence
+    onSentence = nil          // optional (sentence) -> nil
+
+    new() {
+        this.pending = ""
+    }
+
+    // Consumes a chunk (buffer, list of bytes or str); returns how many
+    // complete sentences were accepted.
+    feed(data): int {
+        let text = data
+        const t = typeof(data)
+        if t == "buffer" {
+            text = data.text("latin1")
+        } else if t == "list" {
+            text = bytes(data).text("latin1")
+        }
+        this.pending = this.pending + text
+        let count = 0
+        while true {
+            const nl = this.pending.index_of("\n")
+            if nl < 0 { break }
+            const line = this.pending.slice(0, nl).trim()
+            this.pending = this.pending.slice(nl + 1)
+            if len(line) == 0 { continue }
+            if this.sentence(line) { count += 1 }
+        }
+        if len(this.pending) > 512 { this.pending = "" }      // noise without line ends
+        return count
+    }
+
+    // Handles one complete line; false when it was rejected.
+    sentence(line: str): bool {
+        const [s, err] = parse(line)
+        if err != nil {
+            this.failed += 1
+            return false
+        }
+        this.sentences += 1
+        this.last = s
+        const t = s.type
+        if t == "GGA" {
+            this.quality = s.quality
+            if s.time != nil { this.time = s.time }
+            if s.satellites != nil { this.satellites = s.satellites }
+            if s.hdop != nil { this.hdop = s.hdop }
+            this.fix = s.valid
+            if s.valid {
+                this.lat = s.lat
+                this.lon = s.lon
+                if s.altitude != nil { this.altitude = s.altitude }
+                this.withFix += 1
+            }
+        } else if t == "RMC" {
+            if s.time != nil { this.time = s.time }
+            if s.date != nil { this.date = s.date }
+            this.fix = s.valid
+            if s.valid {
+                this.lat = s.lat
+                this.lon = s.lon
+                if s.speedKnots != nil { this.speedKnots = s.speedKnots }
+                if s.course != nil { this.course = s.course }
+                this.withFix += 1
+            }
+        } else if t == "GLL" {
+            if s.time != nil { this.time = s.time }
+            if s.valid {
+                this.lat = s.lat
+                this.lon = s.lon
+                this.fix = true
+                this.withFix += 1
+            }
+        } else if t == "GSA" {
+            this.fixType = s.fixType
+            if s.pdop != nil { this.pdop = s.pdop }
+            if s.hdop != nil { this.hdop = s.hdop }
+            if s.vdop != nil { this.vdop = s.vdop }
+        } else if t == "GSV" {
+            if s.inView != nil { this.satellitesInView = s.inView }
+        } else if t == "VTG" {
+            if s.speedKnots != nil { this.speedKnots = s.speedKnots }
+            if s.course != nil { this.course = s.course }
+        }
+        if this.onSentence != nil { this.onSentence(s) }
+        return true
+    }
+
+    speedKmh() {
+        if this.speedKnots == nil { return nil }
+        return this.speedKnots * KNOT_TO_KMH
+    }
+
+    speedMps() {
+        if this.speedKnots == nil { return nil }
+        return this.speedKnots * KNOT_TO_MPS
+    }
+
+    speedMph() {
+        if this.speedKnots == nil { return nil }
+        return this.speedKnots * KNOT_TO_MPH
+    }
+
+    // ISO 8601 UTC timestamp when both date and time are known, else nil.
+    timestamp() {
+        if this.date == nil || this.time == nil { return nil }
+        const d = this.date
+        const t = this.time
+        return pad(d.year, 4) + "-" + pad(d.month, 2) + "-" + pad(d.day, 2) + "T" + pad(t.hour, 2) + ":" + pad(t.minute, 2) + ":" + pad(math.floor(t.second), 2) + "Z"
+    }
+}
+
+fn pad(n: int, width: int): str {
+    let s = str(n)
+    while len(s) < width { s = "0" + s }
+    return s
+}
+
+// Great-circle distance in metres (haversine form, Earth radius 6372795 m
+// as in TinyGPS++).
+export fn distanceBetween(lat1, lon1, lat2, lon2): float {
+    const p1 = float(lat1) * DEG
+    const p2 = float(lat2) * DEG
+    const dp = p2 - p1
+    const dl = (float(lon2) - lon1) * DEG
+    const a = sin(dp / 2) * sin(dp / 2) + cos(p1) * cos(p2) * sin(dl / 2) * sin(dl / 2)
+    return 6372795.0 * 2.0 * atan2(math.sqrt(a), math.sqrt(1.0 - a))
+}
+
+// Initial bearing from point 1 to point 2, degrees in [0, 360).
+export fn courseTo(lat1, lon1, lat2, lon2): float {
+    const p1 = float(lat1) * DEG
+    const p2 = float(lat2) * DEG
+    const dl = (float(lon2) - lon1) * DEG
+    const y = sin(dl) * cos(p2)
+    const x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
+    let c = atan2(y, x) * RAD
+    if c < 0.0 { c += 360.0 }
+    if c >= 360.0 { c -= 360.0 }
+    return c
+}
+
+const CARDINALS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
+
+// 16-point compass name of a course in degrees.
+export fn cardinal(course): str {
+    let c = float(course) - math.floor(float(course) / 360.0) * 360.0
+    const i = math.floor((c + 11.25) / 22.5)
+    return CARDINALS[i % 16]
+}

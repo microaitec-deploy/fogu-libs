@@ -1,0 +1,19 @@
+// 03 — Save every face as its own square thumbnail.
+import face from "face"
+import fs from "fogu:fs"
+import image from "fogu:image"
+
+const photo = "data/group.jpg"
+fs.mkdir("out")?
+const faces = face.detect(photo)?
+for i, f in faces {
+    // margin: extra space around the box (0.2 = 20 %); size: output side in px
+    const thumb = face.crop(photo, f, { margin: 0.3, size: 96 })?   // a fogu:image Image
+    thumb.save(`out/face-${i + 1}.png`)?
+}
+print(`saved ${len(faces)} crops`)
+print(image.info("out/face-1.png")?)
+
+// without fogu:image: the encoded bytes, ready to send or store
+const jpg = face.cropBytes(photo, nil, { size: 128, format: "jpg" })?   // nil = largest face
+print(typeof(jpg), len(jpg) > 1000)

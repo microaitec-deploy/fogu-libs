@@ -1,0 +1,116 @@
+// Edge events: watch, next with timeout, each, channel, debounce, waitFor,
+// closing (mock backend; levels come from gpio.mockSet).
+import gpio from "../main.fg"
+import time from "fogu:time"
+
+gpio.mock(true)
+
+const btn = gpio.input(27, { pull: "up" })?
+const w = btn.watch("both")?
+print(w.toString(), "nothing yet:", w.next(20ms))
+gpio.mockSet(27, 0)
+gpio.mockSet(27, 1)
+const e1 = w.next(1s)
+const e2 = w.next(1s)
+print(e1.toString(), e1.edge, e1.value, e1.rising, e1.pin, e1.name, e1.seq)
+print(e2.toString(), e2.edge, e2.value, e2.seq, "ordered:", e2.ns >= e1.ns, typeof(e1.time))
+// same level again: no edge
+gpio.mockSet(27, 1)
+print("no change, no event:", w.next(20ms))
+w.close()
+print("closed watch:", w.isClosed())
+const [_n, err] = w.next(10ms)
+print("next on closed:", err.message)
+
+// only falling edges
+const f = btn.watch("falling")?
+for v in [0, 1, 0, 1] {
+    gpio.mockSet(27, v)
+}
+print("falling only:", f.drain().map((e) => e.edge))
+f.close()
+
+// each(): a task handles the events while the program goes on
+let seen = []
+const r = btn.watch("rising")?
+r.each(fn(e) { seen.push(e.seq) })
+for v in [0, 1, 0, 1, 0, 1] {
+    gpio.mockSet(27, v)
+    time.delay(2ms)
+}
+time.delay(30ms)
+print("each saw:", seen)
+r.close()
+
+// channel()
+const c = btn.watch("both")?
+const ch = c.channel()
+gpio.mockSet(27, 0)
+gpio.mockSet(27, 1)
+const a = <-ch
+const b = <-ch
+print("channel:", a.edge, b.edge)
+c.close()
+
+// debounce: a bouncing press gives one event once the level is stable
+const d = btn.watch("both", { debounce: 15ms })?
+for v in [0, 1, 0, 1, 0] {
+    gpio.mockSet(27, v)
+}
+const t0 = clock()
+const ev = d.next(1s)
+print("debounced:", ev.edge, "after >= 15ms:", clock() - t0 >= 0.012, "more:", d.next(40ms))
+// a glitch shorter than the debounce period is ignored
+gpio.mockSet(27, 1)
+gpio.mockSet(27, 0)
+print("glitch ignored:", d.next(50ms))
+gpio.mockSet(27, 1)
+print("release:", d.next(1s).edge)
+d.close()
+
+// the queue keeps at most `queue` events (the oldest are dropped)
+const q = btn.watch("both", { queue: 4 })?
+for i in 0..10 {
+    gpio.mockSet(27, i % 2)
+}
+const got = q.drain()
+print("queue 4:", len(got), "dropped:", q.dropped(), "last seq:", got[3].seq)
+q.close()
+
+// waitFor(): one edge, cooperatively — another task presses the button
+fg fn() {
+    time.delay(20ms)
+    gpio.mockSet(27, 0)
+}()
+const one = btn.waitFor("falling", 2s)
+print("waitFor:", one.edge)
+print("waitFor timeout:", btn.waitFor("rising", 20ms))
+
+// pin.on(edge, f)
+let count = 0
+const o = btn.on("both", fn(e) { count += 1 })?
+gpio.mockSet(27, 1)
+gpio.mockSet(27, 0)
+time.delay(30ms)
+print("on():", count)
+
+// closing the pin ends its watch
+btn.close()
+const [_x, gone] = o.next(10ms)
+print("pin closed:", gone.message)
+o.close()
+
+// gpio.watch(pin, edge, opts): input + watch
+const w2 = gpio.watch(4, "rising", { pull: "down" })?
+gpio.mockSet(4, 1)
+print("gpio.watch:", w2.next(1s).edge, w2.pin)
+w2.close()
+
+// a watched pin becomes an input; an output cannot be mockSet
+const out = gpio.output(13)?
+const wo = out.watch("both")?
+print("watched output is now:", out.info().mode)
+gpio.mockSet(13, 1)
+print("event:", wo.next(1s).edge)
+gpio.closeAll()
+print("handles:", gpio.handles())

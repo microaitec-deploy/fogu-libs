@@ -1,0 +1,10 @@
+{
+  "gpio": [
+    { "kind": "ds18b20", "pin": "PB0", "raw": [401, 65374, 2000, 64656, 401, 65374, 2001] },
+    { "kind": "ds18b20", "pin": "PB1", "raw": 162, "corrupt": [1, 3, 4], "trace": true },
+    { "kind": "ds18b20", "pin": "PC0", "mute": true },
+    { "kind": "stuck", "pin": "PC2", "high": false },
+    { "kind": "ds18b20", "pin": "PC3", "rom": [16, 74, 17, 92, 7, 0, 0] }
+  ],
+  "log": true
+}

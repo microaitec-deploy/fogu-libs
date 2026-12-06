@@ -1,0 +1,39 @@
+// Driver test: HC-SR04 on simulated modules that answer a trigger with an
+// echo pulse of a given width (hcsr04.json); the widths are timed on the
+// simulator's clock, where a pin read or a mcu.micros() takes 2 µs.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hcsr04 from "mcu/drivers/hcsr04"
+
+// the conversion alone
+print("distance", hcsr04.distance(0), hcsr04.distance(5830), hcsr04.distance(500000), hcsr04.distance(-1), hcsr04.distance(500001))
+
+// a module on PB0 (TRIG) / PB1 (ECHO): begin() measures once
+print("begin", hcsr04.begin(mcu.pin("PB0"), mcu.pin("PB1")), hcsr04.error())
+print("1 m", hcsr04.pulse(), hcsr04.read(), hcsr04.error())
+print("2 cm", hcsr04.read())
+print("4 m", hcsr04.read())
+print("grid", hcsr04.pulse())
+print("median", hcsr04.readMedian(), hcsr04.error())
+print("median of two", hcsr04.readMedian(), hcsr04.error())
+print("median of one", hcsr04.readMedian(), hcsr04.error())
+print("at 0 C", hcsr04.setTemperature(0), hcsr04.speedOfSound(), hcsr04.read())
+print("at 20 C", hcsr04.setTemperature(20), hcsr04.speedOfSound(), hcsr04.setSpeed(3430), hcsr04.speedOfSound())
+print("arguments", hcsr04.setTemperature(-41), hcsr04.setTemperature(86), hcsr04.setSpeed(1999), hcsr04.setSpeed(4001), hcsr04.setLimit(999), hcsr04.setLimit(500001))
+
+// nothing in range: the module answers with 38 ms; the next call waits for that pulse to end
+print("begin far", hcsr04.begin(mcu.pin("PB3"), mcu.pin("PB4")), hcsr04.error())
+print("far", hcsr04.read(), hcsr04.error(), hcsr04.pulse(), hcsr04.error())
+print("limit 40 ms", hcsr04.setLimit(40000), hcsr04.pulse(), hcsr04.read(), hcsr04.error())
+
+// no module on the pins, and an ECHO line stuck high
+let t = mcu.millis()
+print("absent", hcsr04.begin(mcu.pin("PC0"), mcu.pin("PC1")), hcsr04.error(), hcsr04.read(), hcsr04.error())
+let ms = mcu.elapsed(t)
+print("absent took 21 ms", ms >= 21 && ms <= 22)
+t = mcu.millis()
+print("stuck high", hcsr04.begin(mcu.pin("PC2"), mcu.pin("PC3")), hcsr04.error())
+ms = mcu.elapsed(t)
+print("stuck high took 251 ms", ms >= 251 && ms <= 252)
+print("done")

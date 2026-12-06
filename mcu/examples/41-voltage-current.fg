@@ -1,0 +1,22 @@
+// 41 - INA219 (current / power of a load) and ADS1115 (a 16-bit voltmeter).
+// INA219: VIN+ to the supply, VIN- to the load, GND common; 0x40. The usual
+// boards carry a 0.1 ohm shunt (R100): 100 milliohms.
+// ADS1115: A0 measures a voltage against GND (never above its VDD); 0x48.
+import mcu from "mcu"
+import ina219 from "mcu/drivers/ina219"
+import ads1115 from "mcu/drivers/ads1115"
+
+const bus = mcu.i2c()
+const haveIna = ina219.begin(bus, 0x40, 100)
+const haveAds = ads1115.begin(bus, 0x48)
+print("INA219:", haveIna, "ADS1115:", haveAds)
+
+loop {
+    if haveIna && ina219.read() {
+        print(ina219.busVoltage(), "mV", ina219.current() / 1000, "mA", ina219.power(), "mW")
+    }
+    if haveAds && ads1115.read(0) {
+        print("A0:", ads1115.millivolts(), "mV", ads1115.microvolts(), "uV")
+    }
+    mcu.delay(1s)
+}

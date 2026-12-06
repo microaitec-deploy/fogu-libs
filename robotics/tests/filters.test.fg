@@ -1,0 +1,131 @@
+import { test, expect } from "fogu:test"
+import { MovingAverage, RunningStats } from "../filters/average.fg"
+import { Ema, LowPass, HighPass, SlewLimiter, Hysteresis, Derivative, alphaFor } from "../filters/ema.fg"
+import { MedianFilter, median, trimmedMean } from "../filters/median.fg"
+import { Biquad, lowPass, highPass, bandPass, notch } from "../filters/biquad.fg"
+import { sin, TAU } from "../math/trig.fg"
+
+test("moving average over a ring buffer", () => {
+    let avg = new MovingAverage(3)
+    expect(avg.value()).toBe(0.0)
+    expect(avg.update(1)).toBeCloseTo(1.0)
+    expect(avg.update(2)).toBeCloseTo(1.5)
+    expect(avg.isFull()).toBe(false)
+    expect(avg.update(3)).toBeCloseTo(2.0)
+    expect(avg.isFull()).toBe(true)
+    expect(avg.update(6)).toBeCloseTo(11.0 / 3)
+    expect(avg.update(9)).toBeCloseTo(6.0)
+    expect(avg.update(0)).toBeCloseTo(5.0)
+    expect(avg.update(0)).toBeCloseTo(3.0)
+    avg.reset()
+    expect(avg.update(4)).toBeCloseTo(4.0)
+})
+
+test("running statistics", () => {
+    let s = new RunningStats()
+    for x in [2, 4, 4, 4, 5, 5, 7, 9] { s.add(x) }
+    expect(s.count).toBe(8)
+    expect(s.mean()).toBeCloseTo(5.0)
+    expect(s.variance()).toBeCloseTo(32.0 / 7)
+    expect(s.stddev()).toBeCloseTo(2.138089935299395)
+    expect(s.min()).toBe(2.0)
+    expect(s.max()).toBe(9.0)
+})
+
+test("exponential moving average", () => {
+    let e = new Ema(0.5)
+    expect(e.update(10)).toBeCloseTo(10.0)
+    expect(e.update(20)).toBeCloseTo(15.0)
+    expect(e.update(20)).toBeCloseTo(17.5)
+    e.reset()
+    expect(e.update(3)).toBeCloseTo(3.0)
+})
+
+test("RC low-pass and high-pass", () => {
+    expect(alphaFor(1.0, 0.1)).toBeCloseTo(0.38586954509503757)
+    // Step response: 63.2 % after one time constant (1 Hz -> RC = 0.159 s).
+    let lp = new LowPass(1.0)
+    lp.update(0.0, 0.001)
+    let y = 0.0
+    for i in 0..159 { y = lp.update(1.0, 0.001) }
+    expect(y).toBeGreaterThan(0.62)
+    expect(y).toBeLessThan(0.64)
+    for i in 0..3000 { y = lp.update(1.0, 0.001) }
+    expect(y).toBeCloseTo(1.0, 1.0e-6)
+
+    let hp = new HighPass(1.0)
+    expect(hp.update(5.0, 0.001)).toBe(0.0)
+    // A step passes at first (a = RC / (RC + dt) = 0.159155 / 0.160155), then decays.
+    expect(hp.update(6.0, 0.001)).toBeCloseTo(0.9937560466, 1.0e-9)
+    let h = 0.0
+    for i in 0..3000 { h = hp.update(6.0, 0.001) }
+    expect(h).toBeCloseTo(0.0, 1.0e-6)
+})
+
+test("slew limiter, hysteresis, derivative", () => {
+    let s = new SlewLimiter(10.0, 0.0)
+    expect(s.update(100.0, 0.5)).toBeCloseTo(5.0)
+    expect(s.update(100.0, 0.5)).toBeCloseTo(10.0)
+    expect(s.update(-100.0, 1.0)).toBeCloseTo(0.0)
+    expect(s.update(0.5, 1.0)).toBeCloseTo(0.5)
+    let h = new Hysteresis(20.0, 25.0)
+    expect(h.update(22.0)).toBe(false)
+    expect(h.update(25.0)).toBe(true)
+    expect(h.update(22.0)).toBe(true)
+    expect(h.update(19.9)).toBe(false)
+    let d = new Derivative()
+    expect(d.update(1.0, 0.1)).toBe(0.0)
+    expect(d.update(1.5, 0.1)).toBeCloseTo(5.0)
+})
+
+test("median filter rejects spikes", () => {
+    expect(median([5, 1, 3])).toBe(3.0)
+    expect(median([4, 1, 3, 2])).toBeCloseTo(2.5)
+    expect(trimmedMean([100, 1, 2, 3, -50])).toBeCloseTo(2.0)
+    let f = new MedianFilter(3)
+    expect(f.update(10)).toBe(10.0)
+    expect(f.update(12)).toBeCloseTo(11.0)
+    expect(f.update(500)).toBe(12.0)
+    expect(f.update(11)).toBe(12.0)
+    expect(f.update(13)).toBe(13.0)
+    expect(f.count()).toBe(3)
+    let g = new MedianFilter(5)
+    for x in [7, 9, 8, 100, 6] { g.update(x) }
+    expect(g.value()).toBe(8.0)
+    expect(g.average(1)).toBeCloseTo(8.0)
+})
+
+// Steady-state amplitude of a filter driven by a sine wave.
+fn amplitude(f, hz: float, rate: float): float {
+    let peak = 0.0
+    for i in 0..3000 {
+        let y = f.update(sin(TAU * hz * i / rate))
+        if i >= 2000 {
+            if y < 0.0 { y = -y }
+            if y > peak { peak = y }
+        }
+    }
+    return peak
+}
+
+test("biquad coefficients and frequency response", () => {
+    const lp = lowPass(100.0, 1000.0)
+    expect(lp.b0).toBeCloseTo(0.0674552738890719, 1.0e-12)
+    expect(lp.b1).toBeCloseTo(0.1349105477781438, 1.0e-12)
+    expect(lp.a1).toBeCloseTo(-1.142980502539901, 1.0e-12)
+    expect(lp.a2).toBeCloseTo(0.4128015980961886, 1.0e-12)
+    expect(lp.dcGain()).toBeCloseTo(1.0, 1.0e-12)
+    expect(highPass(100.0, 1000.0).dcGain()).toBeCloseTo(0.0, 1.0e-12)
+    // Butterworth: -3 dB at the cutoff, flat below, steep above.
+    expect(amplitude(lowPass(100.0, 1000.0), 100.0, 1000.0)).toBeCloseTo(0.7071, 0.01)
+    expect(amplitude(lowPass(100.0, 1000.0), 10.0, 1000.0)).toBeCloseTo(1.0, 0.01)
+    expect(amplitude(lowPass(100.0, 1000.0), 400.0, 1000.0)).toBeLessThan(0.03)
+    expect(amplitude(highPass(100.0, 1000.0), 100.0, 1000.0)).toBeCloseTo(0.7071, 0.01)
+    expect(amplitude(highPass(100.0, 1000.0), 5.0, 1000.0)).toBeLessThan(0.01)
+    expect(amplitude(bandPass(50.0, 1000.0, 5.0), 50.0, 1000.0)).toBeCloseTo(1.0, 0.01)
+    expect(amplitude(bandPass(50.0, 1000.0, 5.0), 200.0, 1000.0)).toBeLessThan(0.1)
+    expect(amplitude(notch(50.0, 1000.0), 50.0, 1000.0)).toBeLessThan(0.001)
+    expect(amplitude(notch(50.0, 1000.0), 10.0, 1000.0)).toBeCloseTo(1.0, 0.02)
+    let b = new Biquad(1.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+    expect(b.update(4.0)).toBeCloseTo(2.0)
+})

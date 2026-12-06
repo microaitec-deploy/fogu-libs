@@ -1,0 +1,136 @@
+// robotics/sensors/apds9960 — Broadcom APDS-9960 proximity, ambient light and
+// RGB colour sensor (I2C 0x39). The gesture engine (GEN, the gesture FIFO
+// and its direction decoding) is not implemented.
+//
+//   import { APDS9960, lux, colorTemperature } from "robotics/sensors/apds9960"
+//   let s = new APDS9960(bus)
+//   s.begin()?
+//   s.enableColor(true)?
+//   s.enableProximity(true)?
+//   const c = s.color()?                    // { c, r, g, b } raw 16-bit counts
+//   print(lux(c.r, c.g, c.b), colorTemperature(c.r, c.g, c.b), s.proximity()?)
+
+import { I2CDevice, delayMs } from "../core/bus.fg"
+import { bit, pow2 } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const REG_ENABLE = 0x80           // PON 0, AEN 1, PEN 2, WEN 3, AIEN 4, PIEN 5, GEN 6
+export const REG_ATIME = 0x81
+export const REG_WTIME = 0x83
+export const REG_PERS = 0x8C
+export const REG_CONFIG1 = 0x8D
+export const REG_PPULSE = 0x8E
+export const REG_CONTROL = 0x8F          // LDRIVE[7:6] PGAIN[3:2] AGAIN[1:0]
+export const REG_CONFIG2 = 0x90
+export const REG_ID = 0x92               // 0xAB (0x9C on some revisions)
+export const REG_STATUS = 0x93           // AVALID 0, PVALID 1, PGSAT 6, CPSAT 7
+export const REG_CDATAL = 0x94           // clear, red, green, blue: 16-bit little-endian
+export const REG_PDATA = 0x9C
+
+// Illuminance in lux from raw RGB counts (the coefficients of the Adafruit driver).
+export fn lux(r, g, b): float { return -0.32466 * r + 1.57837 * g - 0.73191 * b }
+
+// Correlated colour temperature in kelvin (McCamy's formula) from raw RGB counts.
+export fn colorTemperature(r, g, b): float {
+    const x = -0.14282 * r + 1.54924 * g - 0.95641 * b
+    const y = -0.32466 * r + 1.57837 * g - 0.73191 * b
+    const z = -0.68202 * r + 0.77073 * g + 0.56332 * b
+    const xc = x / (x + y + z)
+    const yc = y / (x + y + z)
+    const n = (xc - 0.3320) / (0.1858 - yc)
+    return 449.0 * n * n * n + 3525.0 * n * n + 6823.3 * n + 5520.33
+}
+
+export struct APDS9960 {
+    dev = nil
+
+    new(bus, addr: int = 0x39) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the id, loads the usual defaults (103 ms integration, 4x colour
+    // gain, 4x proximity gain, 100 mA LED, 8 pulses of 16 us) and powers on.
+    begin() {
+        const id = this.dev.readU8(REG_ID)?
+        if id != 0xAB && id != 0x9C && id != 0xA8 {
+            return nil, error("apds9960: unexpected id 0x" + bytes([id]).hex())
+        }
+        this.dev.writeU8(REG_ENABLE, 0x00)?            // everything off while configuring
+        this.dev.writeU8(REG_ATIME, 219)?              // (256 - 219) * 2.78 ms = 103 ms
+        this.dev.writeU8(REG_WTIME, 246)?              // 27 ms wait
+        this.dev.writeU8(REG_PPULSE, 0x87)?            // 16 us, 8 pulses
+        this.dev.writeU8(REG_CONFIG1, 0x60)?           // no 12x wait
+        this.dev.writeU8(REG_CONTROL, 0x09)?           // LED 100 mA, PGAIN 4x, AGAIN 4x
+        this.dev.writeU8(REG_CONFIG2, 0x01)?           // no saturation interrupts, LED boost 100 %
+        this.dev.writeU8(REG_ENABLE, 0x01)?            // PON
+        delayMs(10)
+        return id, nil
+    }
+
+    setEnableBit(n: int, on: bool) {
+        let v = 0
+        if on { v = pow2(n) }
+        return this.dev.updateReg(REG_ENABLE, pow2(n), v)
+    }
+
+    // Oscillator on / off (sleep).
+    power(on: bool) { return this.setEnableBit(0, on) }
+
+    // The ambient light / colour engine.
+    enableColor(on: bool) { return this.setEnableBit(1, on) }
+
+    // The proximity engine.
+    enableProximity(on: bool) { return this.setEnableBit(2, on) }
+
+    // ADC integration time in milliseconds (2.78 ms steps, up to 712 ms).
+    // Returns the time really set.
+    setIntegrationTime(ms) {
+        let cycles = round(ms / 2.78)
+        if cycles < 1 { cycles = 1 }
+        if cycles > 256 { cycles = 256 }
+        this.dev.writeU8(REG_ATIME, 256 - cycles)?
+        return cycles * 2.78, nil
+    }
+
+    // Colour / ambient light gain: 1, 4, 16 or 64.
+    setColorGain(gain: int) {
+        const i = [1, 4, 16, 64].index_of(gain)
+        if i < 0 { return nil, error("apds9960: colour gain must be 1, 4, 16 or 64") }
+        return this.dev.updateReg(REG_CONTROL, 0x03, i)
+    }
+
+    // Proximity gain: 1, 2, 4 or 8.
+    setProximityGain(gain: int) {
+        const i = [1, 2, 4, 8].index_of(gain)
+        if i < 0 { return nil, error("apds9960: proximity gain must be 1, 2, 4 or 8") }
+        return this.dev.updateReg(REG_CONTROL, 0x0C, i * 4)
+    }
+
+    // IR LED drive current: 100, 50, 25 or 12.5 mA.
+    setLedDrive(milliamps) {
+        const i = [100.0, 50.0, 25.0, 12.5].index_of(float(milliamps))
+        if i < 0 { return nil, error("apds9960: LED drive must be 100, 50, 25 or 12.5 mA") }
+        return this.dev.updateReg(REG_CONTROL, 0xC0, i * 64)
+    }
+
+    // True when a colour sample is valid (AVALID).
+    colorReady() {
+        const s = this.dev.readU8(REG_STATUS)?
+        return bit(s, 0), nil
+    }
+
+    // True when a proximity sample is valid (PVALID).
+    proximityReady() {
+        const s = this.dev.readU8(REG_STATUS)?
+        return bit(s, 1), nil
+    }
+
+    // { c, r, g, b }: clear, red, green and blue raw counts.
+    color() {
+        const d = this.dev.readReg(REG_CDATAL, 8)?
+        return { c: d.readU16(0), r: d.readU16(2), g: d.readU16(4), b: d.readU16(6) }, nil
+    }
+
+    // Proximity 0 (far) .. 255 (near).
+    proximity() { return this.dev.readU8(REG_PDATA) }
+}

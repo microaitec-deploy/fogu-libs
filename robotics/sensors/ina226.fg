@@ -1,0 +1,119 @@
+// robotics/sensors/ina226 — Texas Instruments INA226 bidirectional current /
+// power monitor, 16-bit (I2C 0x40..0x4F).
+//
+//   import { INA226 } from "robotics/sensors/ina226"
+//   let ina = new INA226(bus)
+//   ina.begin()?
+//   ina.configure(16, 1100, 1100)?          // 16 averages, 1.1 ms conversions
+//   ina.calibrate(0.002, 20.0)?             // 2 mohm shunt, up to 20 A
+//   const m = ina.read()?                   // { busV, shuntV, current, power }
+
+import math from "fogu:math"
+import { I2CDevice } from "../core/bus.fg"
+import { bit } from "../core/bits.fg"
+
+export const REG_CONFIG = 0x00
+export const REG_SHUNT_VOLTAGE = 0x01    // signed, 2.5 uV per LSB
+export const REG_BUS_VOLTAGE = 0x02      // 1.25 mV per LSB
+export const REG_POWER = 0x03            // 25 * Current_LSB per LSB
+export const REG_CURRENT = 0x04
+export const REG_CALIBRATION = 0x05
+export const REG_MASK_ENABLE = 0x06
+export const REG_ALERT_LIMIT = 0x07
+export const REG_MANUFACTURER_ID = 0xFE  // 0x5449 "TI"
+export const REG_DIE_ID = 0xFF           // 0x2260
+
+const AVERAGES = [1, 4, 16, 64, 128, 256, 512, 1024]
+const CONVERSION_US = [140, 204, 332, 588, 1100, 2116, 4156, 8244]
+
+export struct INA226 {
+    dev = nil
+    currentLsb = 0.0
+    calibration = 0
+
+    new(bus, addr: int = 0x40) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the manufacturer id and resets the chip (configuration 0x4127).
+    begin() {
+        const id = this.dev.readU16BE(REG_MANUFACTURER_ID)?
+        if id != 0x5449 { return nil, error("ina226: unexpected manufacturer id 0x" + bytes([id / 256, id % 256]).hex()) }
+        this.dev.writeU16BE(REG_CONFIG, 0x8000)?       // RST
+        this.dev.delay(1)
+        return id, nil
+    }
+
+    // Averages (1, 4, 16, 64, 128, 256, 512, 1024), bus and shunt conversion
+    // times in microseconds (140, 204, 332, 588, 1100, 2116, 4156, 8244),
+    // operating mode (7 = shunt and bus, continuous).
+    configure(averages: int = 1, busUs: int = 1100, shuntUs: int = 1100, mode: int = 7) {
+        const avg = AVERAGES.index_of(averages)
+        const bct = CONVERSION_US.index_of(busUs)
+        const sct = CONVERSION_US.index_of(shuntUs)
+        if avg < 0 { return nil, error("ina226: unsupported number of averages") }
+        if bct < 0 || sct < 0 { return nil, error("ina226: unsupported conversion time") }
+        if mode < 0 || mode > 7 { return nil, error("ina226: mode must be 0..7") }
+        const cfg = 0x4000 + avg * 512 + bct * 64 + sct * 8 + mode
+        this.dev.writeU16BE(REG_CONFIG, cfg)?
+        return cfg, nil
+    }
+
+    // Current_LSB = maxAmps / 2^15, Cal = trunc(0.00512 / (Current_LSB * Rshunt)).
+    calibrate(shuntOhms, maxAmps) { return this.calibrateLsb(shuntOhms, maxAmps / 32768.0) }
+
+    // The same with an explicit Current_LSB (amperes per bit).
+    calibrateLsb(shuntOhms, currentLsb) {
+        const cal = math.floor(0.00512 / (currentLsb * shuntOhms) + 1.0e-6)
+        if cal < 1 || cal > 0x7FFF {
+            return nil, error("ina226: calibration value " + str(cal) + " out of range")
+        }
+        this.dev.writeU16BE(REG_CALIBRATION, cal)?
+        this.calibration = cal
+        this.currentLsb = 0.00512 / (cal * shuntOhms)
+        return cal, nil
+    }
+
+    busVoltage() {
+        const raw = this.dev.readU16BE(REG_BUS_VOLTAGE)?
+        return raw * 0.00125, nil
+    }
+
+    shuntVoltage() {
+        const raw = this.dev.readI16BE(REG_SHUNT_VOLTAGE)?
+        return raw * 0.0000025, nil
+    }
+
+    current() {
+        if this.calibration == 0 { return nil, error("ina226: call calibrate() first") }
+        const raw = this.dev.readI16BE(REG_CURRENT)?
+        return raw * this.currentLsb, nil
+    }
+
+    power() {
+        if this.calibration == 0 { return nil, error("ina226: call calibrate() first") }
+        const raw = this.dev.readU16BE(REG_POWER)?
+        return raw * 25.0 * this.currentLsb, nil
+    }
+
+    // { busV, shuntV, current, power }.
+    read() {
+        const busV = this.busVoltage()?
+        const shuntV = this.shuntVoltage()?
+        const current = this.current()?
+        const power = this.power()?
+        return { busV: busV, shuntV: shuntV, current: current, power: power }, nil
+    }
+
+    // True when a conversion finished since the last read of Mask/Enable (CVRF).
+    conversionReady() {
+        const m = this.dev.readU16BE(REG_MASK_ENABLE)?
+        return bit(m, 3), nil
+    }
+
+    // Alert pin on bus over-voltage above `volts` (BOL, bit 13).
+    alertBusOver(volts) {
+        this.dev.writeU16BE(REG_ALERT_LIMIT, int(volts / 0.00125 + 0.5))?
+        return this.dev.writeU16BE(REG_MASK_ENABLE, 0x2000)
+    }
+}

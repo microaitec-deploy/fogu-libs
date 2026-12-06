@@ -1,0 +1,251 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import {
+    VL53L0X, decodeTimeout, encodeTimeout, macroPeriodNs, timeoutMclksToUs, timeoutUsToMclks,
+    decodeVcselPeriod, encodeVcselPeriod
+} from "../sensors/vl53l0x.fg"
+
+// A simulated VL53L0X: paged register map (0xFF selects the page), the
+// start bit of SYSRANGE_START clears itself, a measurement or calibration
+// raises the interrupt status until it is cleared, and the NVM answers the
+// SPAD info request.
+struct FakeVl53 {
+    pages = {}
+    page = 0
+    ptr = 0
+    ready = false
+    continuous = false
+    writes = []           // [page, reg, value]
+
+    new() {
+        this.pages = {}
+        this.writes = []
+        this.at(0)[0xC0] = 0xEE                         // model id
+        this.at(1)[0x91] = 0x3C                         // stop variable
+        this.at(7)[0x92] = 0x83                         // 3 reference SPADs, aperture type
+        this.set(0, 0xB0, [0x01, 0xFF, 0xFF, 0x0F, 0x00, 0x00])   // good SPAD map from the NVM
+        this.at(0)[0x84] = 0x11
+        this.set(0, 0x1E, [0x01, 0x2C])                 // range result: 300 mm
+        this.set(0, 0xF8, [0x0A, 0x8C])                 // oscillator calibration: 2700
+    }
+
+    at(page: int): list {
+        const key = str(page)
+        if !this.pages.has(key) {
+            let regs = []
+            for i in 0..256 { regs.push(0) }
+            this.pages[key] = regs
+        }
+        return this.pages[key]
+    }
+
+    set(page: int, reg: int, data: list) {
+        for i in 0..len(data) { this.at(page)[reg + i] = data[i] }
+    }
+
+    get(page: int, reg: int): int { return this.at(page)[reg] }
+
+    i2cWrite(data: list) {
+        this.ptr = data[0]
+        for i in 1..len(data) {
+            const reg = this.ptr
+            let v = data[i]
+            this.writes.push([this.page, reg, v])
+            this.ptr = (this.ptr + 1) % 256
+            if reg == 0xFF {
+                this.page = v
+                continue
+            }
+            if this.page == 0 && reg == 0x00 {
+                this.continuous = v == 0x02 || v == 0x04
+                if v % 2 == 1 || this.continuous { this.ready = true }
+                if v % 2 == 1 { v -= 1 }                // the start bit clears itself
+            }
+            if this.page == 0 && reg == 0x0B && v == 0x01 { this.ready = this.continuous }
+            if this.page == 7 && reg == 0x83 && v == 0x00 { v = 0x10 }   // NVM data ready
+            this.at(this.page)[reg] = v
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        let out = []
+        for i in 0..n {
+            let v = this.at(this.page)[this.ptr]
+            if this.page == 0 && this.ptr == 0x13 {
+                v = 0x00
+                if this.ready { v = 0x07 }
+            }
+            out.push(v)
+            this.ptr = (this.ptr + 1) % 256
+        }
+        return out
+    }
+}
+
+test("timeout and period encodings (reference arithmetic)", () => {
+    expect(macroPeriodNs(14)).toBe(53384)
+    expect(macroPeriodNs(10)).toBe(38131)
+    expect(decodeTimeout(0x0096)).toBe(151)
+    expect(decodeTimeout(0x01FE)).toBe(509)
+    expect(decodeTimeout(0x0290)).toBe(577)
+    expect(encodeTimeout(0)).toBe(0)
+    expect(encodeTimeout(1)).toBe(0)
+    expect(encodeTimeout(256)).toBe(255)
+    expect(encodeTimeout(257)).toBe(384)
+    expect(encodeTimeout(1000)).toBe(761)
+    expect(timeoutMclksToUs(151, 14)).toBe(8061)
+    expect(timeoutUsToMclks(8061, 14)).toBe(151)
+    expect(decodeVcselPeriod(0x06)).toBe(14)
+    expect(encodeVcselPeriod(18)).toBe(8)
+})
+
+test("begin: data init, SPAD map, tuning settings, calibrations", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x29, new FakeVl53())
+    let tof = new VL53L0X(bus)
+    expect(tof.begin()?).toBe(0xEE)
+    expect(tof.stopVariable).toBe(0x3C)
+    // The first writes: 2.8 V I/O, standard mode, stop variable access.
+    expect(c.writes.slice(0, 7)).toEqual([
+        [0, 0x89, 0x01], [0, 0x88, 0x00], [0, 0x80, 0x01], [0, 0xFF, 0x01], [1, 0x00, 0x00], [1, 0x00, 0x01],
+        [1, 0xFF, 0x00]
+    ])
+    // Signal rate limit 0.25 MCPS in Q9.7; later overwritten by the tuning block (0x00 0x20 = 0.25).
+    expect(c.writes.slice(9, 11)).toEqual([[0, 0x44, 0x00], [0, 0x45, 0x20]])
+    // SPAD map: only the first 3 aperture SPADs (12, 13, 14) stay enabled.
+    expect(c.at(0).slice(0xB0, 0xB6)).toEqual([0x00, 0x70, 0x00, 0x00, 0x00, 0x00])
+    expect(c.get(1, 0x4E)).toBe(0x2C)
+    expect(c.get(0, 0xB6)).toBe(0xB4)
+
+    // The 80 tuning writes, position-weighted against the reference source.
+    let start = 0
+    for i, w in c.writes {
+        if w == [0, 0xB5, 0x00] { start = i + 1 }
+    }
+    let sum = 0
+    for i in 0..80 {
+        const w = c.writes[start + i]
+        sum += (i + 1) * (w[1] * 256 + w[2])
+    }
+    expect(sum).toBe(91379162)
+    expect(c.get(0, 0x30)).toBe(0x09)
+    expect(c.get(1, 0x30)).toBe(0x20)
+    expect(c.get(0, 0x46)).toBe(0x25)
+    expect(c.get(1, 0x46)).toBe(0x05)
+    expect(c.get(0, 0x57)).toBe(0x30)
+    expect(c.get(1, 0x8E)).toBe(0x01)
+
+    // Interrupt configuration, then the timing budget with MSRC and TCC off.
+    expect(c.get(0, 0x0A)).toBe(0x04)
+    expect(c.get(0, 0x84)).toBe(0x01)
+    expect(tof.timingBudgetUs).toBe(33849)
+    expect(c.at(0).slice(0x71, 0x73)).toEqual([0x02, 0x90])
+    // VHV calibration, phase calibration, sequence steps restored.
+    expect(c.writes.slice(len(c.writes) - 9)).toEqual([
+        [0, 0x01, 0x01], [0, 0x00, 0x41], [0, 0x0B, 0x01], [0, 0x00, 0x00], [0, 0x01, 0x02], [0, 0x00, 0x01],
+        [0, 0x0B, 0x01], [0, 0x00, 0x00], [0, 0x01, 0xE8]
+    ])
+    expect(c.page).toBe(0)
+    return nil
+})
+
+test("timing budget", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x29, new FakeVl53())
+    let tof = new VL53L0X(bus)
+    tof.begin()?
+    expect(tof.getMeasurementTimingBudget()?).toBe(33823)
+    tof.setMeasurementTimingBudget(200000)?
+    expect(c.at(0).slice(0x71, 0x73)).toEqual([0x05, 0x9A])
+    expect(tof.getMeasurementTimingBudget()?).toBe(199769)
+    tof.setMeasurementTimingBudget(20000)?
+    expect(c.at(0).slice(0x71, 0x73)).toEqual([0x00, 0xD5])
+    expect(tof.getMeasurementTimingBudget()?).toBe(19981)
+    const [_, err] = tof.setMeasurementTimingBudget(15000)
+    expect(err.message).toBe("vl53l0x: timing budget too small (needs more than 17579 us)")
+    return nil
+})
+
+test("long range profile: signal limit and VCSEL periods", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x29, new FakeVl53())
+    let tof = new VL53L0X(bus)
+    tof.begin()?
+    tof.longRange()?
+    expect(tof.getSignalRateLimit()?).toBeCloseTo(0.09375, 1.0e-12)     // 12 / 128
+    expect(tof.getVcselPulsePeriod("pre")?).toBe(18)
+    expect(tof.getVcselPulsePeriod("final")?).toBe(14)
+    expect(c.get(0, 0x57)).toBe(0x50)
+    expect(c.get(0, 0x56)).toBe(0x08)
+    expect(c.get(0, 0x50)).toBe(0x08)
+    expect(c.at(0).slice(0x51, 0x53)).toEqual([0x00, 0x74])
+    expect(c.get(0, 0x46)).toBe(0x1D)
+    expect(c.get(0, 0x48)).toBe(0x48)
+    expect(c.get(0, 0x47)).toBe(0x08)
+    expect(c.get(0, 0x32)).toBe(0x03)
+    expect(c.get(0, 0x30)).toBe(0x07)
+    expect(c.get(1, 0x30)).toBe(0x20)
+    expect(c.get(0, 0x70)).toBe(0x06)
+    expect(c.at(0).slice(0x71, 0x73)).toEqual([0x01, 0xD2])
+    expect(tof.getMeasurementTimingBudget()?).toBe(33837)
+    expect(c.get(0, 0x01)).toBe(0xE8)
+    const [_, e1] = tof.setVcselPulsePeriod("pre", 13)
+    const [_2, e2] = tof.setVcselPulsePeriod("final", 16)
+    const [_3, e3] = tof.setVcselPulsePeriod("mid", 12)
+    expect(e1).toBeError()
+    expect(e2).toBeError()
+    expect(e3).toBeError()
+    return nil
+})
+
+test("single-shot and continuous ranging", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x29, new FakeVl53())
+    let tof = new VL53L0X(bus)
+    tof.begin()?
+    let n = len(c.writes)
+    expect(tof.readSingle()?).toBe(300)
+    expect(c.writes.slice(n)).toEqual([
+        [0, 0x80, 0x01], [0, 0xFF, 0x01], [1, 0x00, 0x00], [1, 0x91, 0x3C], [1, 0x00, 0x01], [1, 0xFF, 0x00],
+        [0, 0x80, 0x00], [0, 0x00, 0x01], [0, 0x0B, 0x01]
+    ])
+    c.set(0, 0x1E, [0x1F, 0xFE])
+    expect(tof.readSingle()?).toBe(8190)                 // out of range
+
+    n = len(c.writes)
+    tof.startContinuous(100)?
+    // 100 ms * oscillator calibration 2700 = 270000 = 0x00041EB0
+    expect(c.at(0).slice(0x04, 0x08)).toEqual([0x00, 0x04, 0x1E, 0xB0])
+    expect(c.writes.last()).toEqual([0, 0x00, 0x04])
+    c.set(0, 0x1E, [0x00, 0x7B])
+    expect(tof.readContinuous()?).toBe(123)
+    expect(tof.readContinuous()?).toBe(123)
+    tof.stopContinuous()?
+    expect(c.writes.slice(len(c.writes) - 6)).toEqual([
+        [0, 0x00, 0x01], [0, 0xFF, 0x01], [1, 0x00, 0x00], [1, 0x91, 0x00], [1, 0x00, 0x01], [1, 0xFF, 0x00]
+    ])
+    tof.startContinuous()?
+    expect(c.writes.last()).toEqual([0, 0x00, 0x02])
+    return nil
+})
+
+test("errors: wrong id, timeout, address change", (): error => {
+    let bus = new MockI2C()
+    let c = bus.attach(0x29, new FakeVl53())
+    let tof = new VL53L0X(bus)
+    tof.begin()?
+    // No measurement running: the interrupt flag never comes.
+    c.ready = false
+    tof.ioTimeoutMs = 20
+    const [_, timeout] = tof.readContinuous()
+    expect(timeout.message).toBe("vl53l0x: timeout waiting for a measurement")
+    tof.setAddress(0x30)?
+    expect(c.get(0, 0x8A)).toBe(0x30)
+    expect(tof.dev.addr).toBe(0x30)
+    c.at(0)[0xC0] = 0xAA
+    bus.attach(0x30, c)
+    const [_2, idErr] = tof.begin()
+    expect(idErr.message).toBe("vl53l0x: unexpected model id 0xaa")
+    return nil
+})

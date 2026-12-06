@@ -1,0 +1,12 @@
+// 02 — Tune detection: confidence threshold and scan step, then filter the results.
+import face from "face"
+
+const photo = "data/group.jpg"
+print("default          ", len(face.detect(photo)?))
+print("threshold 8.0    ", len(face.detect(photo, { threshold: 8.0 })?))   // fewer, surer faces
+print("step 2           ", len(face.detect(photo, { step: 2 })?))          // finer, slower scan
+
+// filter by score or by size yourself
+const faces = face.detect(photo)?
+print("score > 10       ", len(faces.filter((f) => f.score > 10.0)))
+print("at least 45 px   ", len(faces.filter((f) => f.width >= 45)))

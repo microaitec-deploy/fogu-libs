@@ -1,0 +1,290 @@
+// robotics/core/mock — simulated buses and pins, for tests and for developing
+// without hardware.
+//
+// `MockI2C` routes transfers to simulated devices by address. A device is
+// anything with `i2cWrite(list)` and `i2cRead(n) -> list`; `RegisterDevice`
+// is the usual one: a register map with an auto-incrementing pointer, like
+// most sensors and RTC/EEPROM chips.
+//
+//   import { MockI2C, RegisterDevice } from "robotics/core/mock"
+//   let bus = new MockI2C()
+//   let chip = new RegisterDevice()
+//   chip.set(0xD0, [0x60])                 // chip id register
+//   bus.attach(0x76, chip)
+//   print(bus.writeRead(0x76, [0xD0], 1)?) // <buffer 1 bytes: 60>
+//
+// Creating a mock bus turns the virtual clock of `core/bus.fg` on: driver
+// delays return at once (see `useVirtualTime`).
+
+import { useVirtualTime, toBytes, level } from "./bus.fg"
+import { hex } from "./bits.fg"
+
+// A register-mapped I2C device.
+export struct RegisterDevice {
+    regs = []
+    size = 256
+    ptr = 0
+    ptrBytes = 1          // 2 for chips with 16-bit register addresses (EEPROMs)
+    autoInc = true
+    onWrite = nil         // (reg, value, device) -> nil, called after each register write
+    onRead = nil          // (reg, device) -> int | nil, may replace the value read
+    writes = []           // [reg, value] pairs, in order
+
+    new(size: int = 256, ptrBytes: int = 1) {
+        this.size = size
+        this.ptrBytes = ptrBytes
+        let regs: list<int> = []
+        for i in 0..size { regs.push(0) }
+        this.regs = regs
+        this.writes = []
+    }
+
+    // Stores bytes (an int, a list or a buffer) starting at `reg`.
+    set(reg: int, data) {
+        const b = toBytes(data)
+        for i in 0..len(b) { this.regs[(reg + i) % this.size] = b[i] }
+        return this
+    }
+
+    get(reg: int): int { return this.regs[reg % this.size] }
+
+    setU16BE(reg: int, v: int) { return this.set(reg, [(v / 256) % 256, v % 256]) }
+    setU16LE(reg: int, v: int) { return this.set(reg, [v % 256, (v / 256) % 256]) }
+
+    // Signed 16-bit helpers (two's complement).
+    setI16BE(reg: int, v: int) {
+        let u = v
+        if u < 0 { u += 65536 }
+        return this.setU16BE(reg, u)
+    }
+    setI16LE(reg: int, v: int) {
+        let u = v
+        if u < 0 { u += 65536 }
+        return this.setU16LE(reg, u)
+    }
+
+    i2cWrite(data: list) {
+        if len(data) < this.ptrBytes { return nil }
+        let p = 0
+        for i in 0..this.ptrBytes { p = p * 256 + data[i] }
+        this.ptr = p % this.size
+        for i in this.ptrBytes..len(data) {
+            const reg = this.ptr
+            this.regs[reg] = data[i]
+            this.writes.push([reg, data[i]])
+            if this.autoInc { this.ptr = (this.ptr + 1) % this.size }
+            if this.onWrite != nil { this.onWrite(reg, data[i], this) }
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        const out = []
+        for i in 0..n {
+            let v = this.regs[this.ptr]
+            if this.onRead != nil {
+                const r = this.onRead(this.ptr, this)
+                if r != nil { v = r }
+            }
+            out.push(v)
+            if this.autoInc { this.ptr = (this.ptr + 1) % this.size }
+        }
+        return out
+    }
+}
+
+// A command-oriented I2C device: `handler(written: list) -> list | nil` is
+// called on each write and what it returns is queued for the next reads.
+export struct CommandDevice {
+    handler = nil
+    queue = []
+    commands = []
+
+    new(handler) {
+        this.handler = handler
+        this.queue = []
+        this.commands = []
+    }
+
+    i2cWrite(data: list) {
+        this.commands.push(data)
+        const reply = this.handler(data)
+        if reply != nil { this.queue = toBytes(reply).slice(0) }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        const out = []
+        for i in 0..n {
+            if len(this.queue) > 0 {
+                out.push(this.queue.shift())
+            } else {
+                out.push(0xFF)
+            }
+        }
+        return out
+    }
+}
+
+// The simulated I2C bus.
+export struct MockI2C {
+    devices = {}
+    log = []              // { op: "w" | "r", addr, data: list }
+    failNext = nil        // set to a message to make the next transfer fail
+
+    new() {
+        this.devices = {}
+        this.log = []
+        useVirtualTime(true)
+    }
+
+    attach(addr: int, device) {
+        this.devices[str(addr)] = device
+        return device
+    }
+
+    detach(addr: int) {
+        this.devices.remove(str(addr))
+    }
+
+    // Addresses that acknowledge, ascending.
+    scan(): list {
+        const out = []
+        for a in 0..128 {
+            if this.devices.has(str(a)) { out.push(a) }
+        }
+        return out
+    }
+
+    lookup(addr: int) {
+        if this.failNext != nil {
+            const msg = this.failNext
+            this.failNext = nil
+            return nil, error("i2c: " + msg)
+        }
+        const dev = this.devices.get(str(addr))
+        if dev == nil { return nil, error("i2c: no device at 0x" + hex(addr) + " (NACK)") }
+        return dev, nil
+    }
+
+    write(addr: int, data) {
+        const dev = this.lookup(addr)?
+        const b = toBytes(data)
+        this.log.push({ op: "w", addr: addr, data: b })
+        dev.i2cWrite(b)
+        return nil
+    }
+
+    read(addr: int, n: int) {
+        const dev = this.lookup(addr)?
+        const out = dev.i2cRead(n)
+        this.log.push({ op: "r", addr: addr, data: out })
+        return bytes(out), nil
+    }
+
+    writeRead(addr: int, data, n: int) {
+        const dev = this.lookup(addr)?
+        const b = toBytes(data)
+        this.log.push({ op: "w", addr: addr, data: b })
+        dev.i2cWrite(b)
+        const out = dev.i2cRead(n)
+        this.log.push({ op: "r", addr: addr, data: out })
+        return bytes(out), nil
+    }
+
+    // Every byte list written to `addr`, in order.
+    written(addr: int): list {
+        const out = []
+        for e in this.log {
+            if e.op == "w" && e.addr == addr { out.push(e.data) }
+        }
+        return out
+    }
+
+    clearLog() {
+        this.log = []
+    }
+}
+
+// The simulated SPI bus: records what is sent; answers come from `handler`
+// (`(tx: list) -> list`), then from the `responses` queue, then zeros.
+export struct MockSPI {
+    log = []
+    responses = []
+    handler = nil
+
+    new(handler = nil) {
+        this.log = []
+        this.responses = []
+        this.handler = handler
+        useVirtualTime(true)
+    }
+
+    transfer(data) {
+        const tx = toBytes(data)
+        this.log.push(tx)
+        let rx = nil
+        if this.handler != nil { rx = this.handler(tx) }
+        if rx == nil && len(this.responses) > 0 { rx = this.responses.shift() }
+        if rx == nil { rx = [] }
+        const out = toBytes(rx).slice(0)
+        while len(out) < len(tx) { out.push(0) }
+        return bytes(out.slice(0, len(tx))), nil
+    }
+
+    // All bytes sent so far, flattened.
+    sent(): list {
+        let out = []
+        for tx in this.log { out = out.concat(tx) }
+        return out
+    }
+}
+
+// A simulated pin. `value` is what `read()` returns; `history` keeps every
+// level written.
+export struct MockPin {
+    number = 0
+    direction = "in"
+    value = 0
+    history = []
+
+    new(number: int = 0, value: int = 0) {
+        this.number = number
+        this.value = value
+        this.history = []
+    }
+
+    mode(m: str) {
+        this.direction = m
+        if m == "pullup" { this.value = 1 }
+        return nil
+    }
+
+    write(v) {
+        this.value = level(v)
+        this.history.push(this.value)
+        return nil
+    }
+
+    read() { return this.value, nil }
+
+    // Test helper: drive the input from "outside".
+    drive(v) {
+        this.value = level(v)
+    }
+}
+
+// A set of simulated pins, created on demand.
+export struct MockGPIO {
+    pins = {}
+
+    new() {
+        this.pins = {}
+    }
+
+    pin(n: int) {
+        const key = str(n)
+        if !this.pins.has(key) { this.pins[key] = new MockPin(n) }
+        return this.pins[key]
+    }
+}

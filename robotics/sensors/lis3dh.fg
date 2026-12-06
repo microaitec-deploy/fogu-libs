@@ -1,0 +1,75 @@
+// robotics/sensors/lis3dh — STMicroelectronics LIS3DH 3-axis accelerometer
+// (I2C 0x18, or 0x19 with SA0 high), high-resolution (12-bit) mode.
+//
+//   import { LIS3DH } from "robotics/sensors/lis3dh"
+//   let acc = new LIS3DH(bus)
+//   acc.begin(2, 100)?                      // ±2 g, 100 Hz
+//   const a = acc.read()?                   // { x, y, z } in g
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit } from "../core/bits.fg"
+
+export const REG_WHO_AM_I = 0x0F
+export const REG_CTRL1 = 0x20
+export const REG_CTRL4 = 0x23
+export const REG_STATUS = 0x27
+export const REG_OUT_X_L = 0x28
+const AUTO_INCREMENT = 0x80              // MSB of the sub-address: multi-byte access
+
+const RANGES = [2, 4, 8, 16]
+const MG_PER_DIGIT = [1.0, 2.0, 4.0, 12.0]         // high-resolution mode
+const RATES = [1, 10, 25, 50, 100, 200, 400]       // Hz, ODR codes 1..7
+
+export struct LIS3DH {
+    dev = nil
+    mgPerDigit = 1.0
+
+    new(bus, addr: int = 0x18) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks WHO_AM_I (0x33), enables the three axes at `hz` and sets the range.
+    begin(range: int = 2, hz: int = 100) {
+        const id = this.dev.readU8(REG_WHO_AM_I)?
+        if id != 0x33 { return nil, error("lis3dh: unexpected WHO_AM_I 0x" + bytes([id]).hex()) }
+        this.setDataRate(hz)?
+        this.setRange(range)?
+        return id, nil
+    }
+
+    // 1, 10, 25, 50, 100, 200 or 400 Hz; 0 powers the sensor down.
+    setDataRate(hz: int) {
+        if hz == 0 { return this.dev.writeU8(REG_CTRL1, 0x00) }
+        const i = RATES.index_of(hz)
+        if i < 0 { return nil, error("lis3dh: unsupported data rate " + str(hz) + " Hz") }
+        return this.dev.writeU8(REG_CTRL1, (i + 1) * 16 + 0x07)     // ODR | Zen Yen Xen
+    }
+
+    // ±2, ±4, ±8 or ±16 g, with block data update and high resolution.
+    setRange(g: int) {
+        const i = RANGES.index_of(g)
+        if i < 0 { return nil, error("lis3dh: range must be 2, 4, 8 or 16 g") }
+        this.dev.writeU8(REG_CTRL4, 0x80 + i * 16 + 0x08)?         // BDU | FS | HR
+        this.mgPerDigit = MG_PER_DIGIT[i]
+        return nil
+    }
+
+    // True when a new X/Y/Z sample is available (STATUS_REG.ZYXDA).
+    ready() {
+        const s = this.dev.readU8(REG_STATUS)?
+        return bit(s, 3), nil
+    }
+
+    // { x, y, z } as 12-bit signed counts (the registers are left-justified).
+    readRaw() {
+        const b = this.dev.readReg(REG_OUT_X_L + AUTO_INCREMENT, 6)?
+        return { x: b.readI16(0) / 16, y: b.readI16(2) / 16, z: b.readI16(4) / 16 }, nil
+    }
+
+    // { x, y, z } in g.
+    read() {
+        const r = this.readRaw()?
+        const k = this.mgPerDigit / 1000.0
+        return { x: r.x * k, y: r.y * k, z: r.z * k }, nil
+    }
+}

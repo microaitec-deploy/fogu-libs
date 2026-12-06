@@ -1,0 +1,89 @@
+// 09 — Everything together: a broker with users, an ACL, logging hooks, a
+// sensor simulator that obeys commands, and periodic stats.
+//
+//   fogu examples/09-sensor-simulator.fg          serve until Ctrl+C
+//   fogu examples/09-sensor-simulator.fg 10       stop after 10 seconds
+//   fogu examples/09-sensor-simulator.fg --demo   run a client process against it, then stop
+//
+// Then, from another terminal (any MQTT client):
+//   mosquitto_sub -p 1883 -u dev -P secret -t 'sensors/#' -v
+//   mosquitto_pub -p 1883 -u dev -P secret -t cmd/interval -m 500
+//   (browsers: ws://127.0.0.1:8083/mqtt, e.g. with MQTT.js)
+import mqttd from "mqtt-broker"
+import { run } from "./_run.fg"
+import time from "fogu:time"
+import log from "fogu:log"
+
+const b = mqttd.start({
+    tcp: "127.0.0.1:1883",
+    ws: "127.0.0.1:8083",
+    users: { dev: "secret" },
+    acl: {
+        dev: { publish: ["cmd/#", "devices/%c/#"], subscribe: ["#"] },
+    },
+})?
+log.info(`MQTT broker on mqtt://${b.tcp} and ws://${b.ws}/mqtt (user dev / secret)`)
+
+// hooks: observe the network clients
+b.on("connect", fn(e) { log.info(`+ ${e.clientId} (${e.username ?? "anonymous"}, ${e.transport}, MQTT v${e.version}) from ${e.address}`) })
+b.on("disconnect", fn(e) { log.info(`- ${e.clientId}: ${e.reason} (will sent: ${e.will})`) })
+b.on("subscribe", fn(e) { log.info(`  ${e.clientId} subscribed ${e.filters.map((f) => f.filter)}`) })
+
+// the inline client: no socket, straight into the broker
+const c = b.inline({ clientId: "simulator" })
+c.publish("sensors/status", "online", { qos: 1, retain: true })?
+
+// commands for the simulator, sent by any client: cmd/interval <ms>
+let interval = 1000
+c.on("cmd/#", fn(msg) {
+    log.info(`command ${msg.topic} = ${msg.payload} (from ${msg.clientId})`)
+    if msg.topic == "cmd/interval" {
+        interval = int(msg.payload)
+    }
+})
+
+// three simulated sensors
+fg fn() {
+    let tick = 0
+    loop {
+        for i, room in ["kitchen", "office", "garage"] {
+            const t = 20.0 + float((tick * 7 + i * 13) % 50) / 10.0
+            c.publish(`sensors/${room}/temperature`, str(t), { qos: 0, retain: true })
+        }
+        tick += 1
+        time.delay(interval * 1ms)
+    }
+}()
+
+// stats every 5 seconds
+fg fn() {
+    loop {
+        time.delay(5s)
+        const s = b.stats()
+        log.info(`clients ${s.clients} · subscriptions ${s.subscriptions} · retained ${s.retained} · in ${s.messagesIn} · out ${s.messagesOut}`)
+    }
+}()
+
+if Fogu.args.contains("--demo") {
+    // a network client (another process, user dev): reads two readings, then
+    // changes the simulator's interval
+    time.delay(200ms)
+    const out = run({
+        url: b.url,
+        opts: { clientId: "console", username: "dev", password: "secret" },
+        subscribe: ["sensors/kitchen/#"],
+        publish: [["cmd/interval", "200", 1]],
+        expect: 2,
+    })
+    for line in out {
+        log.info(`client: ${line}`)
+    }
+    time.delay(5200ms)
+} else if len(Fogu.args) > 0 {
+    time.delay(int(Fogu.args[0]) * 1s)
+} else {
+    Fogu.signal.wait()
+}
+c.publish("sensors/status", "offline", { qos: 1, retain: true })?
+print(b.stats())
+b.close()

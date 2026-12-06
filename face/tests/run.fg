@@ -1,0 +1,53 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out and compares the
+// output (the expected files come from the old native fogu:face module).
+//
+//   fogu tests/run.fg            (from libs/face; runs the files with the same fogu, FOGU_BIN picks another)
+//
+// Files that say "// needs: the recognition model" run only with
+// FOGU_FACE_RECOGNITION=1: they need the SFace model, downloaded once (network)
+// to $FOGU_HOME/models, or a local copy named by FOGU_FACE_MODEL.
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+const recognition = Fogu.env.FOGU_FACE_RECOGNITION == "1"
+let failed = 0
+let passed = 0
+let skipped = 0
+for name in fs.list(dir)? {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    const src = path.join(dir, stem + ".fg")
+    if !fs.exists(src) {
+        continue
+    }
+    if !recognition && fs.readText(src)?.contains("// needs: the recognition model") {
+        skipped += 1
+        print("skip", stem, "(set FOGU_FACE_RECOGNITION=1)")
+        continue
+    }
+    const r = process.run(bin, [stem + ".fg"], { cwd: dir })?
+    const want = fs.readText(path.join(dir, name))?
+    if r.stdout == want {
+        passed += 1
+        print("ok  ", stem)
+    } else {
+        failed += 1
+        print("FAIL", stem)
+        print(r.stdout + r.stderr)
+    }
+}
+// files the tests write
+for f in fs.list(dir)? {
+    if f.contains(".tmp.") {
+        fs.remove(path.join(dir, f))?
+    }
+}
+print(`${passed} passed, ${failed} failed, ${skipped} skipped`)
+if failed > 0 {
+    Fogu.exit(1)
+}

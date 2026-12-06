@@ -1,0 +1,44 @@
+// MAVLink: a ground station sends a heartbeat and an ARM command; a pretend
+// vehicle answers with attitude and position. Both directions go through a
+// byte stream with noise in it, as on a telemetry radio.
+//
+//   fogu examples/mavlink_telemetry.fg
+
+import { Mavlink, Parser } from "../protocols/mavlink.fg"
+import { roundTo } from "../math/util.fg"
+
+let gcs = new Mavlink(255, 190)                 // system id, component id
+let vehicle = new Mavlink(1, 1)
+
+// Ground station -> vehicle.
+const uplink = bytes(0)
+uplink.append(gcs.heartbeat(6, 8)?)               // MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID
+const noise: list<u8> = [0x00, 0xFD, 0x13, 0x37]  // line noise, as packed bytes
+uplink.append(bytes(noise))
+uplink.append(gcs.arm(1, 1, true)?)               // COMMAND_LONG 400: arm
+let vehicleRx = new Parser()
+for f in vehicleRx.feed(uplink) {
+    print(`vehicle got ${f.name} from ${f.sysid}/${f.compid}`)
+    if f.name == "COMMAND_LONG" { print(`  command ${f.fields.command} param1 ${f.fields.param1}`) }
+}
+
+// Vehicle -> ground station.
+const downlink = bytes(0)
+downlink.append(vehicle.send("ATTITUDE", {
+    time_boot_ms: 12345, roll: 0.05, pitch: -0.02, yaw: 1.57, rollspeed: 0.0, pitchspeed: 0.0, yawspeed: 0.01
+})?)
+downlink.append(vehicle.send("GLOBAL_POSITION_INT", {
+    time_boot_ms: 12345, lat: 473977420, lon: 85455940, alt: 488000, relative_alt: 12000, vx: 150, vy: 0, vz: -20, hdg: 9000
+})?)
+downlink.append(vehicle.send("COMMAND_ACK", { command: 400, result: 0 })?)
+let gcsRx = new Parser()
+for f in gcsRx.feed(downlink) {
+    if f.name == "ATTITUDE" {
+        print(`attitude  roll ${roundTo(f.fields.roll, 3)}  pitch ${roundTo(f.fields.pitch, 3)}  yaw ${roundTo(f.fields.yaw, 3)} rad`)
+    } else if f.name == "GLOBAL_POSITION_INT" {
+        print(`position  ${f.fields.lat / 1.0e7}, ${f.fields.lon / 1.0e7}  ${f.fields.relative_alt / 1000.0} m above home`)
+    } else {
+        print(`${f.name}: ${f.fields}`)
+    }
+}
+print(`frames ok: ${vehicleRx.frames + gcsRx.frames}, bad CRC: ${vehicleRx.badCrc + gcsRx.badCrc}, dropped bytes: ${vehicleRx.dropped}`)

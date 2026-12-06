@@ -1,0 +1,33 @@
+# default range 544..2400 µs (span 1856): pulse = 544 + round(angle * 1856 / 180),
+# then dutyFine = round(pulse / 2) and the pulse set is 2 * dutyFine.
+# 0° → 544; 90° → 544 + 928 = 1472; 180° → 2400;
+# 45° → 544 + 464 = 1008; 1° → 544 + 10 = 554 (1856 / 180 = 10.3)
+angles 544 1472 2400 1008 554
+limited 2400 544
+# 1500 → duty 750; 1501 → duty 751 = 1502 µs; 100 and 3000 are limited to 544 and 2400
+micros 1500 1502 544 2400
+# range 1000..2000: 0° → 1000, 90° → 1500, 180° → 2000, 1° → 1000 + 6 = 1006 (5.56 rounds up),
+# 61° → 1000 + 339 = 1339 (338.9), an odd pulse → duty 670 = 1340 µs
+range true 1000 1500 2000 1006 1340
+bad range false false false 1500
+duty 0 0 1 1 10000 10000 10000
+pulse true 544 1472 2400 544 2400
+done
+[pwm] PB1 50 Hz: 272/10000 = 544 us
+[pwm] PB1 50 Hz: 736/10000 = 1472 us
+[pwm] PB1 50 Hz: 1200/10000 = 2400 us
+[pwm] PB1 50 Hz: 504/10000 = 1008 us
+[pwm] PB1 50 Hz: 277/10000 = 554 us
+[pwm] PB1 50 Hz: 1200/10000 = 2400 us
+[pwm] PB1 50 Hz: 272/10000 = 544 us
+[pwm] PB1 50 Hz: 750/10000 = 1500 us
+[pwm] PB1 50 Hz: 751/10000 = 1502 us
+[pwm] PB1 50 Hz: 272/10000 = 544 us
+[pwm] PB1 50 Hz: 1200/10000 = 2400 us
+[pwm] PB1 50 Hz: 500/10000 = 1000 us
+[pwm] PB1 50 Hz: 750/10000 = 1500 us
+[pwm] PB1 50 Hz: 1000/10000 = 2000 us
+[pwm] PB1 50 Hz: 503/10000 = 1006 us
+[pwm] PB1 50 Hz: 670/10000 = 1340 us
+[pwm] PB1 50 Hz: 750/10000 = 1500 us
+[pwm] PB1 off

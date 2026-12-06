@@ -1,0 +1,19 @@
+// 39 - BH1750 light sensor: the LED goes on when it gets dark.
+// Wiring: VCC to 3.3 V, GND, SDA, SCL; ADDR open or to GND (0x23).
+import mcu from "mcu"
+import bh1750 from "mcu/drivers/bh1750"
+
+const bus = mcu.i2c()
+const led = mcu.led().output()
+if !bh1750.begin(bus, 0x23) {
+    print("no BH1750 at 0x23")
+}
+
+loop {
+    const lux = bh1750.lux()                  // -1 when the sensor does not answer
+    if lux >= 0 {
+        print(lux, "lx")
+        led.write(lux < 50)
+    }
+    mcu.delay(500ms)
+}

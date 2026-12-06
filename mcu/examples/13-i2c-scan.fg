@@ -1,0 +1,22 @@
+// 13. Scan the I2C bus: ask every address whether a device answers, like
+// i2cdetect. mcu.i2c() uses the board's default pins (NUCLEO PB9/PB8, Blue Pill
+// PB7/PB6, Pico GP4/GP5, Arduino A4/A5, ESP32-C3 GPIO0/GPIO1, ESP32
+// GPIO21/GPIO22) at 100 kHz; mcu.i2c({ sda: "GP2", scl: "GP3", freq: 400000 })
+// chooses others. Reading a register afterwards: bus.writeRead(addr, [reg], n)
+// returns the n bytes.
+//
+//   fogu mcu run examples/13-i2c-scan.fg --board pico
+
+import mcu from "mcu"
+
+const bus = mcu.i2c()
+
+print("scanning 8..119")
+let found = 0
+for addr in 8..120 {
+    if bus.probe(addr) {
+        found += 1
+        print(`device at ${addr}`)
+    }
+}
+print(`${found} device(s)`)

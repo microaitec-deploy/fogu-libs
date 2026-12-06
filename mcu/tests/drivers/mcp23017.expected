@@ -1,0 +1,46 @@
+begin true
+setup true true true
+# GPIOA = 0xFE, GPIOB = 0x01: 0x01FE = 510
+read true false 510
+port true true true
+# pin 15 reads low (GPIOB = 0x01), pin 7 high (GPIOA = 0xFE)
+pin 15 true true false true
+bad pin false false false false false false
+absent false -1 false false false false false false
+done
+# begin: IOCON = 0, all 16 pins inputs (IODIR = FFFF), no pull-ups, latches low
+[i2c] W 0x20: 0A 00
+[i2c] W 0x20: 00 FF FF
+[i2c] W 0x20: 0C 00 00
+[i2c] W 0x20: 14 00 00
+# pin 0 an output: IODIR = FFFE; pin 8 pull-up: GPPU = 0100; pin 0 high: OLAT = 0001
+[i2c] W 0x20: 00 FE FF
+[i2c] W 0x20: 0C 00 01
+[i2c] W 0x20: 00 FE FF
+[i2c] W 0x20: 14 01 00
+[i2c] W 0x20: 12
+[i2c] R 0x20: FE 01
+[i2c] W 0x20: 12
+[i2c] R 0x20: FE 01
+[i2c] W 0x20: 12
+[i2c] R 0x20: FE 01
+# all latches A55A (low byte first); pin 1 low: A558; pin 8 an input without pull-up
+[i2c] W 0x20: 14 5A A5
+[i2c] W 0x20: 14 58 A5
+[i2c] W 0x20: 0C 00 00
+[i2c] W 0x20: 00 FE FF
+# pin 15 an output: IODIR = 7FFE; pin 15 low: OLAT = A558 & 7FFF = 2558; then two reads
+[i2c] W 0x20: 00 FE 7F
+[i2c] W 0x20: 14 58 25
+[i2c] W 0x20: 12
+[i2c] R 0x20: FE 01
+[i2c] W 0x20: 12
+[i2c] R 0x20: FE 01
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21

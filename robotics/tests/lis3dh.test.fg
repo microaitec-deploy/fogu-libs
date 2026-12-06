@@ -1,0 +1,63 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { LIS3DH } from "../sensors/lis3dh.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x18, new RegisterDevice())
+    c.set(0x0F, 0x33)
+    // The driver reads sub-address 0x28 with the auto-increment bit: 0xA8.
+    // x = 1000 << 4, y = -500 << 4, z = 0 (left-justified, little-endian)
+    c.set(0xA8, [0x80, 0x3E, 0xC0, 0xE0, 0x00, 0x00])
+    return c
+}
+
+test("begin writes CTRL_REG1 and CTRL_REG4", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let acc = new LIS3DH(bus)
+    expect(acc.begin(2, 100)?).toBe(0x33)
+    expect(c.writes).toEqual([[0x20, 0x57], [0x23, 0x88]])
+    acc.setRange(8)?
+    acc.setDataRate(400)?
+    expect(c.get(0x23)).toBe(0xA8)
+    expect(c.get(0x20)).toBe(0x77)
+    acc.setDataRate(0)?
+    expect(c.get(0x20)).toBe(0x00)
+    const [_, err] = acc.setDataRate(123)
+    expect(err).toBeError()
+    return nil
+})
+
+test("12-bit readings at each range", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let acc = new LIS3DH(bus)
+    acc.begin()?
+    expect(acc.readRaw()?).toEqual({ x: 1000, y: -500, z: 0 })
+    let a = acc.read()?
+    expect(a.x).toBeCloseTo(1.0, 1.0e-9)
+    expect(a.y).toBeCloseTo(-0.5, 1.0e-9)
+    acc.setRange(4)?
+    a = acc.read()?
+    expect(a.x).toBeCloseTo(2.0, 1.0e-9)
+    acc.setRange(16)?
+    a = acc.read()?
+    expect(a.x).toBeCloseTo(12.0, 1.0e-9)
+    expect(a.y).toBeCloseTo(-6.0, 1.0e-9)
+    // Multi-byte read used the auto-increment sub-address.
+    expect(bus.written(0x18).last()).toEqual([0xA8])
+    return nil
+})
+
+test("status and id errors", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let acc = new LIS3DH(bus)
+    expect(acc.ready()?).toBe(false)
+    c.set(0x27, 0x08)
+    expect(acc.ready()?).toBe(true)
+    c.set(0x0F, 0x32)
+    const [_, err] = acc.begin()
+    expect(err.message).toBe("lis3dh: unexpected WHO_AM_I 0x32")
+    return nil
+})

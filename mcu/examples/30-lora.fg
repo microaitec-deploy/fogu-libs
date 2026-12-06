@@ -1,0 +1,59 @@
+
+// 30. LoRa with an SX1276 / SX1278 module (RFM95, Ra-02, …) on the SPI pins,
+// as a self-test: the chip's version register (`skip` without a module),
+// a packet sent (TxDone seen), the channel's RSSI, then 5 s of listening —
+// a second board running this example answers every packet it hears, so
+// two boards ping each other. Prints `ok …` / `FAIL …` / `skip …` lines
+// and `done: N ok, M failed`.
+//
+// Wiring (module → board): NSS → cs, SCK/MOSI/MISO → the board's SPI pins,
+// RESET → reset (optional), DIO0 → dio0 (optional: polled otherwise),
+// 3.3 V (the module draws 120 mA when it transmits), GND, an antenna for
+// the band. Set `freq` to the band allowed where you are (433, 868, 915 MHz).
+//
+//   fogu mcu run examples/30-lora.fg --board esp32c3-supermini --port COM7 --seconds 12
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+// the chip select: the board's button pin stands in for a free GPIO so the
+// example builds everywhere — name the pins the module is wired to
+const radio = mcu.lora({ cs: mcu.button(), freq: 868000000, sf: 7, bw: 125000, power: 14 })
+
+const v = radio.version()
+if v != 0x12 {
+    print(`skip radio (version register ${v}: no SX127x module answers on the bus)`)
+} else {
+    check("SX127x version 0x12", true)
+    check(`channel RSSI ${radio.rssiNow()} dBm`, radio.rssiNow() < -40)
+    check("packet sent (TxDone)", radio.send("ping from fogu"))
+    print("listening 5 s…")
+    const t0 = mcu.millis()
+    let got = 0
+    while mcu.elapsed(t0) < 5000 {
+        const p = radio.receive(500ms)
+        if p.len() > 0 {
+            got += 1
+            print(`  got ${p.len()} bytes "${p.text()}" at ${radio.rssi()} dBm, SNR ${radio.snr()} dB`)
+            radio.send("pong from fogu")
+        }
+    }
+    if got == 0 {
+        print("skip receive (no packet in 5 s: run this on a second board too)")
+    } else {
+        check(`received ${got} packet(s)`, true)
+    }
+    radio.sleep()
+}
+print(`done: ${passed} ok, ${failed} failed`)

@@ -1,0 +1,61 @@
+
+// 29. An RFID / NFC reader, as a self-test: an MFRC522 module on the SPI
+// pins (its RST pin optional) — change `reader` below to a PN532 on I2C.
+// Checks the chip's version register (`skip` when no module answers), then
+// looks for a card for 10 s: prints its UID, reads block 1 with the default
+// key (MIFARE Classic; `skip` for other cards) and halts it. Prints
+// `ok …` / `FAIL …` / `skip …` lines and `done: N ok, M failed`.
+//
+// Wiring (MFRC522 → board): SDA/SS → cs below, SCK/MOSI/MISO → the board's SPI
+// pins (Uno D13/D11/D12, Pico GP18/GP19/GP16, C3 GPIO4/GPIO6/GPIO5, ESP32
+// GPIO18/GPIO23/GPIO19), RST → reset, 3.3 V, GND. The module is a 3.3 V part.
+//
+//   fogu mcu run examples/29-rfid.fg --board esp32c3-supermini --port COM7 --seconds 15
+
+import mcu from "mcu"
+
+let passed: u8 = 0
+let failed: u8 = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+// the chip select: the board's button pin stands in for a free GPIO so the
+// example builds everywhere — wire the module to a pin of your own and name
+// it ({ cs: "GPIO7", reset: "GPIO10" }; RST may stay unconnected)
+const reader = mcu.rfid.mfrc522({ cs: mcu.button() })
+// const reader = mcu.rfid.pn532({ sda: "GPIO8", scl: "GPIO9" })
+
+const v = reader.version()
+if v == 0 {
+    print("skip reader (nothing answers on the bus: is the module wired and powered at 3.3 V?)")
+} else {
+    check(`reader version 0x${v}`, v == 0x91 || v == 0x92 || v == 0x88 || v == 0x12 || v > 0xFF)
+    print("hold a card to the reader (10 s)…")
+    const t0 = mcu.millis()
+    let uid = reader.scan()
+    while uid.len() == 0 && mcu.elapsed(t0) < 10000 {
+        mcu.delay(100ms)
+        uid = reader.scan()
+    }
+    if uid.len() == 0 {
+        print("skip card (none seen in 10 s)")
+    } else {
+        check(`card UID ${uid} (${uid.len()} bytes)`, uid.len() == 4 || uid.len() == 7 || uid.len() == 10)
+        const block = reader.readBlock(1)
+        if block.len() == 16 {
+            check(`block 1: ${block}`, true)
+        } else {
+            print("skip block 1 (not a MIFARE Classic card, or another key)")
+        }
+        reader.halt()
+        check("halted", true)
+    }
+}
+print(`done: ${passed} ok, ${failed} failed`)

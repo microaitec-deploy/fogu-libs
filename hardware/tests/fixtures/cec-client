@@ -1,0 +1,33 @@
+#!/bin/sh
+# A fake libCEC `cec-client` for the tests (no adapter needed): it prints what
+# the real one prints when it opens an adapter, then answers `tx` commands as
+# a TV (logical address 0) and a soundbar (5) would. Other addresses do not
+# acknowledge. Used by tests/hdmi_cec_client.fg (tests/run.fg puts this folder
+# first on PATH).
+hex() { printf '%s' "$1" | od -An -tx1 | tr -s ' \n' '::' | sed 's/^://; s/:$//' | tr 'a-f' 'A-F'; }
+echo "opening a connection to the CEC adapter..."
+printf 'DEBUG:   [             100]\tlogical address(es) = Playback 1 (4)\n'
+printf 'DEBUG:   [             101]\tphysical address: 1.0.0.0\n'
+echo "waiting for input"
+while read -r cmd data; do
+    [ "$cmd" = "q" ] && exit 0
+    [ "$cmd" = "tx" ] || continue
+    head=${data%%:*}
+    to=$(printf '%s' "$head" | cut -c2)
+    op=$(printf '%s' "$data" | cut -d: -f2)
+    [ "$op" = "$head" ] && op=""
+    case "$to" in
+        0|5|F) ;;
+        *) printf 'ERROR:   [             200]\tmessage not acked\n'; continue ;;
+    esac
+    case "$to:$op" in
+        0:8F) printf 'TRAFFIC: [             300]\t>> 04:90:00\n' ;;
+        5:8F) printf 'TRAFFIC: [             300]\t>> 54:90:00\n' ;;
+        0:46) printf 'TRAFFIC: [             300]\t>> 04:47:%s\n' "$(hex 'Living Room TV')" ;;
+        5:46) printf 'TRAFFIC: [             300]\t>> 54:47:%s\n' "$(hex 'Soundbar')" ;;
+        0:8C) printf 'TRAFFIC: [             300]\t>> 0F:87:00:E0:91\n' ;;
+        0:83) printf 'TRAFFIC: [             300]\t>> 0F:84:00:00:00\n' ;;
+        # after "inactive source" the TV goes to standby a second later (an unsolicited message)
+        0:9D) (sleep 1; printf 'TRAFFIC: [             400]\t>> 0F:36\n') & ;;
+    esac
+done

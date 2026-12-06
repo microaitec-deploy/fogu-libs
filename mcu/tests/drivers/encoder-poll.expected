@@ -1,0 +1,28 @@
+absent true
+absent 0 0 0
+begin true
+# Each line: raw() in transitions, position() in clicks, missed().
+# The mock's clock: the two begin() and the one poll() before the loop take
+# 20 µs, so poll number k reads A at 22 + 200 k µs and B at 24 + 200 k µs.
+# 10 ms: one click clockwise, an edge every ms: +4
+cw 1 4 1 0
+# 30 ms: a click counter-clockwise with bounce on B, an edge every 130 µs.
+# Closing: B is closed from 30000, open from 30130, closed 30260, open 30390,
+# closed 30520, open 30650, closed 30780. The polls read B at 30024 (closed: -1),
+# 30224 (open: +1), 30424 (open), 30624 (closed: -1), 30824 (closed): -1.
+# 32 ms: A closes: -1. Opening B from 34000: open, closed 34130, open 34260,
+# closed 34390, open 34520, closed 34650, open 34780; read at 34024 (open: -1),
+# 34224 (closed: +1), 34424 (closed), 34624 (open: -1), 34824 (open): -1.
+# 36 ms: A opens: -1. Together -4: raw 0
+bounce 0 0 0
+# 50.10 and 50.15 ms: A and B close between the polls at 50.02 and 50.22 ms:
+# both contacts changed, no direction: ignored, missed 1. 52.10 and 52.15 ms:
+# both open again between two polls: missed 2
+jump 0 0 2
+# 60.05 to 60.17 ms: a whole click between the polls at 60.02 and 60.22 ms:
+# the contacts are back where they were, nothing is seen
+too fast 0 0 2
+# 70 ms: two clicks counter-clockwise: -8, click -2; delta() since begin(): -2
+ccw 2 -8 -2 -2 2
+reset 0 0 0 0
+done

@@ -1,0 +1,6 @@
+{
+  "name": "fogu-mcu-emulators",
+  "private": true,
+  "type": "module",
+  "dependencies": { "avr8js": "^0.21.0", "rp2040js": "^1.4.1" }
+}

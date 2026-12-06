@@ -1,0 +1,198 @@
+// gpio — GPIO, PWM, I2C and SPI for the Raspberry Pi (and other Linux
+// boards) from Fogu. Native core in Rust (libs/gpio/native) reached through
+// fogu:ffi: GPIO lines through the Linux GPIO character device
+// (/dev/gpiochipN — works on every Pi, including the Pi 5), hardware PWM
+// through sysfs, I2C through /dev/i2c-N, SPI through /dev/spidevB.C.
+// A mock backend (gpio.mock(true) or FOGU_GPIO_MOCK=1) simulates a 28-line
+// chip, I2C devices and an SPI loopback for development on a PC.
+//
+//   import gpio from "gpio"
+//
+//   const led = gpio.output(17)?
+//   led.write(1)?
+//   const btn = gpio.input(27, { pull: "up" })?
+//   btn.on("falling", fn(ev) { led.toggle() }, { debounce: 10ms })?
+//
+// Pins are BCM numbers (17), line names ("GPIO17") or header pins ("PIN11").
+
+import native from "./_native.fg"
+import b from "./_bits.fg"
+import { invoke, Pin, Watch, Event, Pwm, I2c, I2cDevice, Spi } from "./_objects.fg"
+
+export const version = "0.1.0"
+
+// bit helpers for register work (Fogu has no bitwise operators): see _bits.fg
+export const bits = b
+
+// ---------- backend ----------
+
+// mock(on?) → bool — switches to the simulated chip (true) or the real
+// hardware (false); without an argument, tells which one is active.
+// Objects opened before the switch keep their backend.
+export fn mock(on = nil) {
+    return invoke("mock", [on])
+}
+
+export fn isMock() {
+    return invoke("mock", [nil])
+}
+
+// info() → { backend: "cdev" | "mock", mock, model ("Raspberry Pi 4 Model B Rev 1.4" or nil), os, arch, version }
+export fn info() {
+    return invoke("info", [])
+}
+
+// ---------- discovery ----------
+
+// chips() → [{ name, label, path, lines }] · error
+export fn chips() {
+    return invoke("chips", [])
+}
+
+// lines(chip?) → [{ chip, offset, name, used, consumer, direction, activeLow, bias }] · error
+export fn lines(chip = nil) {
+    return invoke("lines", [chip])
+}
+
+// find(name) → { chip, offset, name } · nil — a line by its kernel name ("GPIO17", "ID_SDA")
+export fn find(name) {
+    return invoke("find", [name])
+}
+
+// physical(n) → the BCM number of header pin n (1-40) · nil (power/ground pins)
+export fn physical(n) {
+    return invoke("physical", [n])
+}
+
+// ---------- pins ----------
+
+// output(pin, { initial = 0, activeLow = false, drive = "push-pull" | "open-drain" |
+//               "open-source", chip, consumer = "fogu-gpio" }) → Pin · error
+export fn output(pin, opts = nil) {
+    const m = invoke("output", [pin, opts ?? {}])?
+    return new Pin(m)
+}
+
+// input(pin, { pull = "up" | "down" | "off", activeLow = false, chip, consumer }) → Pin · error
+export fn input(pin, opts = nil) {
+    const m = invoke("input", [pin, opts ?? {}])?
+    return new Pin(m)
+}
+
+// watch(pin, edge = "both", { pull, activeLow, debounce, queue }) → Watch · error —
+// input(pin, opts) + pin.watch(edge, opts); closing the watch keeps the pin
+// (close both, or use closeAll()).
+export fn watch(pin, edge = "both", opts = nil) {
+    const p = input(pin, opts)?
+    return p.watch(edge, opts)
+}
+
+// ---------- PWM ----------
+
+// pwm(pin, { freq = 1000, duty = 0, pulse, polarity, chip, channel }) → Pwm · error —
+// a hardware PWM channel (sysfs). On the Pi 0-4: GPIO12/18 → channel 0,
+// GPIO13/19 → channel 1 of pwmchip0; on the Pi 5: GPIO12/13/18/19 →
+// channels 0-3 of the RP1 PWM. Needs a dtoverlay (see the README).
+// pin may be nil when chip and channel are given.
+export fn pwm(pin, opts = nil) {
+    const m = invoke("pwm.open", [pin, opts ?? {}])?
+    return new Pwm(m, "pwm", nil)
+}
+
+// softPwm(pin, { freq = 1000, duty = 0, activeLow }) → Pwm · error — software PWM
+// on any GPIO (a native thread; up to 10 kHz, some jitter: fine for LEDs and
+// buzzers, use hardware PWM for servos).
+export fn softPwm(pin, opts = nil) {
+    const o = opts ?? {}
+    const p = output(pin, { activeLow: o.activeLow ?? false, chip: o.chip })?
+    const [m, err] = invoke("softpwm.start", [p, o])
+    if err != nil {
+        p.close()
+        return nil, err
+    }
+    let out = new Pwm(m, "softpwm", p)
+    out.pin = p.pin
+    return out
+}
+
+// ---------- buses ----------
+
+// i2c(bus = 1) → I2c · error — /dev/i2c-<bus> (bus 1 is pins 3/5 on the Pi's header)
+export fn i2c(bus = 1) {
+    const m = invoke("i2c.open", [bus])?
+    return new I2c(m)
+}
+
+// spi(bus = 0, cs = 0, { speed = 1000000, mode = 0, bits = 8, lsbFirst, csHigh }) → Spi · error
+export fn spi(bus = 0, cs = 0, opts = nil) {
+    const m = invoke("spi.open", [bus, cs, opts ?? {}])?
+    return new Spi(m)
+}
+
+// ---------- mock helpers (tests and development on a PC) ----------
+
+// mockSet(pin, v): the level an external circuit puts on an input (queues
+// edge events for watched pins)
+export fn mockSet(pin, v) {
+    return invoke("mock.set", [pin, v])
+}
+
+// mockGet(pin) → 0 · 1 — the physical level of a line (what an output drives)
+export fn mockGet(pin) {
+    return invoke("mock.get", [pin])
+}
+
+// mockState(pin) → { level, mode, pull, used, consumer, watching, … }
+export fn mockState(pin) {
+    return invoke("mock.state", [pin])
+}
+
+// mockReset(): forgets external levels, mock I2C devices and PWM settings
+export fn mockReset() {
+    return invoke("mock.reset", [])
+}
+
+// mockI2c(bus, addr, regs = []): adds a device with 256 byte registers and an
+// auto-incrementing register pointer to a mock I2C bus
+export fn mockI2c(bus, addr, regs = nil) {
+    return invoke("mock.i2c", [bus, addr, regs ?? []])
+}
+
+// mockI2cRegs(bus, addr) → buffer (the 256 registers) · nil
+export fn mockI2cRegs(bus, addr) {
+    return invoke("mock.i2cRegs", [bus, addr])
+}
+
+// ---------- housekeeping ----------
+
+// closeAll() → int — releases every pin, watch, PWM output and bus (also
+// done automatically when the program exits)
+export fn closeAll() {
+    return invoke("closeAll", [])
+}
+
+// The native library: load() → true · error, libraryPath(), setLibrary(path),
+// nativeVersion(), handles() (live native objects), platform() ("linux-arm64"…).
+export fn load() {
+    return native.load()
+}
+
+export fn libraryPath() {
+    return native.libraryPath()
+}
+
+export fn setLibrary(p) {
+    return native.setLibrary(p)
+}
+
+export fn nativeVersion() {
+    return invoke("version", [])
+}
+
+export fn handles() {
+    return native.count()
+}
+
+export fn platform() {
+    return native.platform()
+}

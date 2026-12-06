@@ -1,0 +1,74 @@
+import { test, expect } from "fogu:test"
+import {
+    sin, cos, tan, atan, atan2, asin, acos, exp, ln, log10, log2, hypot, tanh, radians, degrees,
+    PI, HALF_PI, E
+} from "../math/trig.fg"
+
+const EPS = 1.0e-12
+
+test("sin and cos at known angles", () => {
+    expect(sin(0)).toBeCloseTo(0.0, EPS)
+    expect(sin(PI / 6)).toBeCloseTo(0.5, EPS)
+    expect(sin(HALF_PI)).toBeCloseTo(1.0, EPS)
+    expect(sin(PI)).toBeCloseTo(0.0, EPS)
+    expect(cos(0)).toBeCloseTo(1.0, EPS)
+    expect(cos(PI / 3)).toBeCloseTo(0.5, EPS)
+    expect(cos(PI)).toBeCloseTo(-1.0, EPS)
+    expect(sin(-2.5)).toBeCloseTo(-0.5984721441039565, EPS)
+    expect(cos(10.0)).toBeCloseTo(-0.8390715290764524, EPS)
+    expect(sin(100.0)).toBeCloseTo(-0.5063656411097588, EPS)
+    expect(sin(1.0)).toBeCloseTo(0.8414709848078965, EPS)
+    expect(tan(1.0)).toBeCloseTo(1.5574077246549023, EPS)
+})
+
+test("sin^2 + cos^2 == 1 over a sweep", () => {
+    let worst = 0.0
+    for i in -200..200 {
+        const x = i * 0.137
+        let d = sin(x) * sin(x) + cos(x) * cos(x) - 1.0
+        if d < 0.0 { d = -d }
+        if d > worst { worst = d }
+    }
+    expect(worst).toBeLessThan(1.0e-13)
+})
+
+test("inverse functions", () => {
+    expect(atan(1)).toBeCloseTo(PI / 4, EPS)
+    expect(atan(-1)).toBeCloseTo(-PI / 4, EPS)
+    expect(atan(0.5)).toBeCloseTo(0.4636476090008061, EPS)
+    expect(atan(1000.0)).toBeCloseTo(1.5697963271282298, EPS)
+    expect(atan2(1, 1)).toBeCloseTo(PI / 4, EPS)
+    expect(atan2(1, -1)).toBeCloseTo(3 * PI / 4, EPS)
+    expect(atan2(-1, -1)).toBeCloseTo(-3 * PI / 4, EPS)
+    expect(atan2(0, -1)).toBeCloseTo(PI, EPS)
+    expect(atan2(1, 0)).toBeCloseTo(HALF_PI, EPS)
+    expect(atan2(-1, 0)).toBeCloseTo(-HALF_PI, EPS)
+    expect(atan2(0, 0)).toBe(0.0)
+    expect(asin(0.5)).toBeCloseTo(PI / 6, EPS)
+    expect(asin(1)).toBeCloseTo(HALF_PI, EPS)
+    expect(asin(2)).toBeCloseTo(HALF_PI, EPS)
+    expect(acos(0.5)).toBeCloseTo(PI / 3, EPS)
+    expect(acos(-1)).toBeCloseTo(PI, EPS)
+})
+
+test("exp and logarithms", () => {
+    expect(exp(0)).toBeCloseTo(1.0, EPS)
+    expect(exp(1)).toBeCloseTo(E, EPS)
+    expect(exp(-1)).toBeCloseTo(0.36787944117144233, EPS)
+    expect(exp(10) / 22026.465794806718).toBeCloseTo(1.0, EPS)
+    expect(ln(1)).toBeCloseTo(0.0, EPS)
+    expect(ln(E)).toBeCloseTo(1.0, EPS)
+    expect(ln(10)).toBeCloseTo(2.302585092994046, EPS)
+    expect(ln(0.001)).toBeCloseTo(-6.907755278982137, EPS)
+    expect(ln(123456.789)).toBeCloseTo(11.723646487185881, 1.0e-11)
+    expect(log10(1000)).toBeCloseTo(3.0, EPS)
+    expect(log2(1024)).toBeCloseTo(10.0, EPS)
+    expect(ln(exp(3.3))).toBeCloseTo(3.3, EPS)
+})
+
+test("hypot, tanh, degrees", () => {
+    expect(hypot(3, 4)).toBeCloseTo(5.0, EPS)
+    expect(tanh(0.5)).toBeCloseTo(0.46211715726000974, EPS)
+    expect(radians(180)).toBeCloseTo(PI, EPS)
+    expect(degrees(PI / 2)).toBeCloseTo(90.0, EPS)
+})

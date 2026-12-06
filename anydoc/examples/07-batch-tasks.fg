@@ -1,0 +1,39 @@
+// 07 — convert many documents at once with `fg` tasks.
+//
+//   fogu examples/07-batch-tasks.fg
+//
+// Each conversion runs on its own native worker thread and the calling task
+// waits cooperatively, so the conversions overlap and the program stays
+// responsive.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = "examples/data"
+const files = fs.list(dir)?.filter((n) => anydoc.supported(n))
+const results = chan(len(files))
+for name in files {
+    fg fn(n) {
+        const [md, err] = anydoc.convert(path.join(dir, n))
+        results <- { name: n, md: md, err: err }
+    }(name)
+}
+
+// collect in completion order, report in name order
+let byName = {}
+for i in 0..len(files) {
+    const r = <-results
+    byName[r.name] = r
+}
+let words = 0
+for name in files {
+    const r = byName[name]
+    if r.err != nil {
+        print(`${r.name}: ${r.err.cause.message}`)
+        continue
+    }
+    const n = len(r.md.split(" ").filter((w) => w != "" && w != "|" && w != "---"))
+    words += n
+    print(`${r.name}: ${n} words`)
+}
+print("total words:", words, "pending:", anydoc.pending())

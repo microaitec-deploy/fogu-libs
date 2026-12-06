@@ -1,0 +1,35 @@
+// 74 - A 4-digit 7-segment display with a TM1637: a stopwatch, minutes and
+// seconds with a blinking colon.
+// Wiring (Uno): module CLK -> D2, DIO -> D3, VCC -> 5 V, GND -> GND. Any two
+// pins work: the protocol is made by the driver, it is not I2C.
+// On a 3.3 V board (Pico, STM32, ESP) power the module from 3.3 V.
+// Other boards: only the pin names change — Pico "GP2" / "GP3", STM32 "PA8" /
+// "PA9", ESP "GPIO4" / "GPIO5".
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import tm1637 from "mcu/drivers/tm1637"
+
+if !tm1637.begin(mcu.pin("D2"), mcu.pin("D3")) {
+    print("no display answers: check CLK, DIO and the supply")
+}
+tm1637.brightness(3)                // 0 (dim) .. 7
+
+tm1637.number(-42)                  // a number first: -999..9999
+mcu.delay(2s)
+
+let halves = 0                      // half seconds since the start
+mcu.every(500ms, () => {
+    halves += 1
+})
+
+let shown = -1
+loop {
+    if halves != shown {
+        shown = halves
+        const seconds = shown / 2
+        // minutes : seconds, the colon on during the first half of each second;
+        // after 99:59 the minutes start again at 0
+        tm1637.clock((seconds / 60) % 100, seconds % 60, shown % 2 == 0)
+    }
+    mcu.delay(10ms)
+}

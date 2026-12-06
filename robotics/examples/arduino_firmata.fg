@@ -1,0 +1,55 @@
+// Drives an Arduino running StandardFirmata (Arduino IDE: File > Examples >
+// Firmata > StandardFirmata) from the host: blinks the LED, reads A0 and
+// scans the I2C bus.
+//
+//   fogu add hardware                                  (serial ports)
+//   fogu examples/arduino_firmata.fg /dev/ttyACM0      (COM3 on Windows)
+//   fogu examples/arduino_firmata.fg                   simulated board, no hardware
+
+import serial from "hardware/serial"
+import time from "fogu:time"
+import { Firmata } from "../core/firmata.fg"
+import { FirmataSim } from "../core/firmata_sim.fg"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { hex } from "../core/bits.fg"
+
+let port = nil
+let pause = 300ms
+if len(Fogu.args) > 0 {
+    port = serial.open(Fogu.args[0], { baud: 57600, timeout: 100ms })?
+    print("waiting for the board to reset…")
+    time.delay(2s)
+} else {
+    print("no serial port given: using the simulated board")
+    let chips = new MockI2C()
+    chips.attach(0x68, new RegisterDevice())
+    chips.attach(0x76, new RegisterDevice())
+    let sim = new FirmataSim(chips)
+    sim.analogIn[0] = 512
+    port = sim
+    pause = 1ms
+}
+
+let board = new Firmata(port, 3000)
+const fw = board.connect()?
+print(`firmware: ${fw.name} ${fw.major}.${fw.minor}`)
+
+const led = board.pin(13)
+led.mode("out")?
+for i in 0..6 {
+    led.write(i % 2 == 0)?
+    time.delay(pause)
+}
+
+board.reportAnalog(0)?
+time.delay(pause)
+print("A0 =", board.analogRead(0)?)
+
+const bus = board.i2c()
+board.timeoutMs = 150
+let found = []
+for addr in 8..120 {
+    const [_, err] = bus.read(addr, 1)
+    if err == nil { found.push("0x" + hex(addr)) }
+}
+print("I2C devices:", found)

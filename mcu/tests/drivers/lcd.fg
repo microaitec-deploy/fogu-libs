@@ -1,0 +1,26 @@
+// Driver test: HD44780 displays behind PCF8574 backpacks (lcd.json): a model
+// that takes a nibble at each falling edge of E, as the chip does, and prints
+// what its display memory holds at the end.
+// emulator: 4 s
+import mcu from "mcu"
+import lcd from "mcu/drivers/lcd"
+
+const bus = mcu.i2c()
+// sizes the chip's memory does not hold are refused before anything is sent
+print("bad size", lcd.begin(bus, 0x27, 0, 2), lcd.begin(bus, 0x27, 41, 2), lcd.begin(bus, 0x27, 16, 0), lcd.begin(bus, 0x27, 16, 5), lcd.begin(bus, 0x27, 21, 4))
+// a 20 x 4 display first
+print("begin 20x4", lcd.begin(bus, 0x3F, 20, 4))
+print("text", lcd.text(0, 2, "row 2"), lcd.text(15, 3, "12345678"), lcd.cursor(18, 0), lcd.write("ab"), lcd.text(0, 1, "r1"))
+print("outside", lcd.text(0, 4, "x"), lcd.text(20, 0, "x"), lcd.cursor(-1, 0), lcd.cursor(0, -1))
+// a 16 x 4: its rows 2 and 3 start at 0x10 and 0x50
+print("begin 16x4", lcd.begin(bus, 0x26, 16, 4), lcd.text(0, 2, "c"), lcd.text(15, 3, "d"), lcd.show(true, false, true))
+// one row: "1 line" in the function set
+print("begin 8x1", lcd.begin(bus, 0x25, 8, 1), lcd.text(2, 0, "one row"), lcd.text(0, 1, "x"), lcd.show(false, false, false))
+// then a 16 x 2
+print("begin 16x2", lcd.begin(bus, 0x27, 16, 2))
+print("text", lcd.text(0, 0, "Hello"), lcd.text(3, 1, "Fogu 42"))
+print("char", lcd.createChar(0, [0x04, 0x0E, 0x0E, 0x0E, 0x1F, 0x00, 0x04, 0x00]), lcd.cursor(15, 0), lcd.writeCode(0), lcd.createChar(8, [0, 0, 0, 0, 0, 0, 0, 0]), lcd.createChar(1, [1, 2, 3]))
+print("show", lcd.show(true, true, false), lcd.backlight(false))
+// nothing at 0x24: every call fails, none stops the program
+print("absent", lcd.begin(bus, 0x24, 16, 2), lcd.text(0, 0, "x"), lcd.write("x"), lcd.clear(), lcd.cursor(0, 0), lcd.backlight(true), lcd.show(true, false, false), lcd.createChar(0, [0, 0, 0, 0, 0, 0, 0, 0]), lcd.writeCode(0))
+print("done")

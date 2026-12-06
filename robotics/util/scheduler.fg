@@ -1,0 +1,201 @@
+// robotics/util/scheduler — cooperative task scheduler in the spirit of the
+// TaskScheduler, Ticker and SimpleTimer libraries: periodic and one-shot
+// callbacks driven by a millisecond clock.
+//
+// `tick(nowMs)` is the deterministic core (call it from your own loop, or
+// from tests with a made-up clock); `run()` is a ready-made loop on the
+// clock of `core/bus.fg` that sleeps until the next task is due. Callbacks
+// receive their Task.
+//
+//   import { Scheduler } from "robotics/util/scheduler"
+//   let s = new Scheduler()
+//   s.every(1000, (t) => print("tick", t.runs))
+//   s.every(250, (t) => led.write(t.runs % 2), 8)      // 8 times, then done
+//   s.after(5000, (t) => s.stop())
+//   s.run()
+//
+// Periodic tasks keep a fixed rate (the next run is scheduled from the
+// previous due time, not from when the callback finished). A task that fell
+// more than one period behind skips the lost runs and counts them in
+// `missed`.
+
+import { millis, delayMs } from "../core/bus.fg"
+
+export struct Task {
+    id = 0
+    name = ""
+    intervalMs = 0
+    callback = nil        // (task)
+    iterations = -1       // runs left; -1 = forever
+    enabled = true
+    startDelayMs = 0      // delay before the first run
+    nextMs = nil          // due time; nil until the first tick anchors it
+    runs = 0              // times the callback ran
+    missed = 0            // periods skipped because the loop was late
+    lastMs = nil          // when it last ran
+
+    new(id: int, intervalMs: int, callback, iterations: int, startDelayMs: int, name: str) {
+        this.id = id
+        this.intervalMs = intervalMs
+        this.callback = callback
+        this.iterations = iterations
+        this.startDelayMs = startDelayMs
+        this.name = name
+    }
+
+    disable() {
+        this.enabled = false
+        return this
+    }
+
+    // Enables the task; its period starts again from the next tick.
+    enable() {
+        this.enabled = true
+        this.nextMs = nil
+        this.startDelayMs = this.intervalMs
+        return this
+    }
+
+    // Enables the task with `delayMs` before its next run and, for a
+    // finished task, a new iteration budget.
+    restart(delayMs: int = 0, iterations = nil) {
+        this.enabled = true
+        this.nextMs = nil
+        this.startDelayMs = delayMs
+        if iterations != nil { this.iterations = iterations }
+        return this
+    }
+
+    // Changes the period; takes effect after the next run.
+    setInterval(ms: int) {
+        this.intervalMs = ms
+        return this
+    }
+
+    isDone(): bool { return this.iterations == 0 }
+}
+
+export struct Scheduler {
+    tasks = []
+    nextId = 1
+    stopped = false
+    tickMs = nil          // the time of the tick in progress, nil outside one
+
+    new() {
+        this.tasks = []
+    }
+
+    // Runs `callback(task)` every `intervalMs`, first after one interval
+    // (or after `startDelayMs` when given; 0 = on the next tick).
+    // `iterations` limits the number of runs (-1 = forever).
+    every(intervalMs: int, callback, iterations: int = -1, startDelayMs = nil, name: str = "") {
+        if intervalMs <= 0 { panic("scheduler: the interval must be positive") }
+        let t = new Task(this.nextId, intervalMs, callback, iterations, startDelayMs ?? intervalMs, name)
+        this.nextId += 1
+        // Created by a running task: the delay counts from this tick.
+        if this.tickMs != nil { t.nextMs = this.tickMs + t.startDelayMs }
+        this.tasks.push(t)
+        return t
+    }
+
+    // Runs `callback(task)` once, `delay` milliseconds from now.
+    after(delay: int, callback, name: str = "") {
+        let t = new Task(this.nextId, 1, callback, 1, delay, name)
+        this.nextId += 1
+        // Created by a running task: the delay counts from this tick.
+        if this.tickMs != nil { t.nextMs = this.tickMs + t.startDelayMs }
+        this.tasks.push(t)
+        return t
+    }
+
+    // Removes a task for good.
+    cancel(task) {
+        task.enabled = false
+        this.tasks = this.tasks.filter((t) => t.id != task.id)
+    }
+
+    // Runs every enabled task that is due at `nowMs` (each at most once per
+    // tick, in creation order). Returns the number of callbacks run.
+    tick(nowMs: int): int {
+        let ran = 0
+        this.tickMs = nowMs
+        for t in this.tasks.slice(0) {
+            if !t.enabled || t.iterations == 0 { continue }
+            if t.nextMs == nil { t.nextMs = nowMs + t.startDelayMs }
+            if nowMs < t.nextMs { continue }
+            const due = t.nextMs
+            t.runs += 1
+            t.lastMs = nowMs
+            if t.iterations > 0 { t.iterations -= 1 }
+            if t.iterations == 0 {
+                t.enabled = false
+            } else {
+                t.nextMs = due + t.intervalMs
+                if t.nextMs <= nowMs {
+                    // Late by one period or more: drop the lost runs.
+                    const lost = (nowMs - t.nextMs) / t.intervalMs + 1
+                    t.missed += lost
+                    t.nextMs += lost * t.intervalMs
+                }
+            }
+            t.callback(t)
+            ran += 1
+        }
+        this.tickMs = nil
+        return ran
+    }
+
+    // Enabled tasks with runs left.
+    pending(): int {
+        let n = 0
+        for t in this.tasks {
+            if t.enabled && t.iterations != 0 { n += 1 }
+        }
+        return n
+    }
+
+    // Milliseconds until the next task is due (0 = now), or nil when
+    // nothing is scheduled.
+    nextDue(nowMs: int) {
+        let best = nil
+        for t in this.tasks {
+            if !t.enabled || t.iterations == 0 { continue }
+            let wait = t.startDelayMs
+            if t.nextMs != nil { wait = t.nextMs - nowMs }
+            if wait < 0 { wait = 0 }
+            if best == nil || wait < best { best = wait }
+        }
+        return best
+    }
+
+    // Makes `run()` return after the current tick.
+    stop() {
+        this.stopped = true
+    }
+
+    // Ticks on the clock of core/bus.fg (real time, or virtual time under
+    // the mocks) and sleeps cooperatively between tasks, never longer than
+    // `maxSleepMs`. Returns when no task is left, after `stop()`, or after
+    // `forMs` milliseconds when given. Returns the number of callbacks run.
+    run(forMs = nil, maxSleepMs: int = 50): int {
+        this.stopped = false
+        const start = millis()
+        let ran = 0
+        while true {
+            const now = millis()
+            ran += this.tick(now)
+            if this.stopped { break }
+            let wait = this.nextDue(now)
+            if wait == nil { break }
+            if forMs != nil {
+                const left = start + forMs - now
+                if left <= 0 { break }
+                if wait > left { wait = left }
+            }
+            if wait > maxSleepMs { wait = maxSleepMs }
+            if wait < 1 { wait = 1 }
+            delayMs(wait)
+        }
+        return ran
+    }
+}

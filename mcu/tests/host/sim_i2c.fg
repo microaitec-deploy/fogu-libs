@@ -1,0 +1,823 @@
+// tests/host/sim_i2c — the simulated I2C bus and its devices, the same models
+// as tests/emu/devices.ts (see there for the scenario format): "reg", "wide"
+// and "stream" slaves that answer with the bytes a scenario gives them, an
+// SSD1306 that keeps its display RAM and an HD44780 behind a PCF8574. They
+// know nothing about the drivers under test.
+//
+// Only here, not in the emulator runner (a test that uses them says
+// "// boards: host"):
+//   "busy_ms": 20   on a "reg", "wide" or "stream" slave: after a write that
+//                   carried data it does not acknowledge its address for that
+//                   long (a sensor that is measuring, a chip that is storing).
+//   "eeprom"        a serial EEPROM with a 16-bit address (AT24C32…): see Eeprom.
+//   "mcp4725"       the MCP4725 converter: see Mcp4725.
+//   "ht16k33"       the HT16K33 LED driver: see Ht16k33.
+//
+// A device is a struct with `addr`, begin(write), write(byte), read() → byte
+// and dump() → the lines it adds at the end of the log. To add a kind: write
+// the struct and name it in make().
+import core from "./sim_core.fg"
+
+struct Slave {
+    addr = 0
+    kind = "reg"
+    regs = nil          // "pointer" → list of bytes (one byte per entry unless "wide")
+    reply = nil
+    replies = nil       // hex of the bytes written last → the bytes read
+    onWrite = nil       // hex of a whole write → [[register, bytes], …]
+    ptr = 0
+    first = true
+    written = nil
+    lastWrite = ""
+    out = nil
+    pos = 0
+    busyMs = 0          // "busy_ms": no answer for that long after a write with data
+    busyUntil = 0
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        this.kind = spec.kind ?? "reg"
+        this.busyMs = core.num(spec.busy_ms ?? 0)
+        this.regs = {}
+        this.replies = {}
+        this.onWrite = {}
+        this.written = []
+        this.out = []
+        this.reply = (spec.reply ?? []).map((v) => core.num(v))
+        for k, v in (spec.regs ?? {}) {
+            this.setReg(core.num(k), v.map((x) => core.num(x)))
+        }
+        for k, v in (spec.replies ?? {}) {
+            this.replies[k.upper()] = v.map((x) => core.num(x))
+        }
+        for k, v in (spec.on_write ?? {}) {
+            let sets = []
+            for r, b in v {
+                sets.push([core.num(r), b.map((x) => core.num(x))])
+            }
+            this.onWrite[k.upper()] = sets
+        }
+    }
+
+    fn setReg(r, list) {
+        if this.kind == "wide" {
+            this.regs[str(r)] = list
+            return
+        }
+        for i, b in list {
+            this.regs[str(r + i)] = [b]
+        }
+    }
+
+    fn begin(write) {
+        if write {
+            this.first = true
+            this.written = []
+            return
+        }
+        this.pos = 0
+        if this.kind == "wide" {
+            this.out = this.regs[str(this.ptr)] ?? []
+        } else if this.kind == "stream" {
+            this.out = this.replies[this.lastWrite] ?? this.reply
+        }
+    }
+
+    fn write(b) {
+        this.written.push(b)
+        this.lastWrite = core.hexKey(this.written)
+        this.store(b)
+        for set in (this.onWrite[this.lastWrite] ?? []) {
+            this.setReg(set[0], set[1])
+        }
+    }
+
+    fn store(b) {
+        if this.kind == "stream" {
+            return
+        }
+        if this.first {
+            this.ptr = b
+            this.first = false
+            if this.kind == "wide" {
+                this.pos = 0
+            }
+            return
+        }
+        if this.kind == "wide" {
+            let v = []
+            if this.pos != 0 {
+                v = this.regs[str(this.ptr)] ?? []
+            }
+            if this.pos < v.len() {
+                v[this.pos] = b
+            } else {
+                v.push(b)
+            }
+            this.pos += 1
+            this.regs[str(this.ptr)] = v
+        } else {
+            this.regs[str(this.ptr)] = [b]
+            this.ptr = (this.ptr + 1) & 0xFF
+        }
+    }
+
+    fn read() {
+        if this.kind == "reg" {
+            const v = (this.regs[str(this.ptr)] ?? [0])[0]
+            this.ptr = (this.ptr + 1) & 0xFF
+            return v
+        }
+        let v = 0xFF
+        if this.out.len() > 0 {
+            v = this.out[this.pos % this.out.len()]
+        }
+        this.pos += 1
+        return v
+    }
+
+    // The end of a transfer (STOP).
+    fn end(wasWrite) {
+        if wasWrite && this.written.len() > 0 && this.busyMs > 0 {
+            this.busyUntil = core.now() + this.busyMs * 1000
+        }
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+// A serial EEPROM with a two-byte address ("kind": "eeprom"; AT24C32, AT24C64,
+// AT24C256…): "size" bytes (4096), pages of "page" bytes (32), erased (0xFF)
+// except for "data": { "0x0010": [1, 2, 3] }. A write sends the address (high
+// byte first) and then data, which stays inside the page it starts in (the
+// position wraps to the start of the page); a read returns the bytes from the
+// current position on, wrapping at the end of the memory. After the STOP of a
+// write that carried data the chip stores it for "write_ms" (5) and does not
+// acknowledge its address meanwhile. The log ends with the bytes of
+// "dump": [start, count], 16 to a line.
+struct Eeprom {
+    addr = 0
+    kind = "eeprom"
+    size = 4096
+    page = 32
+    writeMs = 5
+    mem = nil
+    ptr = 0
+    got = 0
+    high = 0
+    wrote = false
+    busyUntil = 0
+    dumpRegion = nil
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        this.size = core.num(spec.size ?? 4096)
+        this.page = core.num(spec.page ?? 32)
+        this.writeMs = core.num(spec.write_ms ?? 5)
+        this.mem = bytes(this.size)
+        this.mem.fill(0xFF)
+        for k, v in (spec.data ?? {}) {
+            const start = core.num(k)
+            for i, b in v {
+                this.mem[start + i] = core.num(b)
+            }
+        }
+        if spec.dump != nil {
+            this.dumpRegion = spec.dump.map((x) => core.num(x))
+        }
+    }
+
+    fn begin(write) {
+        if write {
+            this.got = 0
+            this.wrote = false
+        }
+    }
+
+    fn write(b) {
+        if this.got == 0 {
+            this.high = b
+        } else if this.got == 1 {
+            this.ptr = ((this.high << 8) | b) % this.size
+        } else {
+            this.mem[this.ptr] = b
+            const start = this.ptr - this.ptr % this.page
+            this.ptr = start + (this.ptr + 1) % this.page
+            this.wrote = true
+        }
+        this.got += 1
+    }
+
+    fn read() {
+        const v = this.mem[this.ptr]
+        this.ptr = (this.ptr + 1) % this.size
+        return v
+    }
+
+    fn end(wasWrite) {
+        if wasWrite && this.wrote {
+            this.busyUntil = core.now() + this.writeMs * 1000
+            this.wrote = false
+        }
+    }
+
+    fn dump() {
+        let out = []
+        if this.dumpRegion != nil {
+            let at = this.dumpRegion[0]
+            const stop = at + this.dumpRegion[1]
+            while at < stop {
+                let n = 16
+                if stop - at < n {
+                    n = stop - at
+                }
+                out.push(`[eeprom] ${core.hex2(at >> 8)}${core.hex2(at)}:${core.hexList(this.mem.slice(at, at + n))}`)
+                at += n
+            }
+        }
+        return out
+    }
+}
+
+// An SSD1306 display ("kind": "ssd1306"): it follows the commands and keeps
+// the display RAM; the log ends with its state and a picture of the region
+// "dump": [x, y, width, height] ('#' for a lit pixel).
+struct Ssd1306 {
+    addr = 0
+    kind = "ssd1306"
+    ram = nil
+    page = 0
+    col = 0
+    colStart = 0
+    colEnd = 127
+    pageStart = 0
+    pageEnd = 7
+    mode = 2
+    on = false
+    inverted = false
+    remap = 0xA0
+    scan = 0xC0
+    contrast = 0x7F
+    multiplex = 0x3F
+    comPins = 0x12
+    pump = 0x10
+    control = -1
+    pending = nil
+    dumpRegion = nil
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        this.ram = bytes(128 * 8)
+        this.pending = []
+        if spec.dump != nil {
+            this.dumpRegion = spec.dump.map((x) => core.num(x))
+        }
+    }
+
+    fn begin(write) {
+        if write {
+            this.control = -1
+            this.pending = []
+        }
+    }
+
+    fn write(b) {
+        if this.control < 0 {
+            this.control = b
+            return
+        }
+        if this.control == 0x40 {
+            this.ram[this.page * 128 + this.col] = b
+            if this.mode == 2 {
+                this.col = (this.col + 1) & 127
+            } else {
+                this.col += 1
+                if this.col > this.colEnd {
+                    this.col = this.colStart
+                    this.page += 1
+                    if this.page > this.pageEnd {
+                        this.page = this.pageStart
+                    }
+                }
+            }
+            return
+        }
+        // commands: some take arguments
+        this.pending.push(b)
+        const c = this.pending[0]
+        let args = 0
+        if c == 0x21 || c == 0x22 {
+            args = 2
+        } else if [0x81, 0xA8, 0xD3, 0xD5, 0xD9, 0xDA, 0xDB, 0x8D, 0x20].contains(c) {
+            args = 1
+        }
+        if this.pending.len() <= args {
+            return
+        }
+        const a = this.pending.slice(1)
+        this.pending = []
+        if c >= 0xB0 && c <= 0xB7 {
+            this.page = c & 7
+        } else if c <= 0x0F {
+            this.col = (this.col & 0xF0) | c
+        } else if c <= 0x1F {
+            this.col = ((c & 0x0F) << 4) | (this.col & 0x0F)
+        } else if c == 0x20 {
+            this.mode = a[0]
+        } else if c == 0x21 {
+            this.colStart = a[0]
+            this.colEnd = a[1]
+            this.col = a[0]
+        } else if c == 0x22 {
+            this.pageStart = a[0]
+            this.pageEnd = a[1]
+            this.page = a[0]
+        } else if c == 0x81 {
+            this.contrast = a[0]
+        } else if c == 0xA8 {
+            this.multiplex = a[0]
+        } else if c == 0xDA {
+            this.comPins = a[0]
+        } else if c == 0x8D {
+            this.pump = a[0]
+        } else if c == 0xA0 || c == 0xA1 {
+            this.remap = c
+        } else if c == 0xC0 || c == 0xC8 {
+            this.scan = c
+        } else if c == 0xA6 || c == 0xA7 {
+            this.inverted = c == 0xA7
+        } else if c == 0xAE || c == 0xAF {
+            this.on = c == 0xAF
+        }
+    }
+
+    fn read() {
+        return 0xFF
+    }
+
+    fn dump() {
+        const h2 = core.hex2
+        let out = [`[ssd1306] on=${this.on} inverted=${this.inverted} remap=${h2(this.remap)} scan=${h2(this.scan)} mode=${this.mode} contrast=${h2(this.contrast)} multiplex=${h2(this.multiplex)} com=${h2(this.comPins)} pump=${h2(this.pump)}`]
+        if this.dumpRegion != nil {
+            const x0 = this.dumpRegion[0]
+            const y0 = this.dumpRegion[1]
+            for y in y0..(y0 + this.dumpRegion[3]) {
+                let line = ""
+                for x in x0..(x0 + this.dumpRegion[2]) {
+                    if ((this.ram[(y >> 3) * 128 + x] >> (y & 7)) & 1) != 0 {
+                        line = line + "#"
+                    } else {
+                        line = line + "."
+                    }
+                }
+                out.push(line)
+            }
+        }
+        return out
+    }
+}
+
+// An HD44780 character display behind a PCF8574 backpack ("kind": "hd44780",
+// "size": [columns, rows]; P0 = RS, P2 = E, P3 = backlight, P4..P7 = D4..D7).
+// It takes a nibble at every falling edge of E, starts in 8-bit mode as the
+// chip does after power-up, and keeps the display memory.
+struct Hd44780 {
+    addr = 0
+    kind = "hd44780"
+    cols = 16
+    rows = 2
+    port = 0xFF
+    fourBit = false
+    hi = -1
+    ddram = nil
+    cgram = nil
+    cgUsed = nil
+    ac = 0
+    cg = false
+    display = false
+    cursor = false
+    blink = false
+    twoLines = false
+    early = nil
+    commands = nil
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        const size = spec.size ?? [16, 2]
+        this.cols = core.num(size[0])
+        this.rows = core.num(size[1])
+        this.ddram = bytes(0x80)
+        this.ddram.fill(0x20)
+        this.cgram = bytes(64)
+        this.cgUsed = []
+        this.early = []
+        this.commands = []
+    }
+
+    fn begin(write) {
+    }
+
+    fn write(b) {
+        const fell = (this.port & 0x04) != 0 && (b & 0x04) == 0
+        const data = this.port >> 4
+        const rs = this.port & 1
+        this.port = b
+        if !fell {
+            return
+        }
+        if !this.fourBit {
+            if rs != 0 {
+                // a PCF8574 powers up with every pin high, E included: the first byte written
+                // ends that "pulse" with RS high, which the chip takes as a character (cleared later)
+                this.ddram[this.ac] = (data << 4) | 0x0F
+                this.ac += 1
+                return
+            }
+            this.early.push(core.hex2(data).slice(1))
+            if data == 2 {
+                this.fourBit = true
+            }
+            return
+        }
+        if this.hi < 0 {
+            this.hi = data
+            return
+        }
+        const v = (this.hi << 4) | data
+        this.hi = -1
+        if rs != 0 {
+            if this.cg {
+                const slot = (this.ac & 63) >> 3
+                if !this.cgUsed.contains(slot) {
+                    this.cgUsed.push(slot)
+                }
+                this.cgram[this.ac & 63] = v
+                this.ac = (this.ac + 1) & 63
+            } else {
+                this.ddram[this.ac] = v
+                this.ac += 1
+                if this.ac == 0x28 {
+                    this.ac = 0x40
+                } else if this.ac >= 0x68 {
+                    this.ac = 0
+                }
+            }
+            return
+        }
+        this.commands.push(core.hex2(v))
+        if v == 0x01 {
+            this.ddram.fill(0x20)
+            this.ac = 0
+            this.cg = false
+        } else if v >= 0x80 {
+            this.ac = v & 0x7F
+            this.cg = false
+        } else if v >= 0x40 {
+            this.ac = v & 0x3F
+            this.cg = true
+        } else if v >= 0x20 {
+            this.twoLines = (v & 0x08) != 0
+        } else if v >= 0x08 && v < 0x10 {
+            this.display = (v & 4) != 0
+            this.cursor = (v & 2) != 0
+            this.blink = (v & 1) != 0
+        } else if v == 0x02 || v == 0x03 {
+            this.ac = 0
+        }
+    }
+
+    fn read() {
+        return this.port
+    }
+
+    fn dump() {
+        const subscripts = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇"]
+        let out = [
+            `[lcd] 8-bit nibbles: ${this.early.join(" ")}; commands: ${this.commands.join(" ")}`,
+            `[lcd] 4-bit=${this.fourBit} two-lines=${this.twoLines} display=${this.display} cursor=${this.cursor} blink=${this.blink} backlight=${(this.port & 0x08) != 0}`
+        ]
+        for slot in this.cgUsed.sort() {
+            out.push(`[lcd] char ${slot}:${core.hexList(this.cgram.slice(slot * 8, slot * 8 + 8))}`)
+        }
+        for r in 0..this.rows {
+            let base = 0
+            if (r & 1) != 0 {
+                base = 0x40
+            }
+            if r >= 2 {
+                base += this.cols
+            }
+            let line = ""
+            for c in 0..this.cols {
+                const v = this.ddram[base + c]
+                if v < 8 {
+                    line = line + subscripts[v]
+                } else if v >= 0x20 && v < 0x7F {
+                    line = line + bytes([v]).text()
+                } else {
+                    line = line + "?"
+                }
+            }
+            out.push(`[lcd] |${line}|`)
+        }
+        return out
+    }
+}
+
+// An MCP4725 12-bit DAC ("kind": "mcp4725"), as its datasheet (DS22039)
+// describes it. "eeprom": the value its EEPROM holds (0), "eeprom_pd": the
+// power-down bits stored with it (0); both are loaded into the DAC register
+// at power-up. A write is groups of bytes, the command in bits 7..5 of a
+// group's first byte:
+//   00x  fast mode, 2 bytes: 0 0 PD1 PD0 D11..D8, D7..D0 → the DAC register
+//   010  3 bytes: command (PD1 PD0 in bits 2, 1), D11..D4, D3..D0 0000 → the DAC register
+//   011  the same, and the EEPROM too: that takes "write_ms" (25), during which
+//        RDY/BSY reads 0 and write commands are acknowledged but ignored
+// A read gives five bytes, again and again: RDY/BSY (bit 7) POR (bit 6, always 1
+// here) PD1 PD0 (bits 2, 1); the DAC register as D11..D4, D3..D0 0000; the
+// EEPROM as 0 PD1 PD0 0 D11..D8, D7..D0. With "dump": true the log ends with
+// the registers.
+struct Mcp4725 {
+    addr = 0
+    kind = "mcp4725"
+    busyUntil = 0       // never set: the chip acknowledges its address while it stores
+    writeMs = 25
+    dac = 0
+    pd = 0
+    eeprom = 0
+    eepromPd = 0
+    storingUntil = 0
+    group = nil
+    show = false
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        this.writeMs = core.num(spec.write_ms ?? 25)
+        this.eeprom = core.num(spec.eeprom ?? 0) & 0xFFF
+        this.eepromPd = core.num(spec.eeprom_pd ?? 0) & 3
+        this.dac = this.eeprom
+        this.pd = this.eepromPd
+        this.group = []
+        this.show = spec.dump == true
+    }
+
+    fn storing() {
+        return core.now() < this.storingUntil
+    }
+
+    fn begin(write) {
+        this.group = []
+    }
+
+    fn write(b) {
+        this.group.push(b)
+        const g = this.group
+        const fast = (g[0] & 0xC0) == 0
+        if (fast && g.len() < 2) || (!fast && g.len() < 3) {
+            return
+        }
+        this.group = []
+        if this.storing() {
+            return
+        }
+        if fast {
+            this.pd = (g[0] >> 4) & 3
+            this.dac = ((g[0] & 0x0F) << 8) | g[1]
+            return
+        }
+        const command = g[0] >> 5
+        if command != 2 && command != 3 {
+            return          // reserved
+        }
+        this.pd = (g[0] >> 1) & 3
+        this.dac = (g[1] << 4) | (g[2] >> 4)
+        if command == 3 {
+            this.eeprom = this.dac
+            this.eepromPd = this.pd
+            this.storingUntil = core.now() + this.writeMs * 1000
+        }
+    }
+
+    fn read() {
+        const i = this.group.len() % 5
+        this.group.push(0)
+        if i == 0 {
+            let v = 0x40 | (this.pd << 1)
+            if !this.storing() {
+                v = v | 0x80
+            }
+            return v
+        }
+        if i == 1 {
+            return this.dac >> 4
+        }
+        if i == 2 {
+            return (this.dac & 0x0F) << 4
+        }
+        if i == 3 {
+            return (this.eepromPd << 5) | (this.eeprom >> 8)
+        }
+        return this.eeprom & 0xFF
+    }
+
+    fn end(wasWrite) {
+    }
+
+    fn dump() {
+        if !this.show {
+            return []
+        }
+        return [`[mcp4725] dac=${this.dac} pd=${this.pd} eeprom=${this.eeprom} eeprom_pd=${this.eepromPd}`]
+    }
+}
+
+// An HT16K33 LED driver ("kind": "ht16k33"), as its datasheet describes it:
+// 16 bytes of display RAM (byte 2 * n: ROW0..7 of COMn, byte 2 * n + 1:
+// ROW8..15), which start as 0xAA here, standing for the unknown content at
+// power-up; the oscillator off (standby), the display off, no blinking and
+// the full brightness (15) after power-up. The first byte of a write is a
+// command:
+//   0x00..0x0F  the RAM position of the data bytes that follow (after 0x0F comes 0x00)
+//   0x20, 0x21  oscillator off (standby) / on
+//   0x80..0x87  display off / on (bit 0), blinking in bits 2, 1 (0 none, 1 2 Hz, 2 1 Hz, 3 0.5 Hz)
+//   0xE0..0xEF  brightness 0..15
+// Other commands (the key scan, ROW/INT) are ignored, and a read gives the
+// display RAM from the position set last. The log ends with the state and
+// the RAM.
+struct Ht16k33 {
+    addr = 0
+    kind = "ht16k33"
+    busyUntil = 0
+    ram = nil
+    ptr = 0
+    first = true
+    data = false
+    oscillator = false
+    on = false
+    blinking = 0
+    level = 15
+
+    new(spec) {
+        this.addr = core.num(spec.addr)
+        this.ram = bytes(16)
+        this.ram.fill(0xAA)
+    }
+
+    fn begin(write) {
+        if write {
+            this.first = true
+            this.data = false
+        }
+    }
+
+    fn write(b) {
+        if !this.first {
+            if this.data {
+                this.ram[this.ptr] = b
+                this.ptr = (this.ptr + 1) & 0x0F
+            }
+            return
+        }
+        this.first = false
+        if b <= 0x0F {
+            this.ptr = b
+            this.data = true
+        } else if b == 0x20 || b == 0x21 {
+            this.oscillator = b == 0x21
+        } else if b >= 0x80 && b <= 0x87 {
+            this.on = (b & 1) != 0
+            this.blinking = (b >> 1) & 3
+        } else if b >= 0xE0 {
+            this.level = b & 0x0F
+        }
+    }
+
+    fn read() {
+        const v = this.ram[this.ptr]
+        this.ptr = (this.ptr + 1) & 0x0F
+        return v
+    }
+
+    fn end(wasWrite) {
+    }
+
+    fn dump() {
+        return [
+            `[ht16k33] oscillator=${this.oscillator} display=${this.on} blink=${this.blinking} brightness=${this.level}`,
+            `[ht16k33] ram:${core.hexList(this.ram)}`
+        ]
+    }
+}
+
+// The HD44780 model alone, for the display wired to plain pins (sim_gpio_more).
+export fn newHd44780(spec) {
+    return new Hd44780(spec)
+}
+
+fn make(spec) {
+    if spec.kind == "mcp4725" {
+        return new Mcp4725(spec)
+    }
+    if spec.kind == "ht16k33" {
+        return new Ht16k33(spec)
+    }
+    if spec.kind == "ssd1306" {
+        return new Ssd1306(spec)
+    }
+    if spec.kind == "hd44780" {
+        return new Hd44780(spec)
+    }
+    if spec.kind == "eeprom" {
+        return new Eeprom(spec)
+    }
+    return new Slave(spec)
+}
+
+// ---- the bus: connect, write bytes, read bytes, stop ------------------------
+
+let slaves = []
+let quiet = []           // addresses whose transfers stay out of the log ("log": false)
+let cur = nil
+let dir = "W"
+let data = []
+let addr = 0
+
+// The kinds that can be busy and are told when a transfer ends.
+fn canBeBusy(dev) {
+    return dev.kind != "ssd1306" && dev.kind != "hd44780"
+}
+
+export fn load(scenario) {
+    for spec in (scenario.i2c ?? []) {
+        slaves.push(make(spec))
+        if spec.log == false {
+            quiet.push(core.num(spec.addr))
+        }
+    }
+}
+
+fn flush() {
+    if cur != nil && !quiet.contains(addr) && (data.len() > 0 || dir == "W") {
+        core.logBus(`[i2c] ${dir} 0x${core.hex2(addr)}:${core.hexList(data)}`)
+    }
+    data = []
+}
+
+export fn connect(address, write) {
+    flush()
+    cur = slaves.find((s) => s.addr == address)
+    addr = address
+    if write {
+        dir = "W"
+    } else {
+        dir = "R"
+    }
+    if cur != nil && canBeBusy(cur) && core.now() < cur.busyUntil {
+        cur = nil           // busy: the address is not acknowledged
+    }
+    if cur == nil {
+        core.logBus(`[i2c] NACK 0x${core.hex2(address)}`)
+        return false
+    }
+    cur.begin(write)
+    return true
+}
+
+export fn write(b) {
+    if cur == nil {
+        return false
+    }
+    data.push(b)
+    cur.write(b)
+    return true
+}
+
+export fn read() {
+    let v = 0xFF
+    if cur != nil {
+        v = cur.read()
+    }
+    data.push(v)
+    return v
+}
+
+export fn stop() {
+    flush()
+    if cur != nil && canBeBusy(cur) {
+        cur.end(dir == "W")
+    }
+    cur = nil
+}
+
+// What the devices have to show at the end (a display's picture).
+export fn pictures() {
+    let out = []
+    for s in slaves {
+        for line in s.dump() {
+            out.push(line)
+        }
+    }
+    return out
+}

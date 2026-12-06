@@ -1,0 +1,94 @@
+
+// 26. SPI, as a self-test: the board's default SPI pins with a jumper from
+// MOSI to MISO — every byte sent comes straight back. Checks the clock the
+// divider gives, the four modes, LSB-first, read with a fill byte, writeRead
+// (a command, then the answer, under one chip select), a single byte, how
+// long 32 bytes take at 1 MHz and at 8 MHz, and a second device on the same
+// bus with its own chip select (the board's button pin, driven as an
+// output: do not press the button meanwhile). Without the jumper the
+// loopback checks print `skip`. Prints `ok …` / `FAIL …` lines and
+// `done: N ok, M failed`.
+//
+// Default pins (SCK / MOSI / MISO): Uno D13 / D11 / D12 (jumper D11→D12);
+// Pico GP18 / GP19 / GP16 (GP19→GP16); ESP32-C3 GPIO4 / GPIO6 / GPIO5
+// (GPIO6→GPIO5); ESP32 and CYD GPIO18 / GPIO23 / GPIO19 (the CYD's microSD
+// slot: take the card out); NUCLEO PA5 / PA7 / PA6 (PA7→PA6).
+//
+//   fogu mcu run examples/26-spi-loopback.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+// 1. the bus at 1 MHz, mode 0: the clock the chip's divider actually gives
+const spi = mcu.spi({ freq: 1000000, mode: 0 })
+const f = spi.freq()
+check(`clock ${f} Hz`, f >= 500000 && f <= 1000000)
+check("mode 0", spi.mode() == 0)
+
+// 2. loopback
+const sent = [1, 2, 3, 0xA5, 0xFF, 0, 0x80, 0x7F]
+const got = spi.transfer(sent)
+let loop = false
+if got == sent {
+    loop = true
+    passed += 1
+    print("ok loopback: 8 bytes back")
+} else if got == [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF] || got == [0, 0, 0, 0, 0, 0, 0, 0] {
+    print("skip loopback (no jumper from MOSI to MISO)")
+} else {
+    failed += 1
+    print(`FAIL loopback: got ${got}`)
+}
+
+if loop {
+    // 3. the other modes and LSB first: other devices on the same pins
+    const m1 = mcu.spi({ freq: 1000000, mode: 1 })
+    const m2 = mcu.spi({ freq: 1000000, mode: 2 })
+    const m3 = mcu.spi({ freq: 1000000, mode: 3 })
+    check("mode 1", m1.transfer(sent) == sent && m1.mode() == 1)
+    check("mode 2", m2.transfer(sent) == sent)
+    check("mode 3", m3.transfer(sent) == sent)
+    const lsb = mcu.spi({ freq: 1000000, bitOrder: "lsb" })
+    check("lsb first", lsb.transfer(sent) == sent)
+    check("back to mode 0", spi.transfer(sent) == sent)
+
+    // 4. read with a fill byte, writeRead, one byte
+    check("read(4, 0xAA)", spi.read(4, 0xAA) == [0xAA, 0xAA, 0xAA, 0xAA])
+    check("writeRead", spi.writeRead([0x9F, 0], 3, 0x55) == [0x55, 0x55, 0x55])
+    check("transferByte", spi.transferByte(0x3C) == 0x3C)
+    spi.write([1, 2, 3])
+
+    // 5. timing: 32 bytes = 256 bits (256 us at 1 MHz, 32 us at 8 MHz, plus the loop)
+    const big = mcu.bytes(32)
+    const t0 = mcu.micros()
+    const back = spi.transfer(big)
+    const us1 = mcu.micros() - t0
+    check(`32 B at ${f} Hz: ${us1} us`, back.len() == 32 && us1 >= 200 && us1 < 3000)
+    const fast = mcu.spi({ freq: 8000000 })
+    const t1 = mcu.micros()
+    fast.transfer(big)
+    const us2 = mcu.micros() - t1
+    check(`32 B at ${fast.freq()} Hz: ${us2} us`, us2 < 600 && us2 < us1)
+
+    // 6. a device with a chip select: automatic around each transfer, or held
+    const dev = mcu.spi({ freq: 1000000, cs: mcu.button() })
+    check("cs device", dev.transfer(sent) == sent)
+    dev.select()
+    const a = dev.transferByte(0x11)
+    const b = dev.transferByte(0x22)
+    dev.deselect()
+    check("held cs", a == 0x11 && b == 0x22)
+}
+
+print(`done: ${passed} ok, ${failed} failed`)

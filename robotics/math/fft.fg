@@ -1,0 +1,178 @@
+// robotics/math/fft — radix-2 fast Fourier transform (arduinoFFT style):
+// windowing, forward/inverse transform, magnitudes and the dominant peak.
+//
+//   import { Fft } from "robotics/math/fft"
+//   let fft = new Fft(64, 1000.0)             // 64 samples at 1 kHz
+//   const spectrum = fft.magnitudes(samples, "hann")
+//   print(fft.majorPeak(spectrum))              // dominant frequency in Hz
+
+import math from "fogu:math"
+import { sin, cos, PI, TAU } from "./trig.fg"
+
+export fn isPowerOfTwo(n: int): bool {
+    let x = n
+    if x < 1 { return false }
+    while x % 2 == 0 { x = x / 2 }
+    return x == 1
+}
+
+// Window coefficients: "rectangle", "hann", "hamming", "blackman", "triangle", "flattop".
+export fn window(name: str, n: int): list {
+    let w: list<float> = []
+    for i in 0..n {
+        const r = float(i) / (n - 1)
+        const v = match name {
+            "rectangle" => 1.0
+            "hann" => 0.5 * (1.0 - cos(TAU * r))
+            "hamming" => 0.54 - 0.46 * cos(TAU * r)
+            "blackman" => 0.42 - 0.5 * cos(TAU * r) + 0.08 * cos(2.0 * TAU * r)
+            "triangle" => 1.0 - math.abs(2.0 * r - 1.0)
+            "flattop" => 0.2810639 - 0.5208972 * cos(TAU * r) + 0.1980399 * cos(2.0 * TAU * r)
+            _ => panic("fft.window: unknown window '" + name + "'")
+        }
+        w.push(v)
+    }
+    return w
+}
+
+// In-place iterative Cooley-Tukey transform of the lists `re` and `im`
+// (length a power of two). `inverse` also divides by n.
+export fn transform(re: list, im: list, inverse: bool = false) {
+    const n = len(re)
+    if !isPowerOfTwo(n) { panic("fft.transform: the length must be a power of two") }
+    // Bit reversal permutation.
+    let j = 0
+    for i in 0..(n - 1) {
+        if i < j {
+            const tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            const ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+        let k = n / 2
+        while k <= j {
+            j -= k
+            k = k / 2
+        }
+        j += k
+    }
+    let size = 2
+    while size <= n {
+        const half = size / 2
+        let ang = -TAU / size
+        if inverse { ang = -ang }
+        const wr = cos(ang)
+        const wi = sin(ang)
+        let start = 0
+        while start < n {
+            let cr = 1.0
+            let ci = 0.0
+            for m in 0..half {
+                const a = start + m
+                const b = a + half
+                const xr = re[b] * cr - im[b] * ci
+                const xi = re[b] * ci + im[b] * cr
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] = re[a] + xr
+                im[a] = im[a] + xi
+                const nr = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = nr
+            }
+            start += size
+        }
+        size *= 2
+    }
+    if inverse {
+        for i in 0..n {
+            re[i] = re[i] / n
+            im[i] = im[i] / n
+        }
+    }
+    return nil
+}
+
+// A fixed-size analyser bound to a sampling frequency.
+export struct Fft {
+    size = 64
+    sampleRate = 1.0
+
+    new(size: int, sampleRate: float = 1.0) {
+        if !isPowerOfTwo(size) { panic("Fft: the size must be a power of two") }
+        this.size = size
+        this.sampleRate = sampleRate
+    }
+
+    // Width of one bin in Hz.
+    resolution(): float { return this.sampleRate / this.size }
+
+    // Centre frequency of bin `i`.
+    frequency(i: int): float { return i * this.sampleRate / this.size }
+
+    // Magnitudes of the first size/2 bins of real `samples`, scaled so that a
+    // sine of amplitude A reads A at its bin (window gain compensated).
+    magnitudes(samples: list, windowName: str = "rectangle", removeDc: bool = false): list {
+        const n = this.size
+        const w = window(windowName, n)
+        let mean = 0.0
+        if removeDc {
+            for i in 0..n { mean += samples[i] }
+            mean = mean / n
+        }
+        let re = []
+        let im = []
+        let gain = 0.0
+        for i in 0..n {
+            re.push((samples[i] - mean) * w[i])
+            im.push(0.0)
+            gain += w[i]
+        }
+        transform(re, im)
+        let out: list<float> = []
+        for i in 0..(n / 2) {
+            let mag = math.sqrt(re[i] * re[i] + im[i] * im[i]) / gain
+            if i > 0 { mag *= 2.0 }
+            out.push(mag)
+        }
+        return out
+    }
+
+    // Frequency of the strongest non-DC peak, refined by parabolic
+    // interpolation between neighbouring bins (arduinoFFT `majorPeak`).
+    majorPeak(mags: list): float {
+        let best = 1
+        for i in 1..(len(mags) - 1) {
+            if mags[i] > mags[best] { best = i }
+        }
+        if best < 1 || best >= len(mags) - 1 { return this.frequency(best) }
+        const a = mags[best - 1]
+        const b = mags[best]
+        const c = mags[best + 1]
+        const den = a - 2.0 * b + c
+        if den == 0.0 { return this.frequency(best) }
+        const delta = 0.5 * (a - c) / den
+        return (best + delta) * this.sampleRate / this.size
+    }
+}
+
+// Goertzel algorithm: the magnitude of one frequency in `samples`, much
+// cheaper than a full FFT (tone/DTMF detection).
+export fn goertzel(samples: list, targetHz: float, sampleRate: float): float {
+    const n = len(samples)
+    const k = math.floor(0.5 + n * targetHz / sampleRate)
+    const w = TAU * k / n
+    const coeff = 2.0 * cos(w)
+    let s1 = 0.0
+    let s2 = 0.0
+    for x in samples {
+        const s0 = x + coeff * s1 - s2
+        s2 = s1
+        s1 = s0
+    }
+    const power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+    if power < 0.0 { return 0.0 }
+    return math.sqrt(power) * 2.0 / n
+}

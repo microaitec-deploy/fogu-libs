@@ -1,0 +1,116 @@
+
+// 25. A second UART (and RS-485), as a self-test: the board's spare UART
+// on its default pins at 9600 baud — the Modbus CRC, the configuration, a
+// loopback (wire TX to RX with a jumper: the board reads back what it
+// sends, line by line, byte by byte, and through an onReceive event),
+// and a Modbus RTU request on an RS-485 bus when a transceiver is wired.
+// Without the jumper the loopback checks print `skip`. Prints `ok …` /
+// `FAIL …` lines and `done: N ok, M failed`.
+//
+// Default pins (see "UART beyond the console" in the README):
+//   Uno: software UART TX D3 / RX D2 (8N1, up to 9600 baud; it cannot
+//        receive while it sends, so the loopback is skipped there)
+//   Pico: UART1 TX GP8 / RX GP9        ESP32-C3: UART1 TX GPIO21 / RX GPIO20
+//   CYD: UART2 TX GPIO22 / RX GPIO27 (CN1)   STM32: USART1 PA9/PA10 (NUCLEO)
+//
+// RS-485: an RS-485 transceiver (MAX485 and the like) takes a direction
+// pin — `mcu.uart(2, { tx, rx, baud, de: "GPIO27", turnaround: 50 })`
+// drives it high while a frame goes out and drops it `turnaround` µs
+// after the last stop bit. Set `rs485` below to that pin to run part 5.
+//
+//   fogu mcu run examples/25-uart-rs485.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+// 1. the Modbus RTU CRC (poly 0xA001, init 0xFFFF): "01 03 00 00 00 0A" → C5 CD
+const request = [1, 3, 0, 0, 0, 10]
+const crc = mcu.crc16(request)
+check(`crc16 = ${crc}`, crc == 0xCDC5)
+
+// 2. the port
+const port = mcu.uart({ baud: 9600 })
+check("baud 9600", port.baud() == 9600)
+check("idle: nothing to read", !port.available() && port.read() == -1)
+
+// 3. loopback, line by line
+let events = 0
+port.onReceive(() => {
+    events += 1
+})
+port.print("ping 1")
+const first = port.readLine(300ms)
+let loop = false
+if first == "ping 1" {
+    loop = true
+    print("ok loopback: line read back")
+    passed += 1
+} else if first == "" {
+    print("skip loopback (nothing read back: no jumper from TX to RX)")
+} else {
+    failed += 1
+    print(`FAIL loopback: read "${first}"`)
+}
+
+if loop {
+    // 4. bytes, available, the event, flush
+    port.write([0x55, 0xAA, 0x0D])
+    let got = mcu.bytes(0)
+    const t1 = mcu.millis()
+    while got.len() < 3 && mcu.elapsed(t1) < 100 {
+        const c = port.read()
+        if c >= 0 {
+            got.push(c)
+        }
+    }
+    check(`3 bytes back: ${got}`, got.len() == 3 && got[0] == 0x55 && got[1] == 0xAA && got[2] == 0x0D)
+    check("then nothing more", !port.available() && port.readBytes().len() == 0)
+    check(`onReceive ran (${events}x)`, events > 0)
+    const t0 = mcu.micros()
+    port.print("flush test: ten bytes")
+    port.flush()
+    const us = mcu.micros() - t0
+    // 23 bytes at 9600 baud = 24 ms: a hardware FIFO holds them until flush waits for the last one
+    check(`flush waited ${us} us`, us >= 20000 && us < 40000)
+    const back = port.readLine(200ms)
+    check("line after flush", back == "flush test: ten bytes")
+    if back != "flush test: ten bytes" {
+        print("  got: ", back)
+    }
+    check("then empty", port.readLine(50ms) == "")
+}
+
+// 5. RS-485: a Modbus RTU "read 10 holding registers from unit 1" request;
+// a slave on the bus answers with 25 bytes (1 3 20 <20 data> crc crc)
+const rs485 = ""
+if rs485 == "" {
+    print("skip rs485 (set rs485 to the DE pin and wire a transceiver)")
+} else {
+    let frame = request
+    frame.push(crc % 256) // low byte first on the wire
+    frame.push(crc / 256)
+    // the same port with { de: rs485 } would drive the transceiver; this
+    // example keeps one port, so the frame goes out without a DE pin
+    port.write(frame)
+    port.flush()
+    mcu.delay(100ms)
+    const reply = port.readBytes()
+    if reply.len() == 0 {
+        print("skip rs485 (no reply from unit 1)")
+    } else {
+        check(`rs485 reply ${reply.len()} bytes`, reply.len() >= 5 && reply[0] == 1)
+    }
+}
+
+print(`done: ${passed} ok, ${failed} failed`)

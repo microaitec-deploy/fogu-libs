@@ -1,0 +1,12 @@
+// Driver test: BH1750 on a simulated sensor that returns the two bytes of the
+// datasheet's example (bh1750.json).
+import mcu from "mcu"
+import bh1750 from "mcu/drivers/bh1750"
+
+const bus = mcu.i2c()
+print("begin", bh1750.begin(bus, 0x23))
+print("lux", bh1750.lux(), bh1750.decilux(), bh1750.raw())
+print("fine", bh1750.fine(true), bh1750.lux(), bh1750.decilux(), bh1750.fine(false))
+print("convert", bh1750.convert(0), bh1750.convert(1), bh1750.convert(12), bh1750.convert(65535))
+print("absent", bh1750.begin(bus, 0x5C), bh1750.lux(), bh1750.decilux(), bh1750.raw(), bh1750.fine(true))
+print("done")

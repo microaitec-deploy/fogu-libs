@@ -1,0 +1,66 @@
+// Driver test: DHT22 / AM2302 and DHT11 on simulated sensors that answer a
+// start signal with the frames of dht.json at the datasheets' timing, on the
+// simulator's clock (a pin read or a mcu.micros() takes 2 µs there): it
+// checks the protocol's logic, not whether a chip is fast enough.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import dht from "mcu/drivers/dht"
+
+// ---- DHT22: the decoding alone -------------------------------------------------
+print("types", dht.begin(mcu.pin("PB0"), 12), dht.begin(mcu.pin("PB0"), dht.DHT22))
+let t0 = mcu.millis()
+print("decode", dht.decode([0x02, 0x8C, 0x01, 0x5F, 0xEE]), dht.humidity(), dht.temperature(), dht.error())
+print("decode negative", dht.decode([0x02, 0x8C, 0x80, 0x65, 0x73]), dht.humidity(), dht.temperature())
+print("decode checksum", dht.decode([0x02, 0x8C, 0x01, 0x5F, 0xEF]), dht.error(), dht.humidity(), dht.temperature())
+print("decode short", dht.decode([0x02, 0x8C, 0x01, 0x5F]), dht.error())
+print("decode limits", dht.decode([0x03, 0xE8, 0x03, 0x20, 0x0E]), dht.humidity(), dht.temperature(), dht.decode([0, 0, 0x81, 0x90, 0x11]), dht.humidity(), dht.temperature())
+print("decode range", dht.decode([0x03, 0xE9, 0, 0, 0xEC]), dht.error(), dht.decode([0, 0, 0x03, 0x21, 0x24]), dht.decode([0, 0, 0x81, 0x91, 0x12]), dht.error(), dht.temperature())
+
+// ---- DHT22 on the wire ---------------------------------------------------------
+print("read", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+let ms = mcu.elapsed(t0)
+print("first read 1 s after begin", ms >= 1005 && ms <= 1007)
+let d = dht.data()
+print("frame", d[0], d[1], d[2], d[3], d[4])
+t0 = mcu.millis()
+print("read negative", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+ms = mcu.elapsed(t0)
+print("next read 2 s later", ms >= 1999 && ms <= 2001)
+print("read bad checksum", dht.read(), dht.error(), dht.humidity(), dht.temperature())
+d = dht.data()
+print("frame", d[0], d[1], d[2], d[3], d[4])
+print("read again", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+
+// a sensor at the edges of its timing table: 30 µs for a 0, 68 µs for a 1
+print("begin", dht.begin(mcu.pin("PC0"), dht.DHT22))
+print("read 30 / 68 us", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+
+// ---- errors on the wire ----------------------------------------------------------
+print("begin", dht.begin(mcu.pin("PC1"), dht.DHT22))
+print("stops after 20 bits", dht.read(), dht.error(), dht.humidity(), dht.temperature())
+print("begin", dht.begin(mcu.pin("PC2"), dht.DHT22))
+print("line stuck low", dht.read(), dht.error())
+print("begin", dht.begin(mcu.pin("PC3"), dht.DHT22))
+t0 = mcu.millis()
+print("no sensor", dht.read(), dht.error())
+ms = mcu.elapsed(t0)
+print("no sensor took 1 s + 3 ms", ms >= 1003 && ms <= 1004)
+
+// ---- DHT11 ---------------------------------------------------------------------
+print("begin", dht.begin(mcu.pin("PB1"), dht.DHT11))
+t0 = mcu.millis()
+print("decode", dht.decode([0x35, 0x00, 0x18, 0x04, 0x51]), dht.humidity(), dht.temperature(), dht.error())
+print("decode range", dht.decode([101, 0, 0, 0, 101]), dht.error(), dht.decode([50, 10, 20, 0, 80]), dht.decode([50, 0, 61, 0, 111]), dht.decode([50, 0, 5, 0x81, 184]), dht.error())
+print("decode checksum", dht.decode([0x35, 0x00, 0x18, 0x04, 0x50]), dht.error())
+print("read", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+ms = mcu.elapsed(t0)
+print("first read 1 s after begin", ms >= 1023 && ms <= 1025)
+t0 = mcu.millis()
+print("read", dht.read(), dht.humidity(), dht.temperature(), dht.error())
+ms = mcu.elapsed(t0)
+print("next read 1 s later", ms >= 999 && ms <= 1001)
+// asked as a DHT22 (2 ms start), a DHT11 does not answer: it wants 18 ms
+print("begin", dht.begin(mcu.pin("PB1"), dht.DHT22))
+print("DHT11 as DHT22", dht.read(), dht.error())
+print("done")

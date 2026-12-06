@@ -1,0 +1,81 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { APDS9960, lux, colorTemperature } from "../sensors/apds9960.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x39, new RegisterDevice())
+    c.set(0x92, 0xAB)
+    // clear 3000, red 1000, green 1200, blue 800 (little-endian), proximity 137
+    c.set(0x94, [0xB8, 0x0B, 0xE8, 0x03, 0xB0, 0x04, 0x20, 0x03])
+    c.set(0x9C, 137)
+    return c
+}
+
+test("begin loads the defaults and powers on", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let s = new APDS9960(bus)
+    expect(s.begin()?).toBe(0xAB)
+    expect(c.writes).toEqual([
+        [0x80, 0x00], [0x81, 219], [0x83, 246], [0x8E, 0x87], [0x8D, 0x60], [0x8F, 0x09], [0x90, 0x01],
+        [0x80, 0x01]
+    ])
+    c.set(0x92, 0x00)
+    const [_, err] = s.begin()
+    expect(err.message).toBe("apds9960: unexpected id 0x00")
+    return nil
+})
+
+test("engines, gains and integration time", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let s = new APDS9960(bus)
+    s.begin()?
+    s.enableColor(true)?
+    expect(c.get(0x80)).toBe(0x03)
+    s.enableProximity(true)?
+    expect(c.get(0x80)).toBe(0x07)
+    s.enableColor(false)?
+    expect(c.get(0x80)).toBe(0x05)
+    s.power(false)?
+    expect(c.get(0x80)).toBe(0x04)
+
+    s.setColorGain(64)?
+    expect(c.get(0x8F)).toBe(0x0B)
+    s.setProximityGain(1)?
+    expect(c.get(0x8F)).toBe(0x03)
+    s.setLedDrive(12.5)?
+    expect(c.get(0x8F)).toBe(0xC3)
+    s.setLedDrive(50)?
+    s.setProximityGain(8)?
+    s.setColorGain(1)?
+    expect(c.get(0x8F)).toBe(0x4C)
+    const [_, err] = s.setColorGain(2)
+    expect(err).toBeError()
+
+    // 50 ms -> 18 cycles of 2.78 ms -> ATIME 238
+    expect(s.setIntegrationTime(50)?).toBeCloseTo(50.04, 1.0e-9)
+    expect(c.get(0x81)).toBe(238)
+    s.setIntegrationTime(10000)?
+    expect(c.get(0x81)).toBe(0)
+    return nil
+})
+
+test("colour, proximity and status", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let s = new APDS9960(bus)
+    s.begin()?
+    expect(s.colorReady()?).toBe(false)
+    c.set(0x93, 0x03)
+    expect(s.colorReady()?).toBe(true)
+    expect(s.proximityReady()?).toBe(true)
+    c.set(0x93, 0x01)
+    expect(s.proximityReady()?).toBe(false)
+    const col = s.color()?
+    expect(col).toEqual({ c: 3000, r: 1000, g: 1200, b: 800 })
+    expect(s.proximity()?).toBe(137)
+    expect(lux(col.r, col.g, col.b)).toBeCloseTo(983.856, 1.0e-6)
+    expect(colorTemperature(col.r, col.g, col.b)).toBeCloseTo(4526.278235928664, 1.0e-6)
+    return nil
+})

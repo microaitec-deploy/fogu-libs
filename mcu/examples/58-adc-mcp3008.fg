@@ -1,0 +1,33 @@
+// 58 - MCP3008: eight more analog inputs over SPI (the job of the Arduino
+// MCP3008 / MCP3XXX libraries). Reads a potentiometer on CH0 and, once a
+// second too, CH2 against CH3 (pseudo-differential: CH3 is the ground wire
+// of a sensor on CH2 and must stay within 100 mV of GND; tie CH2 and CH3 to
+// GND when nothing is connected there).
+// Wiring (Uno): MCP3008 pin 16 (VDD) and pin 15 (VREF) -> 5 V, pin 14 (AGND)
+// and pin 9 (DGND) -> GND, pin 13 (CLK) -> D13 (SCK), pin 12 (DOUT) -> D12
+// (MISO), pin 11 (DIN) -> D11 (MOSI), pin 10 (CS) -> D10; a potentiometer
+// between 5 V and GND with its wiper on pin 1 (CH0).
+// Other boards: only the pin names change (SCK / MOSI / MISO: Pico GP18 /
+// GP19 / GP16, ESP32-C3 GPIO4 / GPIO6 / GPIO5, ESP32 GPIO18 / GPIO23 / GPIO19,
+// STM32 PA5 / PA7 / PA6; any free pin for CS). On a 3.3 V board power VDD and
+// VREF from 3.3 V and give millivolts() 3300.
+// An MCP3208 (12 bits) is wired the same: begin(dev, mcp3008.MCP3208).
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import mcp3008 from "mcu/drivers/mcp3008"
+
+const VREF_MV: u16 = 5000
+
+const dev = mcu.spi({ cs: "D10", freq: 1000000 })
+mcp3008.begin(dev, mcp3008.MCP3008)
+
+loop {
+    const raw = mcp3008.read(0)
+    if raw < 0 {
+        print("no answer from the MCP3008 (check DOUT -> MISO and CS)")
+    } else {
+        print("CH0:", raw, "=", mcp3008.millivolts(raw, VREF_MV), "mV")
+        print("CH2 - CH3:", mcp3008.millivolts(mcp3008.difference(2, 3), VREF_MV), "mV")
+    }
+    mcu.delay(1s)
+}

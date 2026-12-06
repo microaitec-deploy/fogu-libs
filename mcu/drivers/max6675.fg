@@ -1,0 +1,100 @@
+// mcu/drivers/max6675 — Maxim MAX6675 K-thermocouple-to-digital converter
+// over SPI (read-only: SCK, CS and SO; nothing goes to MOSI).
+//
+//   import mcu from "mcu"
+//   import max6675 from "mcu/drivers/max6675"
+//
+//   const dev = mcu.spi({ cs: "D10", freq: 1000000 })
+//   if !max6675.begin(dev) { print("no MAX6675") }
+//   if max6675.read() {
+//       print(max6675.temperature())               // 2575 = 25.75 °C
+//   } else if max6675.open() {
+//       print("thermocouple not connected")
+//   }
+//
+// Units: hundredths of a degree Celsius, in steps of 0.25 °C, from 0 to
+// 1023.75 °C (the chip does not measure below 0 °C).
+//
+// SPI: mode 0, MSB first (the defaults of mcu.spi), at most 4.3 MHz, with a
+// chip select on the handle.
+//
+// Timing: a conversion takes up to 220 ms, and reading the chip stops the
+// one in progress and starts another. So read() waits until 220 ms have
+// passed since the read before (or since begin()): called in a tight loop it
+// returns about 4 values a second.
+//
+// Errors: the word must have its two fixed bits low (D15 and the device ID
+// D1); a data line that floats high (no chip) fails that. A data line stuck
+// low reads as 0 °C — the chip cannot be told from that. An open
+// thermocouple (D2 high) is a failed read with open() true; the chip only
+// detects it when the thermocouple's T- is grounded (datasheet).
+
+import mcu from "mcu"
+
+// 220 ms, and one more because millis() counts whole milliseconds
+const CONVERSION_MS = 221
+
+let dev: spi = nil
+let outRaw = 0
+let outOpen = false
+let last = 0
+
+// The 16 bits of the chip, or -1 when the fixed bits are not low. Starts a
+// new conversion on the chip.
+fn word(): int {
+    const d = dev.read(2)
+    last = mcu.millis()
+    if d.len() < 2 {
+        return -1
+    }
+    const w = (d[0] << 8) | d[1]
+    if (w & 0x8002) != 0 {
+        return -1
+    }
+    return w
+}
+
+// Temperature in 0.01 °C from the 16-bit word: bits 14..3, 0.25 °C each.
+export fn convert(w: int): int {
+    return ((w >> 3) & 0xFFF) * 25
+}
+
+// Selects the converter on `spiDev` and reads it once to see whether a
+// MAX6675 answers. False when the word read is not one a MAX6675 sends (no
+// chip, or its SO line not connected).
+export fn begin(spiDev: spi): bool {
+    dev = spiDev
+    outOpen = false
+    return word() >= 0
+}
+
+// Reads the temperature, after waiting for the conversion in progress (up
+// to 220 ms since the last read). False when the chip does not answer or
+// the thermocouple is open (see open()); the last good value stays.
+export fn read(): bool {
+    const since = mcu.elapsed(last)
+    if since >= 0 && since < CONVERSION_MS {
+        mcu.delayMs(CONVERSION_MS - since)
+    }
+    const w = word()
+    if w < 0 {
+        outOpen = false
+        return false
+    }
+    outOpen = (w & 0x04) != 0
+    if outOpen {
+        return false
+    }
+    outRaw = w
+    return true
+}
+
+// Temperature of the last good read(), in 0.01 °C (0..102375).
+export fn temperature(): int {
+    return convert(outRaw)
+}
+
+// Whether the last read() failed because the thermocouple input is open.
+export fn open(): bool {
+    return outOpen
+}

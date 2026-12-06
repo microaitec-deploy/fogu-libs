@@ -1,0 +1,29 @@
+# raw T 0x6666 = 26214: -45 + 175 * 26214 / 65535 = 25.00 °C; raw RH 0x8000: 100 * 32768 / 65535 = 50.00 %
+begin true
+read true 2500 5000
+# status 0x8010 = 32784
+status 32784 heater true true
+# raw T 0xBEEF = 48879: -45 + 175 * 48879 / 65535 = 85.52 °C; raw RH 0xFFFF: 100 %
+# (CRC of FF FF is 0xAC, of BE EF 0x92: datasheet §4.12)
+decode true 8552 10000
+ends -4500 13000 0 10000
+# raw T 0x2000 = 8192: -45 + 175 * 8192 / 65535 = -23.12 °C (-23.1246); raw RH 0: 0 %
+cold true -2312 0
+short false bad first crc false -2312
+bad crc true false -2312
+absent false false -1 false
+done
+[i2c] W 0x44: 30 A2
+[i2c] W 0x44: 24 00
+[i2c] R 0x44: 66 66 93 80 00 A2
+[i2c] W 0x44: F3 2D
+[i2c] R 0x44: 80 10 E1
+[i2c] W 0x44: 30 6D
+[i2c] W 0x44: 30 66
+[i2c] W 0x45: 30 A2
+[i2c] W 0x45: 24 00
+[i2c] R 0x45: 66 66 93 80 00 A3
+[i2c] NACK 0x46
+[i2c] NACK 0x46
+[i2c] NACK 0x46
+[i2c] NACK 0x46

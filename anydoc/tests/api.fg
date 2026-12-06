@@ -1,0 +1,81 @@
+// The rest of the API: bytes, detection, options, errors, assets, tasks.
+import anydoc from "../main.fg"
+import fs from "fogu:fs"
+import zip from "fogu:zip"
+import path from "fogu:path"
+
+// ---- bytes
+print(anydoc.convertBytes("a,b\n1,2\n", "csv")?)
+print(anydoc.convertBytes("x;y\n1;2\n", { filename: "data.csv" })?)
+print(anydoc.convertBytes("{\\rtf1\\ansi Hello \\b RTF\\b0 \\par}")?)
+// a buffer: a .docx read out of a zip archive
+const tmp = path.join(fs.tempDir(), "fogu-anydoc-api")
+fs.removeAll(tmp)
+fs.mkdir(tmp)?
+const archive = path.join(tmp, "docs.zip")
+zip.zip(archive, "fixtures/sample.docx")?
+const data = zip.read(archive, "sample.docx", { bytes: true })?
+print(typeof(data), anydoc.detectBytes(data))
+print(anydoc.convertBytes(data)?.split("\n")[0])
+
+// ---- detection and formats
+print(anydoc.detect("fixtures/sample.xlsx")?, anydoc.detect("fixtures/sample.csv")?, anydoc.detectBytes("a,b"), anydoc.detectBytes("a,b", "t.csv"))
+print(anydoc.formats().join(" "))
+print(anydoc.formatOf("Slides.PPTM"), anydoc.formatOf("notes.txt"), anydoc.supported("a/b.ods"), anydoc.supported("a.md"))
+for row in anydoc.formatTable() {
+    print(" ", row.format, row.extensions.join(","))
+}
+
+// ---- options: force the format
+print(anydoc.convert("fixtures/sample.csv", { format: "csv" })?.split("\n")[0])
+
+// ---- operational errors are values (err.cause.message says which)
+const [md1, e1] = anydoc.convert("fixtures/missing.docx")
+print(md1, e1.cause.message)
+const [_m2, e2] = anydoc.convert("fixtures/corrupt.docx")
+print(e2.cause.message, e2.message)
+const [_m3, e3] = anydoc.convertBytes("just some text")
+print(e3.cause.message, e3.message)
+const [_m4, e4] = anydoc.convertBytes("not a document", "docx")
+print(e4.cause.message)
+const [_m5, e5] = anydoc.convert("fixtures/sample.csv", { format: "md" })
+print(e5.cause.message)
+const [_m6, e6] = anydoc.convert("fixtures/sample.pdf", { format: "docx" })
+print(e6.cause.message)
+const [d7, e7] = anydoc.detect("fixtures/missing.pdf")
+print(d7, e7.cause.message)
+
+// ---- extract: Markdown + embedded assets
+const doc = anydoc.extract("fixtures/sample.docx")?
+print(doc.format, len(doc.assets), doc.assets[0].mediaType, doc.assets[0].origin, doc.assets[0].size, typeof(doc.assets[0].data))
+print(doc.assets[0].data.slice(1, 4).text())
+const saved = anydoc.extract("fixtures/sample.docx", { assetsDir: tmp })?
+print(path.basename(saved.assets[0].path), fs.isFile(saved.assets[0].path), saved.assets[0].has("data"))
+print(len(anydoc.extract("fixtures/sample.docx", { assets: false })?.assets))
+const pdf = anydoc.extract("fixtures/sample.pdf")?
+print(pdf.format, len(pdf.assets), pdf.markdown.trim())
+const fromBytes = anydoc.extractBytes(data, { filename: "report.docx", assetsDir: tmp })?
+print(path.basename(fromBytes.assets[0].path))
+
+// ---- concurrent conversions in fg tasks
+const done = chan(8)
+const names = ["sample.docx", "sample.odt", "sample.pptx", "sample.xlsx", "sample.epub", "sample.rtf", "sample.pdf", "sample.csv"]
+for n in names {
+    fg fn(f) {
+        const [md, err] = anydoc.convert("fixtures/" + f)
+        done <- [f, err == nil && len(md) > 0]
+    }(n)
+}
+let results = []
+for i in 0..len(names) {
+    const r = <-done
+    results.push(`${r[0]}=${r[1]}`)
+}
+print(results.sort().join(" "))
+print("pending", anydoc.pending())
+
+// ---- without cooperation (blocks this thread)
+anydoc.setCooperative(false)
+print(anydoc.cooperative(), anydoc.convert("fixtures/sample.rtf")?.split("\n")[0])
+anydoc.setCooperative(true)
+fs.removeAll(tmp)?

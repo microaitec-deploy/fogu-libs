@@ -1,0 +1,153 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { DS3231, decodeHour } from "../storage/ds3231.fg"
+
+fn setup() {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x68, new RegisterDevice())
+    return new DS3231(bus), chip
+}
+
+test("reads BCD time registers", (): error => {
+    const [rtc, chip] = setup()
+    // 2026-11-16 (Monday) 23:59:58
+    chip.set(0x00, [0x58, 0x59, 0x23, 0x01, 0x16, 0x11, 0x26])
+    expect(rtc.now()?).toEqual({ year: 2026, month: 11, day: 16, hour: 23, minute: 59, second: 58, weekday: 1 })
+    expect(rtc.unix()?).toBe(1794873598)
+    // century bit: 2105-02-03
+    chip.set(0x00, [0x00, 0x00, 0x00, 0x02, 0x03, 0x82, 0x05])
+    const dt = rtc.now()?
+    expect(dt.year).toBe(2105)
+    expect(dt.month).toBe(2)
+    return nil
+})
+
+test("12-hour registers are decoded", () => {
+    expect(decodeHour(0x23)).toBe(23)
+    expect(decodeHour(0x09)).toBe(9)
+    expect(decodeHour(0x40 + 0x12)).toBe(0)                // 12 AM
+    expect(decodeHour(0x40 + 0x20 + 0x12)).toBe(12)        // 12 PM
+    expect(decodeHour(0x40 + 0x20 + 0x07)).toBe(19)        // 7 PM
+    expect(decodeHour(0x40 + 0x11)).toBe(11)               // 11 AM
+})
+
+test("set writes BCD, weekday, century and clears OSF", (): error => {
+    const [rtc, chip] = setup()
+    chip.set(0x0F, 0x88)                                   // OSF + EN32kHz
+    expect(rtc.lostPower()?).toBe(true)
+    rtc.set({ year: 2024, month: 2, day: 29, hour: 7, minute: 5, second: 9 })?
+    // 2024-02-29 is a Thursday -> 4
+    expect(chip.regs.slice(0, 7)).toEqual([0x09, 0x05, 0x07, 0x04, 0x29, 0x02, 0x24])
+    expect(chip.get(0x0F)).toBe(0x08)
+    expect(rtc.lostPower()?).toBe(false)
+    rtc.set({ year: 2100, month: 12, day: 26, hour: 0, minute: 0, second: 0 })?     // a Sunday
+    expect(chip.regs.slice(3, 7)).toEqual([0x07, 0x26, 0x92, 0x00])
+    rtc.setUnix(1000000000)?
+    expect(chip.regs.slice(0, 7)).toEqual([0x40, 0x46, 0x01, 0x07, 0x09, 0x09, 0x01])
+    expect(rtc.unix()?).toBe(1000000000)
+    const [_, err] = rtc.set({ year: 2023, month: 2, day: 30, hour: 0, minute: 0, second: 0 })
+    expect(err).toBeError()
+    const [_2, err2] = rtc.set({ year: 1999, month: 1, day: 1 })
+    expect(err2).toBeError()
+    return nil
+})
+
+test("temperature: 0.25 degree steps, negative values", (): error => {
+    const [rtc, chip] = setup()
+    chip.set(0x11, [0x19, 0x40])
+    expect(rtc.temperature()?).toBe(25.25)
+    chip.set(0x11, [0x00, 0xC0])
+    expect(rtc.temperature()?).toBe(0.75)
+    chip.set(0x11, [0xFF, 0xC0])                           // -0.25
+    expect(rtc.temperature()?).toBe(-0.25)
+    chip.set(0x11, [0xE7, 0x00])                           // -25.0
+    expect(rtc.temperature()?).toBe(-25.0)
+    chip.set(0x0E, 0x1C)
+    rtc.convertTemperature()?
+    expect(chip.get(0x0E)).toBe(0x3C)
+    return nil
+})
+
+test("alarm 1 mask bits per mode", (): error => {
+    const [rtc, chip] = setup()
+    const at = { day: 15, hour: 6, minute: 30, second: 45 }
+    rtc.setAlarm1("everySecond")?
+    expect(chip.regs.slice(7, 11)).toEqual([0x80, 0x80, 0x80, 0x81])
+    rtc.setAlarm1("second", at)?
+    expect(chip.regs.slice(7, 11)).toEqual([0x45, 0xB0, 0x86, 0x95])
+    rtc.setAlarm1("minute", at)?
+    expect(chip.regs.slice(7, 11)).toEqual([0x45, 0x30, 0x86, 0x95])
+    rtc.setAlarm1("hour", at)?
+    expect(chip.regs.slice(7, 11)).toEqual([0x45, 0x30, 0x06, 0x95])
+    rtc.setAlarm1("date", at)?
+    expect(chip.regs.slice(7, 11)).toEqual([0x45, 0x30, 0x06, 0x15])
+    rtc.setAlarm1("day", { day: 3, hour: 6, minute: 30, second: 45 })?
+    expect(chip.regs.slice(7, 11)).toEqual([0x45, 0x30, 0x06, 0x43])
+    const [_, err] = rtc.setAlarm1("yearly", at)
+    expect(err).toBeError()
+    return nil
+})
+
+test("alarm 2 mask bits, flags and interrupt enable", (): error => {
+    const [rtc, chip] = setup()
+    rtc.setAlarm2("everyMinute")?
+    expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x80, 0x80, 0x81])
+    rtc.setAlarm2("minute", { minute: 15 })?
+    expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x15, 0x80, 0x81])
+    rtc.setAlarm2("hour", { hour: 22, minute: 15 })?
+    expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x15, 0x22, 0x81])
+    rtc.setAlarm2("date", { day: 31, hour: 22, minute: 15 })?
+    expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x15, 0x22, 0x31])
+    rtc.setAlarm2("day", { day: 7, hour: 22, minute: 15 })?
+    expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x15, 0x22, 0x47])
+
+    chip.set(0x0F, 0x03)                                   // both alarms fired
+    expect(rtc.alarmFired(1)?).toBe(true)
+    expect(rtc.alarmFired(2)?).toBe(true)
+    rtc.clearAlarm(1)?
+    expect(chip.get(0x0F)).toBe(0x02)
+    expect(rtc.alarmFired(1)?).toBe(false)
+    rtc.clearAlarm(2)?
+    expect(chip.get(0x0F)).toBe(0x00)
+
+    chip.set(0x0E, 0x18)                                   // RS2 RS1, INTCN = 0
+    rtc.enableAlarmInterrupt(2)?
+    expect(chip.get(0x0E)).toBe(0x1E)                      // + INTCN + A2IE
+    rtc.enableAlarmInterrupt(1)?
+    expect(chip.get(0x0E)).toBe(0x1F)
+    rtc.enableAlarmInterrupt(2, false)?
+    expect(chip.get(0x0E)).toBe(0x1D)
+    return nil
+})
+
+test("square wave, 32 kHz output, aging offset", (): error => {
+    const [rtc, chip] = setup()
+    chip.set(0x0E, 0x1C)                                   // power-on default
+    rtc.squareWave(1)?
+    expect(chip.get(0x0E)).toBe(0x00)
+    rtc.squareWave(4096)?
+    expect(chip.get(0x0E)).toBe(0x10)
+    rtc.squareWave(8192)?
+    expect(chip.get(0x0E)).toBe(0x18)
+    rtc.squareWave(0)?
+    expect(chip.get(0x0E)).toBe(0x1C)
+    const [_, err] = rtc.squareWave(50)
+    expect(err).toBeError()
+    chip.set(0x0F, 0x08)
+    rtc.enable32k(false)?
+    expect(chip.get(0x0F)).toBe(0x00)
+    rtc.enable32k(true)?
+    expect(chip.get(0x0F)).toBe(0x08)
+    rtc.setAgingOffset(-3)?
+    expect(chip.get(0x10)).toBe(0xFD)
+    expect(rtc.agingOffset()?).toBe(-3)
+    return nil
+})
+
+test("no chip on the bus", () => {
+    let rtc = new DS3231(new MockI2C())
+    const [_, err] = rtc.now()
+    expect(err).toBeError()
+    const [_2, err2] = rtc.temperature()
+    expect(err2).toBeError()
+})

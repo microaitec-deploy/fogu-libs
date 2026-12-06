@@ -1,0 +1,17 @@
+// The driver tests on the host as `fogu test` sees them: one test per
+// tests/drivers/NAME.fg that runs here (see harness.fg and run.fg).
+//
+//   fogu test tests/host          # from the library's folder
+import { test, expect } from "fogu:test"
+import { prepare, cleanup, names, runOne } from "./harness.fg"
+
+const ctx = prepare()?
+for name in names(ctx)? {
+    test(`driver ${name}`, () => {
+        const r = runOne(ctx, name)?
+        expect(r.diff).toEqual([])
+    })
+}
+test("clean up", () => {
+    cleanup(ctx)
+})

@@ -1,0 +1,55 @@
+# usSince: 1000 - 400; 5 - (-3); -5 - (-10); across the wrap: 10 µs up to 2147483647,
+# 1 to -2147483648, 5 more = 16; a gap of 2^32 - 1 cannot be held: 2147483647, twice
+usSince 600 8 5 16 2147483647 2147483647
+# 54² = 2916 <= 3000 < 3025; 46340² = 2147395600, 46341² is above 2^31
+isqrt 0 1 9 10 54 46339 46340 46340
+no begin false false false
+begin true 0
+1000/s true true 5
+3000/s true true 2 0
+# acceleration 100000 steps/s², speed 2000: sqrt(100000 * (2n + 1)) for n = 0, 1, 2, 3, 19:
+# sqrt(100000) = 316.2, sqrt(300000) = 547.7, sqrt(500000) = 707.1, sqrt(700000) = 836.7,
+# sqrt(3900000) = 1974.8; n = 20 gives 2024.8, limited to 2000
+ramp true true 316 547 707 836 1974 2000 2000 316
+move 6 true 8
+refused false false false false false false false false 8
+begin 2 true 0
+# target 10, moved to 6 at position 5 (ramp level 5): down a level per step to
+# rest at 10, then 4 steps back
+turned back 6 false
+moving true false false
+# stop() at position 14 with ramp level 8: 8 more steps
+stopped 22 false
+slower true
+arrived 82 true 1000 true
+disabled true true 85
+pulses true false false
+done
+# The mock's clock: a pin call and micros() take 2 µs and a delay exactly what
+# it asks. STEP is high for the 3 µs of the driver plus the call that ends it
+# (5 µs). After a step at clock reading t, STEP is low again at t + 7 and
+# tick() reads t + 9, t + 11, …: the step time, rounded up to a whole µs by
+# the driver, comes out 1 µs longer on the mock when it is even.
+# 5 steps at 1000 per second: 1000 µs asked, 1001 on the mock
+[a4988] 5 steps, position 5, interval 1001..1001 us, high >= 5 us, low >= 996 us
+[a4988] intervals: 1001 1001 1001 1001
+# 3 steps back at 3000 per second: 333.3 µs, rounded up to 334, 335 on the mock
+[a4988] 3 steps, position 2, interval 335..335 us, high >= 5 us, low >= 330 us
+[a4988] intervals: 335 335
+# 6 steps with the ramp: levels 1, 2, 3, 2, 1 → 1000000 / 547 = 1828.2 → 1829,
+# / 707 = 1414.4 → 1415, / 836 = 1196.2 → 1197
+[a4988] 6 steps, position 8, interval 1197..1829 us, high >= 5 us, low >= 1192 us
+[a4988] intervals: 1829 1415 1197 1415 1829
+# 10 steps forward and 4 back. Fastest at level 5: sqrt(1100000) = 1048 → 954.2 → 955 µs.
+# Longest at the turn: 1000000 / 316 = 3164.6 → 3165 µs of rest, plus 6 µs for DIR (the
+# write, the 2 µs of set-up, the new reading of the clock)
+[drv8825] 14 steps, position 6, interval 955..3171 us, high >= 5 us, low >= 950 us
+# 8 steps up, 8 down. Level 8: sqrt(1700000) = 1303 → 767.5 → 768 µs (769 on the mock); level 1: 1829
+[drv8825] 16 steps, position 22, interval 769..1829 us, high >= 5 us, low >= 764 us
+# 60 steps; fastest at level 12, before speed(1000): sqrt(2500000) = 1581 → 632.5 → 633 µs
+[drv8825] 60 steps, position 82, interval 633..1829 us, high >= 5 us, low >= 628 us
+# 3 pulses at 1000 per second (1001 on the mock: low 996) that the chip ignores
+[drv8825] 0 steps, position 82, high >= 5 us, low >= 996 us, 3 pulses while disabled
+# pulses(): 200 µs per step waited (3 high, 197 low) plus the two pin calls of
+# 2 µs: 204 µs from step to step, high 3 + 2, low 197 + 2
+[drv8825] 4 steps, position 78, interval 204..204 us, high >= 5 us, low >= 199 us

@@ -1,0 +1,98 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { MPU6050, rollPitch } from "../sensors/mpu6050.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x68, new RegisterDevice())
+    c.set(0x75, 0x68)
+    // accel 16384, -8192, 0 | temp -3400 | gyro 131, -262, 13100 (big-endian)
+    c.set(0x3B, [0x40, 0x00, 0xE0, 0x00, 0x00, 0x00, 0xF2, 0xB8, 0x00, 0x83, 0xFE, 0xFA, 0x33, 0x2C])
+    return c
+}
+
+test("begin wakes the chip and writes the range registers", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let imu = new MPU6050(bus)
+    expect(imu.begin(4, 500)?).toBe(0x68)
+    expect(c.writes).toEqual([[0x6B, 0x80], [0x6B, 0x01], [0x1C, 0x08], [0x1B, 0x08]])
+    imu.setAccelRange(16)?
+    imu.setGyroRange(2000)?
+    imu.setFilter(3)?
+    imu.setSampleRateDivider(9)?
+    imu.sleep(true)?
+    expect(c.get(0x1C)).toBe(0x18)
+    expect(c.get(0x1B)).toBe(0x18)
+    expect(c.get(0x1A)).toBe(3)
+    expect(c.get(0x19)).toBe(9)
+    expect(c.get(0x6B)).toBe(0x41)
+    const [_, err] = imu.setAccelRange(3)
+    expect(err).toBeError()
+    return nil
+})
+
+test("conversion at the default ranges", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let imu = new MPU6050(bus)
+    imu.begin()?
+    const raw = imu.readRaw()?
+    expect(raw).toEqual({ ax: 16384, ay: -8192, az: 0, temp: -3400, gx: 131, gy: -262, gz: 13100 })
+    const s = imu.read()?
+    expect(s.accel.x).toBeCloseTo(1.0, 1.0e-9)
+    expect(s.accel.y).toBeCloseTo(-0.5, 1.0e-9)
+    expect(s.accel.z).toBeCloseTo(0.0, 1.0e-9)
+    expect(s.gyro.x).toBeCloseTo(1.0, 1.0e-9)
+    expect(s.gyro.y).toBeCloseTo(-2.0, 1.0e-9)
+    expect(s.gyro.z).toBeCloseTo(100.0, 1.0e-9)
+    expect(s.temp).toBeCloseTo(26.53, 1.0e-9)
+    return nil
+})
+
+test("conversion at +-8 g / +-1000 dps", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let imu = new MPU6050(bus)
+    imu.begin(8, 1000)?
+    const s = imu.read()?
+    expect(s.accel.x).toBeCloseTo(4.0, 1.0e-9)
+    expect(s.gyro.z).toBeCloseTo(399.390243902439, 1.0e-9)     // 13100 / 32.8
+    return nil
+})
+
+test("calibration removes the static offsets", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    // accel 164, 0, 16384 (level, slightly off) | gyro 131, 0, -131
+    c.set(0x3B, [0x00, 0xA4, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x83, 0x00, 0x00, 0xFF, 0x7D])
+    let imu = new MPU6050(bus)
+    imu.begin()?
+    const off = imu.calibrate(10)?
+    expect(off.accel[0]).toBeCloseTo(0.010009765625, 1.0e-9)
+    expect(off.accel[2]).toBeCloseTo(0.0, 1.0e-9)
+    expect(off.gyro[0]).toBeCloseTo(1.0, 1.0e-9)
+    expect(off.gyro[2]).toBeCloseTo(-1.0, 1.0e-9)
+    const s = imu.read()?
+    expect(s.accel.x).toBeCloseTo(0.0, 1.0e-9)
+    expect(s.accel.z).toBeCloseTo(1.0, 1.0e-9)
+    expect(s.gyro.x).toBeCloseTo(0.0, 1.0e-9)
+    expect(s.gyro.z).toBeCloseTo(0.0, 1.0e-9)
+    return nil
+})
+
+test("wrong chip id and missing device", () => {
+    let bus = new MockI2C()
+    const [_, nack] = new MPU6050(bus).begin()
+    expect(nack).toBeError()
+    bus.attach(0x69, new RegisterDevice()).set(0x75, 0x12)
+    const [_2, err] = new MPU6050(bus, 0x69).begin()
+    expect(err.message).toBe("mpu6050: unexpected WHO_AM_I 0x12")
+})
+
+test("roll and pitch from gravity", () => {
+    expect(rollPitch(0, 0, 1).roll).toBeCloseTo(0.0, 1.0e-9)
+    expect(rollPitch(0, 1, 1).roll).toBeCloseTo(45.0, 1.0e-9)
+    expect(rollPitch(-1, 0, 1).pitch).toBeCloseTo(45.0, 1.0e-9)
+    expect(rollPitch(1, 0, 0).pitch).toBeCloseTo(-90.0, 1.0e-9)
+    expect(rollPitch(0.5, 0.5, 0.7071067811865476).pitch).toBeCloseTo(-30.0, 1.0e-9)
+})

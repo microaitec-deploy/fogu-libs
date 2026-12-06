@@ -1,0 +1,209 @@
+// mcu/drivers/lcd — HD44780 character displays (16 × 2, 20 × 4…) behind a
+// PCF8574 "I2C backpack".
+//
+//   import mcu from "mcu"
+//   import lcd from "mcu/drivers/lcd"
+//
+//   const bus = mcu.i2c()
+//   if !lcd.begin(bus, 0x27, 16, 2) { print("no LCD") }       // 0x3F with a PCF8574A backpack
+//   lcd.text(0, 0, "Hello")                // column, row, text
+//   lcd.text(0, 1, `T = ${21} C`)
+//
+// The backpack's wiring is the usual one: P0 = RS, P1 = R/W, P2 = E,
+// P3 = backlight, P4..P7 = D4..D7 (4-bit mode). Boards wired differently
+// (a few exist) do not work with this driver. Nor do the 16 × 1 displays
+// that are two halves of 8 characters inside (try them as 8 × 2: the right
+// half is row 1).
+//
+// The display takes 5 V; on a 3.3 V board power the backpack from 5 V and
+// put a level shifter on SDA / SCL (or remove the backpack's pull-ups to 5 V
+// and pull up to 3.3 V instead — at 5 V the PCF8574 wants 0.7 × 5 = 3.5 V for
+// a high, so 3.3 V is out of its specification and may or may not work). Turn the backpack's trimmer until the characters show.
+//
+// Timing: the driver waits where the HD44780 datasheet asks for milliseconds
+// (power-up, the first steps of the initialization, clear). The 37 µs of
+// every other instruction pass by themselves, as the PCF8574 is a 100 kHz
+// I2C chip and one byte takes 90 µs on such a bus; do not run this bus
+// faster than 400 kHz.
+//
+// One display at a time (begin() selects it).
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x27
+export const ADDRESS_A = 0x3F
+
+const RS = 0x01
+const EN = 0x04
+
+let bus: i2c = nil
+let addr: uint8 = 0x27
+let cols: uint8 = 16
+let lines: uint8 = 2
+let light: uint8 = 0x08
+// display on/off control: display on, cursor off, blink off
+let control: uint8 = 0x0C
+
+// The upper four bits of `v` to D4..D7 with an E pulse. Three bytes: RS and
+// the data with E low, E high, E low — RS has to be there before E rises
+// (the datasheet's address set-up time), the chip takes the data when E falls.
+fn nibble(v: int, rs: int): bool {
+    const b = (v & 0xF0) | rs | light
+    return bus.write(addr, [b, b | EN, b])
+}
+
+// A whole byte, upper half first: six bytes on the bus, in one transfer.
+fn send(v: int, rs: int): bool {
+    const hi = (v & 0xF0) | rs | light
+    const lo = ((v << 4) & 0xF0) | rs | light
+    return bus.write(addr, [hi, hi | EN, hi, lo, lo | EN, lo])
+}
+
+fn command(v: int): bool {
+    return send(v, 0)
+}
+
+// Selects the display on `i2cBus` at `address`, with `columns` × `rows`
+// characters (16 × 2, 20 × 4, 16 × 4, 8 × 2…), initializes it in 4-bit mode
+// (datasheet figure 24), clears it and switches the backlight on. Takes
+// about 60 ms. False when nothing answers there, or for a size the chip's
+// memory does not hold: 1..4 rows, up to 40 columns with 1 or 2 rows and up
+// to 20 with 3 or 4.
+export fn begin(i2cBus: i2c, address: int, columns: int, rows: int): bool {
+    if rows < 1 || rows > 4 || columns < 1 || columns > 40 || (rows > 2 && columns > 20) {
+        return false
+    }
+    bus = i2cBus
+    addr = address
+    cols = columns
+    lines = rows
+    light = 0x08
+    control = 0x0C
+    if !bus.write(addr, [light]) {
+        return false
+    }
+    // more than 40 ms after power-up; then "8-bit mode" three times, whatever state it
+    // was in: more than 4.1 ms after the first, more than 100 µs after the second
+    mcu.delay(50ms)
+    if !nibble(0x30, 0) {
+        return false
+    }
+    mcu.delay(5ms)
+    if !nibble(0x30, 0) {
+        return false
+    }
+    mcu.delay(1ms)
+    // then 4-bit mode; function set: 4 bits, 5 × 8 dots, "2 lines" (also for 4 rows; "1 line"
+    // for a display of one row); display off; clear; left to right; display on
+    let functionSet = 0x28
+    if rows == 1 {
+        functionSet = 0x20
+    }
+    if !nibble(0x30, 0) || !nibble(0x20, 0) || !command(functionSet) || !command(0x08) || !clear() || !command(0x06) {
+        return false
+    }
+    return command(control)
+}
+
+// Erases the display and moves to its first position (takes 2 ms: the
+// instruction itself needs 1.52 ms).
+export fn clear(): bool {
+    if !command(0x01) {
+        return false
+    }
+    mcu.delay(2ms)
+    return true
+}
+
+// Moves the write position to column `col` (0-based) of row `row`.
+export fn cursor(col: int, row: int): bool {
+    if col < 0 || col >= cols || row < 0 || row >= lines {
+        return false
+    }
+    // rows 2 and 3 of a 4-line display continue rows 0 and 1 in the display's memory
+    let at = col
+    if row == 1 || row == 3 {
+        at += 0x40
+    }
+    if row >= 2 {
+        at += cols
+    }
+    return command(0x80 | at)
+}
+
+// Writes `s` at the write position, which moves on.
+export fn write(s: str): bool {
+    for c in s.bytes() {
+        if !send(c, RS) {
+            return false
+        }
+    }
+    return true
+}
+
+// Writes `s` from column `col` of row `row`; what does not fit on the row is cut off.
+export fn text(col: int, row: int, s: str): bool {
+    if !cursor(col, row) {
+        return false
+    }
+    let left = cols - col
+    for c in s.bytes() {
+        if left <= 0 {
+            break
+        }
+        if !send(c, RS) {
+            return false
+        }
+        left -= 1
+    }
+    return true
+}
+
+// The backlight, on (the default) or off.
+export fn backlight(on: bool): bool {
+    if on {
+        light = 0x08
+    } else {
+        light = 0
+    }
+    return bus.write(addr, [light])
+}
+
+// Shows or hides the text (it is kept), the underline cursor and the blinking block.
+export fn show(text: bool, underline: bool, blink: bool): bool {
+    control = 0x08
+    if text {
+        control = control | 0x04
+    }
+    if underline {
+        control = control | 0x02
+    }
+    if blink {
+        control = control | 0x01
+    }
+    return command(control)
+}
+
+// Defines the character with code `slot` (0..7) from 8 rows of 5 bits (bit 4
+// is the left pixel): lcd.createChar(0, [0x04, 0x0E, 0x0E, 0x0E, 0x1F, 0x00, 0x04, 0x00]).
+// Show it with lcd.writeCode(0). The write position must be set again afterwards.
+export fn createChar(slot: int, rows: bytes): bool {
+    if slot < 0 || slot > 7 || rows.len() != 8 {
+        return false
+    }
+    if !command(0x40 | (slot << 3)) {
+        return false
+    }
+    for r in rows {
+        if !send(r & 0x1F, RS) {
+            return false
+        }
+    }
+    return true
+}
+
+// Writes the character with code `code` (0..255) at the write position:
+// the eight of createChar (0..7), or one of the display's own table (0xDF is °).
+export fn writeCode(code: int): bool {
+    return send(code & 0xFF, RS)
+}

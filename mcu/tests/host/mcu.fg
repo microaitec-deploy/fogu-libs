@@ -1,0 +1,549 @@
+// tests/host/mcu — a simulated `mcu` module for the host: what a driver test
+// imports as "mcu" when it runs in the Fogu interpreter instead of on a chip
+// (tests/host/run.fg sets that up). It has the part of the mcu API the
+// drivers use — pins, I2C, SPI, PWM, time — on a virtual clock, wired to the
+// simulated devices of the scenario file named by $MCU_SCENARIO.
+//
+// It is a model, not the runtime: ints have 64 bits here (the chip stops at a
+// 32-bit overflow), and time passes only inside mcu calls — a pin operation
+// or a micros() takes 2 µs, an I2C byte 100 µs, an SPI byte 8 bits of its
+// clock, and a delay takes exactly what it asks for.
+import core from "./sim_core.fg"
+import i2cSim from "./sim_i2c.fg"
+import spiSim from "./sim_spi.fg"
+import gpioSim from "./sim_gpio.fg"
+
+const PIN_US = 2
+const I2C_BYTE_US = 100
+
+let scenario = {}
+const scenarioFile = Fogu.env.MCU_SCENARIO
+if scenarioFile != nil && scenarioFile != "" && scenarioFile != "-" {
+    scenario = Fogu.file(scenarioFile).json()?
+}
+i2cSim.load(scenario)
+spiSim.load(scenario)
+gpioSim.load(scenario)
+
+// ---- time -------------------------------------------------------------------
+
+export fn delay(d) {
+    core.advance(int(d / 1ms) * 1000)
+}
+
+export fn delayMs(n) {
+    core.advance(n * 1000)
+}
+
+export fn delayUs(n) {
+    core.advance(n)
+}
+
+export fn delayMicros(n) {
+    core.advance(n)
+}
+
+export fn millis() {
+    core.advance(PIN_US)
+    return core.now() / 1000
+}
+
+export fn micros() {
+    core.advance(PIN_US)
+    return core.now()
+}
+
+export fn elapsed(since) {
+    return core.now() / 1000 - since
+}
+
+export fn poll() {
+    core.advance(1)
+}
+
+// mcu.critical(f): f with the interrupts masked. Here nothing interrupts.
+export fn critical(f) {
+    f()
+}
+
+fn arm(periodUs, handler) {
+    core.at(core.now() + periodUs, () => {
+        handler()
+        arm(periodUs, handler)
+    })
+}
+
+// mcu.every(period, handler): the handler runs while the program waits.
+export fn every(period, handler) {
+    arm(int(period / 1ms) * 1000, handler)
+}
+
+// ---- pins -------------------------------------------------------------------
+
+struct Pin {
+    n = 0
+    name = ""
+    last = false
+
+    new(name) {
+        this.name = name
+        this.n = core.pinNumber(name)
+    }
+
+    fn output() {
+        core.advance(PIN_US)
+        core.setPin(this.n, "out", nil)
+        return this
+    }
+
+    fn input() {
+        core.advance(PIN_US)
+        core.setPin(this.n, "in", nil)
+        return this
+    }
+
+    fn inputPullUp() {
+        core.advance(PIN_US)
+        core.setPin(this.n, "pullup", nil)
+        return this
+    }
+
+    fn inputPullDown() {
+        core.advance(PIN_US)
+        core.setPin(this.n, "pulldown", nil)
+        return this
+    }
+
+    fn high() {
+        core.advance(PIN_US)
+        core.setPin(this.n, nil, true)
+    }
+
+    fn low() {
+        core.advance(PIN_US)
+        core.setPin(this.n, nil, false)
+    }
+
+    fn write(level) {
+        core.advance(PIN_US)
+        core.setPin(this.n, nil, level)
+    }
+
+    fn toggle() {
+        core.advance(PIN_US)
+        core.setPin(this.n, nil, !core.readPin(this.n))
+    }
+
+    fn read() {
+        core.advance(PIN_US)
+        return core.readPin(this.n)
+    }
+
+    // The handlers run when a simulated device changes the pin, which happens
+    // while the program is inside an mcu call (a delay, a poll, a pin read).
+    fn onChange(handler, opts = nil) {
+        core.onInput(this.n, (level) => { handler() })
+    }
+
+    fn onEdge(mode, handler, opts = nil) {
+        core.onInput(this.n, (level) => {
+            if mode == "both" || (mode == "rising") == level {
+                handler()
+            }
+        })
+    }
+
+    fn onInterrupt(mode, handler, opts = nil) {
+        core.onInput(this.n, (level) => {
+            if mode == "change" || (mode == "rising") == level {
+                handler()
+            }
+        })
+    }
+
+    fn onPress(handler, opts = nil) {
+        core.setPin(this.n, "pullup", nil)
+        core.onInput(this.n, (level) => {
+            if !level {
+                handler()
+            }
+        })
+    }
+
+    fn onRelease(handler, opts = nil) {
+        core.setPin(this.n, "pullup", nil)
+        core.onInput(this.n, (level) => {
+            if level {
+                handler()
+            }
+        })
+    }
+
+    // pin.onClick(h, { debounce: 20ms }): a button to GND (the pin gets a
+    // pull-up) was pressed and released. Debounced as the runtime does it: a
+    // change counts when the last accepted one is at least `debounce` old;
+    // changes before that are bounce, and the level is looked at again when
+    // that time is over.
+    fn onClick(handler, opts = nil) {
+        const n = this.n
+        core.setPin(n, "pullup", nil)
+        let quiet = 20000
+        if opts != nil && opts.debounce != nil {
+            quiet = int(opts.debounce / 1ms) * 1000
+        }
+        let st = { level: core.readPin(n), since: -quiet }
+        const accept = (l) => {
+            st.since = core.now()
+            if l != st.level {
+                st.level = l
+                if l {
+                    handler()
+                }
+            }
+        }
+        core.onInput(n, (level) => {
+            if core.now() - st.since < quiet {
+                core.at(st.since + quiet, () => {
+                    const r = core.readPin(n)
+                    if r != st.level {
+                        accept(r)
+                    }
+                })
+                return
+            }
+            accept(level)
+        })
+    }
+}
+
+export fn pin(name) {
+    return new Pin(name)
+}
+
+export fn led() {
+    return new Pin("LED13")
+}
+
+export fn button() {
+    return new Pin("BUTTON2")
+}
+
+// ---- I2C --------------------------------------------------------------------
+
+struct I2c {
+    hz = 100000
+
+    new(opts) {
+        if opts != nil && opts.freq != nil {
+            this.hz = opts.freq
+        }
+    }
+
+    fn write(addr, data) {
+        core.advance(I2C_BYTE_US)
+        if !i2cSim.connect(addr, true) {
+            i2cSim.stop()
+            return false
+        }
+        for b in data {
+            core.advance(I2C_BYTE_US)
+            i2cSim.write(b)
+        }
+        i2cSim.stop()
+        return true
+    }
+
+    fn read(addr, n) {
+        const out = bytes(0)
+        core.advance(I2C_BYTE_US)
+        if !i2cSim.connect(addr, false) {
+            i2cSim.stop()
+            return out
+        }
+        for i in 0..n {
+            core.advance(I2C_BYTE_US)
+            out.push(i2cSim.read())
+        }
+        i2cSim.stop()
+        return out
+    }
+
+    fn writeRead(addr, data, n) {
+        const out = bytes(0)
+        core.advance(I2C_BYTE_US)
+        if !i2cSim.connect(addr, true) {
+            i2cSim.stop()
+            return out
+        }
+        for b in data {
+            core.advance(I2C_BYTE_US)
+            i2cSim.write(b)
+        }
+        core.advance(I2C_BYTE_US)
+        i2cSim.connect(addr, false)
+        for i in 0..n {
+            core.advance(I2C_BYTE_US)
+            out.push(i2cSim.read())
+        }
+        i2cSim.stop()
+        return out
+    }
+
+    fn probe(addr) {
+        core.advance(I2C_BYTE_US)
+        const ok = i2cSim.connect(addr, true)
+        i2cSim.stop()
+        return ok
+    }
+}
+
+export fn i2c(opts = nil) {
+    return new I2c(opts)
+}
+
+// ---- SPI --------------------------------------------------------------------
+
+struct Spi {
+    cs = -1
+    csName = ""
+    hz = 1000000
+    md = 0
+    dev = nil
+    held = false
+    sent = nil
+    got = nil
+
+    new(opts) {
+        if opts != nil {
+            if opts.cs != nil {
+                if typeof(opts.cs) == "str" {
+                    this.csName = opts.cs
+                } else {
+                    this.csName = opts.cs.name
+                }
+                this.cs = core.pinNumber(this.csName)
+                core.setPin(this.cs, "out", true)
+            }
+            this.hz = opts.freq ?? 1000000
+            this.md = opts.mode ?? 0
+        }
+        this.dev = spiSim.device(this.cs)
+        this.sent = []
+        this.got = []
+    }
+
+    fn open() {
+        if this.held {
+            return
+        }
+        if this.cs >= 0 {
+            core.setPin(this.cs, nil, false)
+        }
+        if this.dev != nil {
+            this.dev.begin()
+        }
+    }
+
+    fn close() {
+        if this.held {
+            return
+        }
+        if this.dev != nil {
+            this.dev.end()
+        }
+        if this.cs >= 0 {
+            core.setPin(this.cs, nil, true)
+        }
+        if scenario.log == true && spiSim.logs(this.cs) {
+            let who = ""
+            if this.csName != "" {
+                who = " " + this.csName + ":"
+            }
+            core.logBus(`[spi]${who}${core.hexList(this.sent)} ->${core.hexList(this.got)}`)
+        }
+        this.sent = []
+        this.got = []
+    }
+
+    // One byte out and one in. Without a device on this chip select the data
+    // line floats: the mock reads 0xFF.
+    fn one(b) {
+        core.advance(8 * 1000000 / this.hz)
+        let r = 0xFF
+        if this.dev != nil {
+            r = this.dev.xfer(b)
+        }
+        this.sent.push(b)
+        this.got.push(r)
+        return r
+    }
+
+    // s.select() / s.deselect() of the mcu API: `select` is a keyword in the
+    // interpreter, so prep.fg renames the calls to these two.
+    fn selectChip() {
+        this.open()
+        this.held = true
+    }
+
+    fn deselectChip() {
+        this.held = false
+        this.close()
+    }
+
+    fn transfer(data) {
+        const out = bytes(0)
+        this.open()
+        for b in data {
+            out.push(this.one(b))
+        }
+        this.close()
+        return out
+    }
+
+    fn write(data) {
+        this.open()
+        for b in data {
+            this.one(b)
+        }
+        this.close()
+    }
+
+    fn read(n, fill = 0) {
+        const out = bytes(0)
+        this.open()
+        for i in 0..n {
+            out.push(this.one(fill))
+        }
+        this.close()
+        return out
+    }
+
+    fn writeRead(cmd, n, fill = 0) {
+        const out = bytes(0)
+        this.open()
+        for b in cmd {
+            this.one(b)
+        }
+        for i in 0..n {
+            out.push(this.one(fill))
+        }
+        this.close()
+        return out
+    }
+
+    fn transferByte(b) {
+        this.open()
+        const r = this.one(b)
+        this.close()
+        return r
+    }
+
+    fn freq() {
+        return this.hz
+    }
+
+    fn mode() {
+        return this.md
+    }
+}
+
+export fn spi(opts = nil) {
+    return new Spi(opts)
+}
+
+// ---- PWM --------------------------------------------------------------------
+// Every change of the duty is a line of the log: the frequency, the duty in
+// 1/10000 and the time the output is high in each period.
+
+struct Pwm {
+    name = ""
+    hz = 1000
+
+    new(pin, opts) {
+        if typeof(pin) == "str" {
+            this.name = pin
+        } else {
+            this.name = pin.name
+        }
+        if opts != nil && opts.freq != nil {
+            this.hz = opts.freq
+        }
+    }
+
+    fn dutyFine(d) {
+        core.advance(PIN_US)
+        core.logBus(`[pwm] ${this.name} ${this.hz} Hz: ${d}/10000 = ${d * (1000000 / this.hz) / 10000} us`)
+    }
+
+    fn duty(percent) {
+        this.dutyFine(percent * 100)
+    }
+
+    fn off() {
+        core.advance(PIN_US)
+        core.logBus(`[pwm] ${this.name} off`)
+    }
+}
+
+export fn pwm(pin, opts = nil) {
+    return new Pwm(pin, opts)
+}
+
+// ---- bytes, tables, checksums -----------------------------------------------
+
+fn zeros(n) {
+    return bytes(n)
+}
+
+// mcu.table([...]): constant bytes. tests/host/prep.fg turns `T.slice(a, n)`
+// of a table into mcu.tableSlice(T, a, n): n bytes from position a.
+export fn table(data) {
+    return data
+}
+
+export fn tableSlice(t, start, count) {
+    return t.slice(start, start + count)
+}
+
+// The Modbus RTU CRC (polynomial 0xA001, initial 0xFFFF).
+export fn crc16(data) {
+    let crc = 0xFFFF
+    for b in data {
+        crc = crc ^ b
+        for k in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xA001
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return crc
+}
+
+export { zeros as bytes }
+
+// ---- the end of a test --------------------------------------------------------
+
+// Prints the logs, as the emulator runners do after the program's output: the
+// bus transfers, what the displays show, what the devices on pins noticed.
+export fn simReport() {
+    if scenario.log != true {
+        return
+    }
+    for l in core.busLines() {
+        print(l)
+    }
+    for l in i2cSim.pictures() {
+        print(l)
+    }
+    for l in spiSim.pictures() {
+        print(l)
+    }
+    for l in gpioSim.pictures() {
+        print(l)
+    }
+    for l in core.deviceLines() {
+        print(l)
+    }
+}

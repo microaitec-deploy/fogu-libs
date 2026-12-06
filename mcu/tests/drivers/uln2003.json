@@ -1,0 +1,6 @@
+{
+  "gpio": [
+    { "kind": "uln2003", "in1": "PB0", "in2": "PB1", "in3": "PB2", "in4": "PB3" }
+  ],
+  "log": true
+}

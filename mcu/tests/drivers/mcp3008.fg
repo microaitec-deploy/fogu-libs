@@ -1,0 +1,36 @@
+// Driver test: MCP3008, MCP3208 and MCP3004 on simulated converters
+// (mcp3008.json) that follow the frame bit by bit — start bit, four
+// configuration bits, a sample clock, a null bit, the result — and give a 1
+// wherever the real output is high impedance.
+// boards: host
+// not on: bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import mcp3008 from "mcu/drivers/mcp3008"
+
+const adc10 = mcu.spi({ cs: "PB2" })
+print("bad chip", mcp3008.begin(adc10, 3002))
+print("begin", mcp3008.begin(adc10, mcp3008.MCP3008), mcp3008.bits(), mcp3008.channels())
+print("single", mcp3008.read(0), mcp3008.read(1), mcp3008.read(2), mcp3008.read(7))
+print("differential", mcp3008.difference(2, 3), mcp3008.difference(3, 2), mcp3008.difference(5, 4))
+print("refused", mcp3008.read(8), mcp3008.read(-1), mcp3008.difference(0, 2), mcp3008.difference(0, 0), mcp3008.difference(8, 9), mcp3008.difference(-1, 0))
+print("mV", mcp3008.millivolts(512, 5000), mcp3008.millivolts(1023, 3300), mcp3008.millivolts(-1, 5000))
+// arguments whose product could overflow 32 bits are refused
+print("mV refused", mcp3008.millivolts(4096, 5000), mcp3008.millivolts(1023, 5501), mcp3008.millivolts(1023, -1))
+
+const adc12 = mcu.spi({ cs: "PB1" })
+print("12 bits", mcp3008.begin(adc12, mcp3008.MCP3208), mcp3008.bits(), mcp3008.channels())
+print("single", mcp3008.read(1), mcp3008.read(2), mcp3008.read(7), mcp3008.read(0))
+print("differential", mcp3008.difference(4, 5), mcp3008.difference(1, 0))
+print("mV", mcp3008.millivolts(2048, 3300), mcp3008.millivolts(4095, 5500))
+
+const adc4 = mcu.spi({ cs: "PB0" })
+print("4 inputs", mcp3008.begin(adc4, mcp3008.MCP3004), mcp3008.bits(), mcp3008.channels())
+print("single", mcp3008.read(3), mcp3008.read(4))
+print("differential", mcp3008.difference(2, 3), mcp3008.difference(3, 2), mcp3008.difference(4, 5))
+print("3204", mcp3008.begin(adc4, mcp3008.MCP3204), mcp3008.bits(), mcp3008.channels())
+
+// no chip on this chip select: the data line reads high, the null bit is not low
+const none = mcu.spi({ cs: "PC0" })
+print("absent", mcp3008.begin(none, mcp3008.MCP3008), mcp3008.read(0), mcp3008.difference(0, 1))
+print("absent 12", mcp3008.begin(none, mcp3008.MCP3208), mcp3008.read(0))
+print("done")

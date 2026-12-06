@@ -1,0 +1,30 @@
+// 10 — List the GPIO chips and lines, like `gpioinfo` (which lines exist,
+// their names, and which are in use and by whom).
+//
+//   fogu examples/10-list-lines.fg              on a Raspberry Pi / any Linux board
+//   FOGU_GPIO_MOCK=1 fogu examples/10-list-lines.fg  the simulated chip
+import gpio from "gpio"
+
+const info = gpio.info()
+print(`backend: ${info.backend}  board: ${info.model ?? "unknown"}  ${info.os}/${info.arch}`)
+// (no `const [chips, err] = …` here: that would destructure the list itself)
+const chips = gpio.chips()?
+for c in chips {
+    print(`${c.name} [${c.label}] ${c.lines} lines`)
+}
+fn pad(s, n) {
+    let out = s
+    while len(out) < n {
+        out += " "
+    }
+    return out
+}
+
+for l in gpio.lines()? {
+    let state = "unused"
+    if l.used {
+        state = `used by "${l.consumer}" (${l.direction})`
+    }
+    print(pad(`  ${l.chip}:${l.offset}`, 16), pad(l.name, 14), state)
+}
+print("header pin 11 is GPIO", gpio.physical(11))

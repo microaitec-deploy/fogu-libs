@@ -1,0 +1,39 @@
+// 64 - DHT22 / AM2302 (or DHT11): temperature and humidity from the cheap
+// one-pin sensors, every few seconds (the job of the Arduino DHT library).
+// Wiring (Uno): sensor pin 1 (VCC) -> 5 V, pin 2 (DATA) -> D4, pin 4 (GND)
+// -> GND, and a 10 kOhm resistor from DATA to VCC (the three-pin modules
+// have it on board). Pin 3 stays open.
+// Other boards: only the pin name changes (Pico "GP4", STM32 "PA4", ESP
+// "GPIO4"); power the sensor from 3.3 V there, so that DATA is pulled up to
+// 3.3 V.
+// The bits are told apart by timing the pin from the program (see the
+// driver's header): keep this program free of event handlers (mcu.every,
+// onPress) and tasks on the Uno, where the margin is small. A failed read
+// is reported, never a guessed value.
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import dht from "mcu/drivers/dht"
+
+dht.begin(mcu.pin("D4"), dht.DHT22)       // dht.DHT11 for the blue one
+
+loop {
+    // read() waits by itself for the sensor's minimum interval (2 s; DHT11: 1 s)
+    if dht.read() {
+        const t = dht.temperature()       // 0.1 °C: 351 is 35.1 °C, -101 is -10.1 °C
+        const h = dht.humidity()          // 0.1 %:  652 is 65.2 %
+        let sign = ""
+        let a = t
+        if t < 0 {
+            sign = "-"
+            a = -t
+        }
+        print(`${sign}${a / 10}.${a % 10} C, ${h / 10}.${h % 10} %`)
+    } else if dht.error() == dht.NO_RESPONSE {
+        print("no answer: is the sensor connected, with its pull-up?")
+    } else if dht.error() == dht.CHECKSUM {
+        print("bad checksum: a disturbed frame (long wire? handlers running?)")
+    } else {
+        print("read failed, error", dht.error())
+    }
+    mcu.delay(3s)
+}

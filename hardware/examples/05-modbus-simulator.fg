@@ -1,0 +1,35 @@
+// 05 — A Modbus TCP slave (server) that simulates a small device: a temperature
+// in holding registers 0-1 (float), a counter in register 2, and a "pump" coil
+// that clients can switch. Point any Modbus tool (or example 06/09) at it.
+//
+//   fogu 05-modbus-simulator.fg            runs until Ctrl+C
+//   fogu 05-modbus-simulator.fg 5          stops after 5 seconds
+//
+// Port 1502 is used because ports below 1024 (the standard 502) need root.
+import modbus from "hardware/modbus"
+import time from "fogu:time"
+
+const srv = modbus.server("0.0.0.0:1502", { unit: 1 })?
+print(`Modbus TCP simulator on port ${srv.port} (unit 1)`)
+
+let seconds = -1
+if len(Fogu.args) > 0 {
+    seconds = int(Fogu.args[0])
+}
+
+let tick = 0
+while seconds < 0 || tick < seconds {
+    // The server answers clients on its own threads from these tables;
+    // the program only updates them.
+    const temp = 20.0 + float(tick % 10) * 0.5
+    srv.setHolding(0, modbus.fromFloat(temp))
+    srv.setHolding(2, [tick])
+    // What clients wrote since the last call:
+    for c in srv.changes() {
+        print(`client wrote ${c.table}[${c.address}] = ${c.values}`)
+    }
+    tick += 1
+    time.delay(1s)
+}
+srv.close()
+print("simulator stopped")

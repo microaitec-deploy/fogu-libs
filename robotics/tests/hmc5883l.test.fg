@@ -1,0 +1,57 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { HMC5883L } from "../sensors/hmc5883l.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x1E, new RegisterDevice())
+    c.set(0x0A, "H43")
+    // X = 1090, Z = -545, Y = 1090 (register order X, Z, Y; big-endian)
+    c.set(0x03, [0x04, 0x42, 0xFD, 0xDF, 0x04, 0x42])
+    return c
+}
+
+test("begin: id, configuration A/B, continuous mode", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let mag = new HMC5883L(bus)
+    mag.begin()?
+    expect(c.writes).toEqual([[0x00, 0x70], [0x01, 0x20], [0x02, 0x00]])
+    mag.configure(1, 75)?
+    expect(c.get(0x00)).toBe(0x18)
+    mag.setGain(7)?
+    expect(c.get(0x01)).toBe(0xE0)
+    expect(mag.lsbPerGauss).toBe(230.0)
+    expect(mag.rangeOf(7)).toBe(8.1)
+    const [_, err] = mag.setGain(8)
+    expect(err).toBeError()
+    return nil
+})
+
+test("gauss readings and heading", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let mag = new HMC5883L(bus)
+    mag.begin()?
+    expect(mag.readRaw()?).toEqual({ x: 1090, y: 1090, z: -545 })
+    const m = mag.read()?
+    expect(m.x).toBeCloseTo(1.0, 1.0e-9)
+    expect(m.y).toBeCloseTo(1.0, 1.0e-9)
+    expect(m.z).toBeCloseTo(-0.5, 1.0e-9)
+    expect(mag.heading()?).toBeCloseTo(45.0, 1.0e-9)
+    expect(mag.heading(-50.0)?).toBeCloseTo(355.0, 1.0e-9)
+    return nil
+})
+
+test("overflow and wrong id are errors", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let mag = new HMC5883L(bus)
+    mag.begin()?
+    c.set(0x03, [0xF0, 0x00])
+    const [_, err] = mag.read()
+    expect(err.message).toBe("hmc5883l: measurement overflow")
+    c.set(0x0A, "XYZ")
+    const [_2, idErr] = mag.begin()
+    expect(idErr).toBeError()
+    return nil
+})

@@ -1,0 +1,56 @@
+
+// 28. The board as a USB keyboard and mouse (the Pico through its USB port
+// — a composite device with the console —, the STM32F4 Black Pill through
+// PA11 / PA12), as a self-test: both devices exist, the host configures the
+// device within 5 s (else `skip`), the mouse sends a report that moves it
+// by nothing, the keyboard releases all keys (a report too). Nothing is
+// typed by itself: pressing the board's button types a line and draws a
+// small square with the mouse, so the user decides where the text goes.
+// Prints `ok …` / `FAIL …` / `skip …` lines and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/28-usb-keyboard-mouse.fg --board pico
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const kb = mcu.usb.keyboard()
+const mouse = mcu.usb.mouse()
+const button = mcu.button().inputPullUp()
+check("keyboard and mouse created", true)
+
+const t0 = mcu.millis()
+while !kb.ready() && mcu.elapsed(t0) < 5000 {
+    mcu.delay(50ms)
+}
+if kb.ready() {
+    check(`configured by the host in ${mcu.elapsed(t0)} ms`, true)
+    check("mouse report accepted (moved by 0, 0)", mouse.move(0, 0))
+    check("keyboard report accepted (all keys up)", kb.release())
+    check("unknown key refused", !kb.press("nosuchkey"))
+    print(`done: ${passed} ok, ${failed} failed`)
+    print("press the button to type a line and move the mouse in a square")
+    button.onPress(() => {
+        kb.type("hello from fogu\n")
+        mouse.move(40, 0)
+        mouse.move(0, 40)
+        mouse.move(-40, 0)
+        mouse.move(0, -40)
+    })
+    while true {
+        mcu.delay(1s)
+    }
+} else {
+    print("skip USB (no host configured the device in 5 s: is the USB port on a PC?)")
+    print(`done: ${passed} ok, ${failed} failed`)
+}

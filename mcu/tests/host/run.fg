@@ -1,0 +1,39 @@
+// tests/host/run.fg — the driver tests on the host, without a chip, an
+// emulator or the Rust toolchain: each tests/drivers/NAME.fg runs in the Fogu
+// interpreter against the simulated devices of NAME.json, and what it prints
+// (then the bus log) must equal NAME.expected (NAME.host.expected when there
+// is one) line for line. See harness.fg for how, mcu.fg for what is simulated.
+//
+//   fogu tests/host/run.fg              # every test (from the library's folder)
+//   fogu tests/host/run.fg bme280 lcd   # some of them
+//   fogu tests/host/run.fg -v bme280    # also print the lines that differ in full
+import { prepare, cleanup, names, runOne } from "./harness.fg"
+
+const ctx = prepare()?
+let wanted = Fogu.args.filter((a) => !a.starts_with("-"))
+if wanted.len() == 0 {
+    wanted = names(ctx)?
+}
+let pass = 0
+let fail = 0
+for name in wanted {
+    const [r, err] = runOne(ctx, name)
+    if err != nil {
+        print(`FAIL ${name} (host): ${err.message}`)
+        fail += 1
+    } else if r.ok {
+        print(`ok   ${name} (host): ${r.lines} lines as expected`)
+        pass += 1
+    } else {
+        print(`FAIL ${name} (host): expected (<) and got (>):`)
+        for l in r.diff {
+            print("  " + l)
+        }
+        fail += 1
+    }
+}
+cleanup(ctx)
+print(`driver tests on the host: ${pass} passed, ${fail} failed`)
+if fail > 0 {
+    Fogu.exit(1)
+}

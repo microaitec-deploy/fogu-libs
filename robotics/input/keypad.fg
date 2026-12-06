@@ -1,0 +1,138 @@
+// robotics/input/keypad — matrix keypad scanning (4x4, 4x3, any size) over Pin
+// objects, with per-key debouncing and pressed / hold / released events, in
+// the manner of the Keypad library.
+//
+// Rows are driven, columns are read: `begin()` puts the columns in
+// "pullup" mode and the rows in high impedance ("in"); a scan pulls one row
+// low at a time and reads every column (low = key down). Rows go back to
+// high impedance, so two keys held on the same column never short outputs.
+//
+//   import { Keypad } from "robotics/input/keypad"
+//   let pad = new Keypad(rowPins, colPins, ["123A", "456B", "789C", "*0#D"])
+//   pad.begin()?
+//   while true {
+//       for e in pad.scan(millis())? {
+//           print(e.key, e.type)             // "5 pressed", "5 hold", "5 released"
+//       }
+//       delayMs(5)
+//   }
+
+export const PRESSED = "pressed"
+export const HOLD = "hold"
+export const RELEASED = "released"
+
+export struct Keypad {
+    rows = []             // Pin objects, driven
+    cols = []             // Pin objects, read
+    keys = []             // flat key names, row by row
+    debounceMs = 10
+    holdMs = 500
+    raw = []              // per key: last raw level (true = down)
+    rawSince = []
+    down = []             // per key: debounced state
+    downSince = []
+    held = []             // per key: hold already reported
+
+    // `keys`: one entry per row, a str ("123A": one character per key) or
+    // a list of key names.
+    new(rows: list, cols: list, keys: list, debounceMs: int = 10, holdMs: int = 500) {
+        this.rows = rows
+        this.cols = cols
+        this.debounceMs = debounceMs
+        this.holdMs = holdMs
+        this.keys = []
+        this.raw = []
+        this.rawSince = []
+        this.down = []
+        this.downSince = []
+        this.held = []
+        if len(keys) != len(rows) { panic("keypad: the key map needs one entry per row") }
+        for row in keys {
+            let names = row
+            if typeof(row) == "str" { names = row.chars() }
+            if len(names) != len(cols) { panic("keypad: every row of the key map needs one key per column") }
+            for k in names {
+                this.keys.push(k)
+                this.raw.push(false)
+                this.rawSince.push(0)
+                this.down.push(false)
+                this.downSince.push(0)
+                this.held.push(false)
+            }
+        }
+    }
+
+    begin() {
+        for c in this.cols { c.mode("pullup")? }
+        for r in this.rows { r.mode("in")? }
+        return nil
+    }
+
+    // One pass over the matrix: the list of raw levels, true = key down,
+    // row by row (no debouncing).
+    scanRaw() {
+        let out = []
+        for r in this.rows {
+            r.mode("out")?
+            r.write(0)?
+            for c in this.cols {
+                const v = c.read()?
+                out.push(v == 0)
+            }
+            r.mode("in")?
+        }
+        return out, nil
+    }
+
+    // Scans and returns the events since the last scan:
+    // [{ key, type: "pressed" | "hold" | "released" }].
+    scan(nowMs: int) {
+        const levels = this.scanRaw()?
+        let events = []
+        for i in 0..len(levels) {
+            const v = levels[i]
+            if v != this.raw[i] {
+                this.raw[i] = v
+                this.rawSince[i] = nowMs
+            }
+            if v != this.down[i] && nowMs - this.rawSince[i] >= this.debounceMs {
+                this.down[i] = v
+                this.downSince[i] = nowMs
+                this.held[i] = false
+                if v {
+                    events.push({ key: this.keys[i], type: PRESSED })
+                } else {
+                    events.push({ key: this.keys[i], type: RELEASED })
+                }
+            } else if this.down[i] && !this.held[i] && nowMs - this.downSince[i] >= this.holdMs {
+                this.held[i] = true
+                events.push({ key: this.keys[i], type: HOLD })
+            }
+        }
+        return events, nil
+    }
+
+    // Scans and returns the first key that was just pressed, or nil.
+    getKey(nowMs: int) {
+        const events = this.scan(nowMs)?
+        for e in events {
+            if e.type == PRESSED { return e.key, nil }
+        }
+        return nil, nil
+    }
+
+    // Debounced state of a key, from the last scan.
+    isPressed(key): bool {
+        const i = this.keys.index_of(key)
+        return i >= 0 && this.down[i]
+    }
+
+    // The keys currently down (debounced), in matrix order.
+    pressedKeys(): list {
+        let out = []
+        for i in 0..len(this.keys) {
+            if this.down[i] { out.push(this.keys[i]) }
+        }
+        return out
+    }
+}

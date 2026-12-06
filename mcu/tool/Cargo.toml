@@ -1,0 +1,22 @@
+[package]
+name = "fogu-mcu"
+version = "0.2.0"
+edition = "2024"
+description = "Compile Fogu to microcontroller firmware (STM32, RP2040, ATmega328P, ESP32-C3/ESP32) and flash it (ST-Link drive, AN3155, UF2 drive, STK500v1, ESP ROM bootloader)"
+authors = ["Edmilson Soares"]
+license = "MIT"
+
+[[bin]]
+name = "fogu-mcu"
+path = "src/main.rs"
+
+[dependencies]
+fogu-core = { path = "../../../lang/crates/fogu-core" }
+serialport = { version = "4.10", default-features = false }
+object = { version = "0.36", default-features = false, features = ["read_core", "elf", "std"] }
+# ESP image format + ROM bootloader protocol (library only, no CLI)
+espflash = { version = "4.6", default-features = false, features = ["serialport"] }
+
+[profile.release]
+opt-level = 3
+strip = true

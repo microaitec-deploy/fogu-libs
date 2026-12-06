@@ -1,0 +1,11 @@
+{
+  "name": "robotics",
+  "version": "0.2.0",
+  "description": "Robotics and embedded toolkit for Fogu: bus abstractions, sensor and display drivers, filters, control, motion and protocol codecs.",
+  "license": "MIT",
+  "entry": "index.fg",
+  "scripts": {
+    "test": "fogu test"
+  },
+  "dependencies": {}
+}

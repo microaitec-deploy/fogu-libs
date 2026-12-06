@@ -1,0 +1,14 @@
+// The fogu:usb example of stdlib.md. It needs the device (an Arduino Uno,
+// 2341:0043), so it has no .out file and tests/run.fg skips it; `fogu check`
+// still checks it. Expected output with the device:
+//   2341:0043 Arduino Uno
+//   1d6b:0002 xHCI Host Controller
+//   [{address: 2, alt: 0, direction: out, interface: 0, maxPacketSize: 64, type: bulk}, …]
+//   <buffer 2 bytes: 06 07>
+import usb from "../usb.fg"
+for d in usb.list()? { print(d.id, d.product) }
+const dev = usb.open({ vid: 0x2341, pid: 0x0043 })?
+print(dev.endpoints())
+const itf = dev.claim(0)?
+itf.bulkOut(0x02, [1, 2, 3])?
+print(itf.bulkIn(0x81, 64, 1s)?)

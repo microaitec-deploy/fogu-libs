@@ -1,0 +1,46 @@
+// 59 - Thermocouples: a MAX31855 (negative temperatures, fault detection) and
+// a MAX6675 (0..1024 °C) on the same SPI bus, each with its own chip select
+// (the job of the Adafruit MAX31855 and MAX6675 libraries).
+// Wiring (Uno): both boards VCC -> 5 V for the MAX6675 module, 3.3 V for a
+// bare MAX31855 (the Adafruit breakout has a regulator: 5 V), GND -> GND,
+// SCK / CLK -> D13 (SCK), SO / DO -> D12 (MISO); CS of the MAX31855 -> D10,
+// CS of the MAX6675 -> D9. Nothing goes to MOSI. The K thermocouple goes to
+// the screw terminals, the red wire (in the US colour code) to "-".
+// Other boards: only the pin names change (SCK / MISO: Pico GP18 / GP16,
+// ESP32-C3 GPIO4 / GPIO5, ESP32 GPIO18 / GPIO19, STM32 PA5 / PA6; any free
+// pins for the chip selects).
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import max31855 from "mcu/drivers/max31855"
+import max6675 from "mcu/drivers/max6675"
+
+const a = mcu.spi({ cs: "D10", freq: 1000000 })
+const b = mcu.spi({ cs: "D9", freq: 1000000 })
+const haveA = max31855.begin(a)
+const haveB = max6675.begin(b)
+print("MAX31855:", haveA, "MAX6675:", haveB)
+
+loop {
+    if haveA {
+        if max31855.read() {
+            // hundredths of a degree: 2575 is 25.75 °C
+            print("MAX31855:", max31855.temperature(), "x 0.01 C, chip", max31855.internal(), "x 0.01 C")
+        } else if max31855.fault() == max31855.FAULT_OPEN {
+            print("MAX31855: thermocouple not connected")
+        } else if max31855.fault() != 0 {
+            print("MAX31855: thermocouple shorted, fault bits", max31855.fault())
+        } else {
+            print("MAX31855: no answer")
+        }
+    }
+    if haveB {
+        if max6675.read() {               // waits for the conversion: up to 220 ms
+            print("MAX6675:", max6675.temperature(), "x 0.01 C")
+        } else if max6675.open() {
+            print("MAX6675: thermocouple not connected")
+        } else {
+            print("MAX6675: no answer")
+        }
+    }
+    mcu.delay(1s)
+}

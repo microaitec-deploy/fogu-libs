@@ -1,0 +1,78 @@
+// Hooks (events), WebSocket clients, stats, close and restart on the same port.
+import mqttd from "../main.fg"
+import mqtt from "fogu:mqtt"
+import websocket from "fogu:websocket"
+import { waitFor, subscribed } from "./_util.fg"
+
+const before = mqttd.handles()
+const b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0" })?
+print("listeners:", b.tcp != nil, b.ws != nil, b.tls, b.url.starts_with("mqtt://127.0.0.1:"))
+
+// events of network clients, observed from an `fg` task
+let log = []
+b.on("connect", fn(e) { log.push(`connect ${e.clientId} v${e.version} ${e.transport}`) })
+b.on("subscribe", fn(e) { log.push(`subscribe ${e.clientId} ${e.filters.map((f) => f.filter + "@" + str(f.qos))}`) })
+b.on("publish", fn(e) { log.push(`publish ${e.clientId} ${e.topic} ${e.payload}`) })
+b.on("unsubscribe", fn(e) { log.push(`unsubscribe ${e.clientId} ${e.filters}`) })
+b.on("disconnect", fn(e) { log.push(`disconnect ${e.clientId} (${e.reason}) will=${e.will}`) })
+const m = mqtt.connect(b.url, { clientId: "watched", version: 5 })?
+m.subscribe("a/b", { qos: 1 })?
+subscribed(b, "watched", "a/b")
+m.publish("a/b", "x")?
+m.next(2s)
+m.unsubscribe("a/b")?
+waitFor(() => b.stats().subscriptions == 0)
+m.close()
+waitFor(() => len(log) >= 5)
+for line in log {
+    print(line)
+}
+
+// a WebSocket client (raw MQTT packets in binary frames, subprotocol "mqtt")
+const ws = websocket.connect(`ws://${b.ws}/mqtt`, { protocols: ["mqtt"] })?
+print("ws protocol:", ws.protocol)
+// CONNECT (3.1.1, clean, keep-alive 30, id "w"), SUBSCRIBE "ws/#" qos 0
+ws.send(bytes([0x10, 13, 0, 4, 77, 81, 84, 84, 4, 2, 0, 30, 0, 1, 119]))?
+print("ws connack:", ws.next(2s).bytes.hex())
+ws.send(bytes([0x82, 9, 0, 1, 0, 4, 119, 115, 47, 35, 0]))?
+print("ws suback:", ws.next(2s).bytes.hex())
+b.publish("ws/hello", "hi browser")?
+const f = ws.next(2s).bytes
+print("ws publish:", f.slice(4, 12).text(), f.slice(12, len(f)).text())
+// PUBLISH from the browser side → inline subscriber
+const inl = b.subscribe("ws/up")?
+ws.send(bytes([0x30, 9, 0, 5, 119, 115, 47, 117, 112, 104, 105]))?
+const up = inl.next(2s)
+print("from ws:", up.topic, up.payload, up.clientId)
+const conns = b.clients().map((c) => `${c.clientId}:${c.transport}`)
+print("clients:", conns)
+ws.close()
+
+const st = b.stats()
+print("stats:", st.messagesIn, st.connections, st.inlineSubscriptions, st.bytesIn > 0, st.bytesOut > 0)
+print("handles:", mqttd.handles() - before)
+
+// close: the port is free at once, inline subscriptions end, calls fail
+const port = b.port
+b.close()
+print("closed sub:", inl.next(100ms))
+const [_n, err] = b.inline().publish("x", "y")
+print("publish after close:", err)
+inl.close()
+print("handles after close:", mqttd.handles() - before)
+const again = mqttd.start({ tcp: "127.0.0.1:" + str(port) })?
+print("restarted on the same port:", again.port == port)
+const m2 = mqtt.connect(again.url, { clientId: "back" })?
+const s2 = again.subscribe("t")?
+m2.publish("t", "works", { qos: 1 })?
+print("round trip:", s2.next(2s).payload)
+m2.close()
+s2.close()
+again.close()
+
+// a port in use is an error value
+const one = mqttd.start({ tcp: "127.0.0.1:0" })?
+const [_d, e2] = mqttd.start({ tcp: one.tcp })
+print("port in use:", e2 != nil)
+one.close()
+print("handles at the end:", mqttd.handles() - before)

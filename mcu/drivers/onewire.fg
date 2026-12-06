@@ -1,0 +1,349 @@
+// mcu/drivers/onewire — the Dallas / Maxim 1-Wire bus on one plain pin,
+// bit-banged at standard speed: reset and presence, bit and byte slots, and
+// the CRC-8 of the 1-Wire devices. One device on the pin (no ROM search);
+// mcu/drivers/ds18b20 is built on it.
+//
+//   import mcu from "mcu"
+//   import onewire from "mcu/drivers/onewire"
+//
+//   if !onewire.begin(mcu.pin("GP4")) { print("pin too slow for 1-Wire here") }
+//   if onewire.reset() {                    // true: a device answered with its presence pulse
+//       onewire.writeByte(0x33)             // Read ROM
+//       let rom = mcu.bytes(8)
+//       for i in 0..8 { rom[i] = onewire.readByte() }
+//       print(rom[0], onewire.crc8(rom, 0, 7) == rom[7])     // family code, CRC right
+//   }
+//
+// Wiring: the device's DQ to the pin, and a 4.7 kΩ pull-up from DQ to the
+// supply of the board's pins (3.3 V or 5 V). The pin's own pull-up is turned
+// on too, but it is too weak alone. The line is driven low or released,
+// never driven high: parasite-powered devices, which need a strong pull-up
+// during their work, are not supported (connect VDD).
+//
+// Timing (DS18B20 datasheet, "1-Wire signaling"). Every slot starts with the
+// master pulling the line low:
+//   reset      low 500 µs (at least 480), release, presence sampled about
+//              68 µs later (the device answers 15-60 µs after the release,
+//              for 60-240 µs), then until 480 µs after the release
+//   write 1    low for 1 to 15 µs, then released until 60 µs
+//   write 0    low for 65 µs (60 to 120), then 5 µs released
+//   read       low for at least 1 µs, released, the line sampled within
+//              15 µs of the falling edge (this driver aims at 10 µs), then
+//              released until 60 µs
+// The mcu API has no 1-Wire primitive: these times are made with pin calls
+// and mcu.delayUs(), whose own durations differ a lot between the chips (a
+// pin call takes about 0.1 µs on an RP2040 and several µs on an ATmega328P,
+// a mcu.delayUs(1) between 1 µs and more than 10). So begin() MEASURES, with
+// mcu.micros(), what a release, a read and a short wait take in this
+// program, and from that picks the two short waits of a slot (none at all
+// on a slow chip). When even without waits the sample would come later than
+// 14 µs after the edge, begin() returns false (TOO_SLOW) instead of reading
+// garbage. sampleAtUs() tells what it expects; setTiming() overrides it.
+//
+// What is and is not verified:
+// - The logic (slot order, bit order, the choice of the waits, CRC) is
+//   tested on the host simulator, whose clock is virtual. Nothing has run on
+//   hardware.
+// - RP2040, STM32: from the runtime's source the falling edge is the last
+//   thing output() does and the measured figures are small: expected to work.
+// - ESP32 / ESP32-C3: output() and inputPullUp() go through esp-hal's pin
+//   setup, whose duration is measured as a whole but cannot be split into
+//   "before" and "after" the edge: the real sample point can be a few µs
+//   later than sampleAtUs(). Unverified.
+// - ATmega328P (16 MHz): estimated from the runtime's source, a release
+//   takes about 6 µs and a read 2 to 3: no waits, the sample at 8 to 11 µs
+//   after the edge, a write-1 low of about 4 µs, a write-0 low of 70 to
+//   85 µs. Inside the limits, with a few µs to spare, but only estimated;
+//   the 1 ms tick interrupt (several µs) inside a read slot can push a
+//   sample past 15 µs. Treat it as unverified there, and keep the CRC check.
+// - On every chip: event handlers that fall due during a wait run inside
+//   it, and a task of the same or a higher priority can take the CPU; either
+//   one inside a slot spoils that bit. The callers' CRC catches nearly all
+//   of that (1 spoiled transfer in 256 passes an 8-bit CRC).
+
+import mcu from "mcu"
+
+// error(): why the last begin() / reset() failed.
+export const OK = 0
+export const NO_PRESENCE = 1      // nothing answered the reset pulse
+export const BUS_LOW = 2          // the line is low when it should be released: short, or no pull-up
+export const TOO_SLOW = 3         // begin(): the pin calls of this chip and program are too slow for a read slot
+
+let dq: pin = nil
+let lowWait = 0                   // µs waited between the falling edge and the release (0: no wait)
+let sampleWait = 0                // µs waited between the release and the sample (0: no wait)
+let presenceWait = 66             // µs waited between the end of the reset pulse and the presence sample
+let sampleAt = 0                  // the expected time from the falling edge to the sample, µs
+let err: uint8 = 0
+
+// measured by measure(): 8 releases, 8 reads, the overhead of 8 short waits, in µs
+let rel8 = 0
+let read8 = 0
+let wait8 = 0
+
+// b - a for two mcu.micros() values, right across the clock's wrap: both are
+// reduced to 31 bits first, so the subtraction cannot overflow.
+fn span(a: int, b: int): int {
+    return ((b & 0x7FFFFFFF) - (a & 0x7FFFFFFF)) & 0x7FFFFFFF
+}
+
+fn least(a: int, b: int): int {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+// Times 8 releases of the line, 8 reads and 8 waits of 1 µs, each group as a
+// whole between two readings of the clock (minus what reading the clock
+// takes), into rel8 / read8 / wait8 — the smaller of the old and the new
+// value when `keep` (an interrupt or a handler inside a group only makes it
+// longer). The line stays released throughout.
+fn measure(keep: bool) {
+    let x = false
+    const t0 = mcu.micros()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    dq.inputPullUp()
+    const t1 = mcu.micros()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    x = dq.read()
+    const t2 = mcu.micros()
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    mcu.delayUs(1)
+    const t3 = mcu.micros()
+    const t4 = mcu.micros()
+    const clock = span(t3, t4)
+    let a = span(t0, t1) - clock
+    let b = span(t1, t2) - clock
+    let c = span(t2, t3) - clock - 8          // what 8 waits take beyond the 8 µs asked for
+    if a < 0 {
+        a = 0
+    }
+    if b < 0 {
+        b = 0
+    }
+    if c < 0 {
+        c = 0
+    }
+    if keep {
+        a = least(a, rel8)
+        b = least(b, read8)
+        c = least(c, wait8)
+    }
+    rel8 = a
+    read8 = b
+    wait8 = c
+}
+
+// Picks the waits of a slot from three figures, each in µs for 8 calls (so
+// in eighths of a µs per call): what a release of the line takes, what a
+// read takes, and what a wait takes beyond the time asked for. begin() calls
+// it with what it measured; it is exported so that the choice can be tested
+// and inspected. All sums are far below 2^31 (the figures are capped at
+// 8000). False when the sample would come later than 14 µs after the edge.
+export fn plan(release8: int, sample8: int, waitExtra8: int): bool {
+    rel8 = least(release8, 8000)
+    read8 = least(sample8, 8000)
+    wait8 = least(waitExtra8, 8000)
+    if rel8 < 0 || read8 < 0 || wait8 < 0 {
+        return false
+    }
+    const r = rel8
+    const s = read8
+    const w = wait8
+    // a release that takes 1.5 µs or more keeps the line low long enough by itself
+    lowWait = 2
+    if r >= 12 {
+        lowWait = 0
+    }
+    let total = r + s                          // edge → release → sample, without waits
+    if lowWait > 0 {
+        total += lowWait * 8 + w
+    }
+    // fill up to 10 µs with a second wait, when one of at least 1 µs fits
+    sampleWait = 0
+    const rest = 80 - total - w
+    if rest >= 8 {
+        sampleWait = rest / 8
+        total += sampleWait * 8 + w
+    }
+    sampleAt = (total + 4) / 8
+    // the presence sample: 66 µs after the release, less what a wait adds (at most 8 µs less)
+    presenceWait = 66 - least(w / 8, 8)
+    return total <= 112                        // 14 µs
+}
+
+// Selects the bus on pin `p` (released: an input with its pull-up) and
+// measures the pin's timing (see the header; it takes under a millisecond
+// and does not talk to the device). False with error() TOO_SLOW when a read
+// slot cannot be made in time here; the bus must not be used then.
+export fn begin(p: pin): bool {
+    dq = p
+    dq.inputPullUp()
+    err = OK
+    measure(false)
+    measure(true)
+    if !plan(rel8, read8, wait8) {
+        err = TOO_SLOW
+        return false
+    }
+    return true
+}
+
+// Overrides the two short waits of a slot, in µs (0 to 12 each; 0 = no
+// wait): `lowUs` between the falling edge and the release, `sampleUs`
+// between the release and the sample. For a chip where the measured choice
+// of begin() proves wrong on hardware. False (and no change) outside 0..12.
+export fn setTiming(lowUs: int, sampleUs: int): bool {
+    if lowUs < 0 || lowUs > 12 || sampleUs < 0 || sampleUs > 12 {
+        return false
+    }
+    lowWait = lowUs
+    sampleWait = sampleUs
+    let total = least(rel8, 8000) + least(read8, 8000)
+    if lowWait > 0 {
+        total += lowWait * 8 + least(wait8, 8000)
+    }
+    if sampleWait > 0 {
+        total += sampleWait * 8 + least(wait8, 8000)
+    }
+    sampleAt = (total + 4) / 8
+    return true
+}
+
+// The waits in use, in µs, and the expected time from the falling edge of a
+// read slot to its sample (the datasheet's limit is 15).
+export fn lowWaitUs(): int {
+    return lowWait
+}
+
+export fn sampleWaitUs(): int {
+    return sampleWait
+}
+
+export fn sampleAtUs(): int {
+    return sampleAt
+}
+
+// The reset pulse. True when a device answered with its presence pulse.
+// False with error() NO_PRESENCE (nothing answered) or BUS_LOW (the line was
+// low before the pulse or still low 480 µs after it). Takes about 1 ms.
+export fn reset(): bool {
+    dq.inputPullUp()
+    if !dq.read() {
+        err = BUS_LOW
+        return false
+    }
+    dq.low()
+    dq.output()
+    mcu.delayUs(500)
+    dq.inputPullUp()
+    mcu.delayUs(presenceWait)
+    const present = !dq.read()
+    // the master's receive time (tRSTH) is at least 480 µs from the release
+    mcu.delayUs(480 - presenceWait)
+    if !dq.read() {
+        err = BUS_LOW
+        return false
+    }
+    if !present {
+        err = NO_PRESENCE
+        return false
+    }
+    err = OK
+    return true
+}
+
+// One write slot.
+export fn writeBit(one: bool) {
+    dq.low()
+    dq.output()
+    if one {
+        if lowWait > 0 {
+            mcu.delayUs(lowWait)
+        }
+        dq.inputPullUp()
+        mcu.delayUs(60)
+    } else {
+        mcu.delayUs(65)
+        dq.inputPullUp()
+        mcu.delayUs(5)
+    }
+}
+
+// One read slot: the bit the device sends (true when nothing pulls the line low).
+export fn readBit(): bool {
+    dq.low()
+    dq.output()
+    if lowWait > 0 {
+        mcu.delayUs(lowWait)
+    }
+    dq.inputPullUp()
+    if sampleWait > 0 {
+        mcu.delayUs(sampleWait)
+    }
+    const b = dq.read()
+    mcu.delayUs(55)
+    return b
+}
+
+// Sends the low 8 bits of `v`, the lowest bit first.
+export fn writeByte(v: int) {
+    for k in 0..8 {
+        writeBit(((v >> k) & 1) != 0)
+    }
+}
+
+// Reads 8 bits, the lowest first: 0..255 (255 when no device drives the line).
+export fn readByte(): int {
+    let v = 0
+    for k in 0..8 {
+        if readBit() {
+            v = v | (1 << k)
+        }
+    }
+    return v
+}
+
+// Why the last begin() / reset() failed: OK, NO_PRESENCE, BUS_LOW or TOO_SLOW.
+export fn error(): int {
+    return err
+}
+
+// The CRC-8 of the 1-Wire devices (polynomial x^8 + x^5 + x^4 + 1, bits
+// lowest first: 0x8C; start 0) over `n` bytes of `data` from position
+// `start` (which must exist: start + n <= data.len()). A block followed by
+// its own CRC gives 0. Maxim's example: the ROM code 02 1C B8 01 00 00 00
+// has the CRC A2.
+export fn crc8(data: bytes, start: int, n: int): int {
+    let crc = 0
+    for i in start..(start + n) {
+        crc = crc ^ data[i]
+        for k in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x8C
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return crc
+}

@@ -1,0 +1,28 @@
+[package]
+name = "fogu_gpio"
+version = "0.1.0"
+edition = "2024"
+description = "Native core of the Fogu `gpio` library: GPIO (Linux GPIO character device), PWM, I2C and SPI for the Raspberry Pi, plus a mock backend, behind a small JSON C ABI for fogu:ffi"
+authors = ["Edmilson Soares"]
+license = "MIT"
+publish = false
+
+# standalone crate: not part of any parent workspace
+[workspace]
+
+[lib]
+name = "fogu_gpio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpiocdev = { version = "0.8", default-features = false, features = ["uapi_v1", "uapi_v2"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,0 +1,9 @@
+import np from "../array.fg"
+const a = np.array([[1, 2], [3, 4]])
+print(a.toString(), a.shape)
+print(a.T().toList(), a.mul(10).add(1).toList())
+print(a.dot(np.array([1, 1])).toList(), a.dot(a).toList())
+print(a.sum(), a.mean(0).toList(), a.inv().round(2).toList(), a.det())
+const m = np.arange(12).reshape(3, -1)
+print(m.get(1).toList(), m.get(-1, -1), np.where(m.gt(5), m, 0).toList())
+print(np.linspace(0, 1, 5).toList(), np.random(3, { seed: 7 }).round(3).toList())

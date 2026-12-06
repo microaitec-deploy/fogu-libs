@@ -1,0 +1,157 @@
+// mcu/drivers/pca9685 — NXP PCA9685 16-channel, 12-bit PWM driver over I2C:
+// the usual "16-channel servo driver" board (LEDs too).
+//
+//   import mcu from "mcu"
+//   import pca9685 from "mcu/drivers/pca9685"
+//
+//   const bus = mcu.i2c()
+//   if !pca9685.begin(bus, 0x40) { print("no PCA9685") }
+//   pca9685.frequency(50)                 // servos: 50 Hz
+//   pca9685.servo(0, 90)                  // channel 0 to 90°
+//   pca9685.pulse(1, 1500)                // channel 1: a 1500 µs pulse
+//   pca9685.duty(15, 2048)                // channel 15: 50 % (0..4096)
+//
+// Units: frequency in hertz (24..1526), pulses in microseconds, angles in
+// degrees (0..180), duty in steps of 1/4096 of the period.
+//
+// servo() maps 0..180° to pulses of 500..2500 µs; servoRange() changes that
+// for servos with another travel (many want 1000..2000). The chip's own
+// oscillator is 25 MHz ±3 % (more on some boards): a pulse is that accurate,
+// not better. One board at a time (begin() selects it).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x40
+
+const REG_MODE1 = 0x00
+const REG_MODE2 = 0x01
+const REG_LED0 = 0x06
+const REG_PRESCALE = 0xFE
+
+let bus: i2c = nil
+let addr: uint8 = 0x40
+// the period in µs that the prescaler really gives (20000 at 50 Hz, about)
+let period = 5000
+let servoMin = 500
+let servoMax = 2500
+
+// The prescaler for an update rate of `hz`: round(25 MHz / (4096 * hz)) - 1,
+// limited to the chip's 3..255 (1526 Hz down to 24 Hz). The datasheet's
+// example: 200 Hz gives 30.
+export fn prescaleFor(hz: int): int {
+    if hz < 1 {
+        return 255
+    }
+    if hz > 1526 {
+        return 3
+    }
+    // 25000000 / 4096 = 6103.515625; in 1/8 hertz to round to the nearest
+    let p = (48828 + hz * 4) / (hz * 8) - 1
+    if p < 3 {
+        p = 3
+    }
+    if p > 255 {
+        p = 255
+    }
+    return p
+}
+
+// The period in µs of a prescaler: (prescale + 1) * 4096 / 25 MHz.
+export fn periodOf(prescale: int): int {
+    return ((prescale + 1) * 4096 + 12) / 25
+}
+
+// The number of steps (0..4095) a pulse of `microseconds` is at the current frequency.
+export fn stepsFor(microseconds: int): int {
+    if microseconds <= 0 {
+        return 0
+    }
+    if microseconds >= period {
+        return 4095
+    }
+    // microseconds < period <= 41943, so the product is below 2^28
+    const steps = (microseconds * 4096 + period / 2) / period
+    if steps > 4095 {
+        return 4095
+    }
+    return steps
+}
+
+// Selects the board on `i2cBus` at `address` (0x40..0x7F by its solder
+// jumpers), resets its mode (totem-pole outputs, register auto-increment),
+// switches every channel off and sets 200 Hz. False when nothing answers.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    // MODE1: register auto-increment (needed for the 4-byte writes), asleep;
+    // MODE2: OUTDRV (totem pole). All channels off: ALL_LED_OFF_H bit 4
+    if !bus.write(addr, [REG_MODE1, 0x30]) || !bus.write(addr, [REG_MODE2, 0x04]) || !bus.write(addr, [0xFA, 0, 0, 0, 0x10]) {
+        return false
+    }
+    return frequency(200)
+}
+
+// Sets the update rate of all 16 channels, 24..1526 Hz (50 for servos, a few
+// hundred for LEDs). The duties stay, the pulses scale with the new period.
+export fn frequency(hz: int): bool {
+    const prescale = prescaleFor(hz)
+    // the prescaler can only be written while the oscillator sleeps
+    if !bus.write(addr, [REG_MODE1, 0x30]) || !bus.write(addr, [REG_PRESCALE, prescale]) || !bus.write(addr, [REG_MODE1, 0x20]) {
+        return false
+    }
+    // the oscillator needs 500 µs before RESTART
+    mcu.delay(1ms)
+    period = periodOf(prescale)
+    return bus.write(addr, [REG_MODE1, 0xA0])
+}
+
+// Channel `channel` (0..15) on for `steps` of the 4096 steps of each period:
+// 0 is off, 4096 (or more) fully on.
+export fn duty(channel: int, steps: int): bool {
+    if channel < 0 || channel > 15 {
+        return false
+    }
+    const reg = REG_LED0 + channel * 4
+    if steps <= 0 {
+        // full off
+        return bus.write(addr, [reg, 0, 0, 0, 0x10])
+    }
+    if steps >= 4096 {
+        // full on
+        return bus.write(addr, [reg, 0, 0x10, 0, 0])
+    }
+    // on at step 0, off at `steps`
+    return bus.write(addr, [reg, 0, 0, steps & 0xFF, steps >> 8])
+}
+
+// A pulse of `microseconds` on `channel` in every period (a servo signal).
+export fn pulse(channel: int, microseconds: int): bool {
+    return duty(channel, stepsFor(microseconds))
+}
+
+// The pulses servo() sends at 0° and at 180°, in µs (500 and 2500 at first;
+// each limited to 0..100000). The first may be the longer one, for a servo
+// that turns the other way.
+export fn servoRange(minMicroseconds: int, maxMicroseconds: int) {
+    servoMin = bits.clamp(minMicroseconds, 0, 100000)
+    servoMax = bits.clamp(maxMicroseconds, 0, 100000)
+}
+
+// Moves the servo on `channel` to `degrees` (0..180; values outside are limited).
+export fn servo(channel: int, degrees: int): bool {
+    let d = degrees
+    if d < 0 {
+        d = 0
+    }
+    if d > 180 {
+        d = 180
+    }
+    // at most 100000 * 180, far below 2^31
+    return pulse(channel, servoMin + bits.divRound((servoMax - servoMin) * d, 180))
+}
+
+// Stops the signal of `channel` (a servo then no longer holds its position).
+export fn off(channel: int): bool {
+    return duty(channel, 0)
+}

@@ -1,0 +1,20 @@
+// datascience — arrays (NumPy-style), data frames (pandas-style) and machine
+// learning (smartcore) for Fogu, on a native Rust core reached through fogu:ffi.
+//
+// Import the parts you need:
+//
+//   import np from "datascience/array"
+//   import df from "datascience/dataframe"
+//   import ml from "datascience/ml"
+//
+// or this entry, which gathers them: `import ds from "datascience"` →
+// `ds.array.zeros(3)`, `ds.dataframe.fromCsv(text)`, `ds.ml.train(...)`.
+
+import np from "./array.fg"
+import dfm from "./dataframe.fg"
+import mlm from "./ml.fg"
+
+export const array = np
+export const dataframe = dfm
+export const ml = mlm
+export const version = "0.1.0"

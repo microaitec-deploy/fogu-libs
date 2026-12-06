@@ -1,0 +1,78 @@
+
+// 21. Analog input, as a self-test: reads the board's first analog pin
+// ("analog0": the CYD's light sensor GPIO34, the Uno's A0, the Pico's GP26,
+// the C3's GPIO0, PA0 on the STM32) raw and in millivolts, averaged, at
+// another resolution, then waits 8 s for the reading to change (cover the
+// light sensor, turn the potentiometer, touch the pin) through onChange.
+// Prints `ok …` / `FAIL …` / `skip …` lines and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/21-analog-read.fg --board esp32-2432s028 --port COM6
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const a = mcu.analog("analog0", { samples: 8 })
+const max = 2 ** a.bits() - 1
+const v = a.read()
+const mv = a.millivolts()
+print(`analog0: raw ${v} of ${max} (${a.bits()} bits), ${mv} mV`)
+check(`read in range (${v})`, v >= 0 && v <= max)
+check(`millivolts in range (${mv})`, mv >= 0 && mv <= 5000)
+
+const b = mcu.analog("analog0", { resolution: 10, samples: 4 })
+const v10 = b.read()
+check(`resolution 10 bits (${v10})`, v10 >= 0 && v10 <= 1023 && b.bits() == 10)
+
+// stability: 20 averaged readings in a row
+let lo = max
+let hi = 0
+for i in 0..20 {
+    const r = a.read()
+    if r < lo { lo = r }
+    if r > hi { hi = r }
+    mcu.delayMs(10)
+}
+print(`20 readings: ${lo}..${hi} (spread ${hi - lo})`)
+check(`stable within 25 % (spread ${hi - lo})`, hi - lo <= max / 4)
+
+// events: a change of 10 % of the range, checked every 50 ms
+let changed = 0
+let changedTo = 0
+a.onChange((value) => {
+    changed += 1
+    changedTo = value
+}, { delta: max / 10, every: 50ms })
+let above = 0
+let below = 0
+a.onAbove(v + max / 5, (value) => { above += 1 })
+a.onBelow(v - max / 5, (value) => { below += 1 })
+
+print("cover the light sensor / turn the knob / touch the pin within 8 s…")
+const t0 = mcu.millis()
+while changed == 0 && mcu.millis() - t0 < 8000 {
+    mcu.delay(100ms)
+}
+if changed > 0 {
+    print(`ok onChange fired ${changed} time(s), last value ${changedTo} (from ${v})`)
+    passed += 1
+    print(`onAbove ${above}, onBelow ${below}`)
+} else {
+    print("skip onChange (the reading did not change in 8 s)")
+}
+
+for i in 0..5 {
+    print(`  now: ${a.read()} raw, ${a.millivolts()} mV`)
+    mcu.delay(200ms)
+}
+print(`done: ${passed} ok, ${failed} failed`)

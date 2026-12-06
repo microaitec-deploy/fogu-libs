@@ -1,0 +1,162 @@
+// Native handles: lifetime, close/free, the library lookup and cooperative waits.
+import { test, expect } from "fogu:test"
+import time from "fogu:time"
+import serial from "../serial.fg"
+import modbus from "../modbus.fg"
+import usb from "../usb.fg"
+import hdmi from "../hdmi.fg"
+import { invoke } from "../_objects.fg"
+
+const unix = Fogu.os != "windows"
+
+test("the native library is found", () => {
+    expect(serial.load()).toBe(true)
+    expect(serial.libraryPath()).toContain("fogu_hardware")
+    expect(modbus.nativeVersion()).toBe("0.1.0")
+})
+
+test("close() releases a Modbus server and client", () => {
+    const before = modbus.handles()
+    const srv = modbus.server("127.0.0.1:0", { holding: 10 })?
+    const c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 1s })?
+    expect(modbus.handles()).toBe(before + 2)
+    expect(c.toString()).toContain("<ModbusClient 127.0.0.1:")
+    c.close()
+    c.close()
+    const [_v, err] = c.readHolding(0, 1)
+    expect(err.message).toBe("modbus: the client is closed")
+    srv.free()
+    expect(modbus.handles()).toBe(before)
+})
+
+test("a closed server stops answering", () => {
+    const srv = modbus.server("127.0.0.1:0")?
+    const addr = "127.0.0.1:" + str(srv.port)
+    srv.close()
+    time.delay(100ms)
+    const [_c, err] = modbus.connect(addr, { timeout: 300ms })
+    expect(err).toBeError()
+})
+
+test("a request for another unit times out (an error value)", () => {
+    const srv = modbus.server("127.0.0.1:0", { unit: 3 })?
+    let c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 150ms })?
+    const [_v, err] = c.readHolding(0, 1)
+    expect(err.message).toBe("modbus: timed out waiting for the response")
+    c.unit = 3
+    expect(c.readHolding(0, 1)?).toEqual([0])
+    c.close()
+    srv.close()
+})
+
+test("other fg tasks run while a read waits", () => {
+    if !unix {
+        return nil
+    }
+    const [a, b] = serial.pair()?
+    let ticks = 0
+    let done = false
+    fg fn() {
+        while !done {
+            ticks += 1
+            time.delay(5ms)
+        }
+    }()
+    const got = b.read(10, 200ms)?
+    done = true
+    expect(len(got)).toBe(0)
+    expect(ticks).toBeGreaterThan(5)
+    a.close()
+    b.close()
+})
+
+test("ports: fields, buffers, close()", () => {
+    if !unix {
+        return nil
+    }
+    const before = serial.handles()
+    const [a, b] = serial.pair()?
+    expect(serial.handles()).toBe(before + 2)
+    expect(a.open).toBe(true)
+    expect(a.toString()).toContain("<SerialPort ")
+    expect(a.write(bytes([0, 255, 7]))?).toBe(3)
+    expect(b.read(3, 1s)?).toEqual(bytes([0, 255, 7]))
+    expect(a.available()).toBe(0)
+    a.close()
+    expect(a.open).toBe(false)
+    const [_n, err] = a.write("x")
+    expect(err.message).toBe("serial: the port is closed")
+    b.close()
+    expect(serial.handles()).toBe(before)
+})
+
+test("an RTU client keeps its port after the port's close()", () => {
+    if !unix {
+        return nil
+    }
+    const [a, b] = serial.pair()?
+    const slave = modbus.rtuServer(a, { unit: 2 })
+    const rtu = modbus.rtu(b, { unit: 2, timeout: 1s })
+    slave.setInputs(0, [42])
+    b.close()
+    expect(rtu.readInputs(0, 1)?).toEqual([42])
+    rtu.close()
+    slave.close()
+    a.close()
+})
+
+test("freeAll() releases everything", () => {
+    modbus.server("127.0.0.1:0")?
+    modbus.server("127.0.0.1:0")?
+    expect(modbus.freeAll()).toBeGreaterThan(1)
+    expect(modbus.handles()).toBe(0)
+})
+
+test("conversions keep special floats", () => {
+    const nan = modbus.toFloat([32704, 0])
+    expect(nan != nan).toBe(true)
+    expect(modbus.toFloat(modbus.fromFloat(float("inf")))).toBe(float("inf"))
+    expect(modbus.toUint32(modbus.fromInt32(-2))).toBe(4294967294)
+})
+
+test("the Fogu register conversions match the native ones", () => {
+    for r in [[16812, 0], [0, 16256], [16384, 0], [1, 0], [12345, 54321]] {
+        for o in [nil, { swap: true }] {
+            expect(modbus.toFloat(r, o)).toBe(invoke("modbus.toFloat", [r, o], false))
+            expect(modbus.toInt32(r, o)).toBe(invoke("modbus.toInt32", [r, o], false))
+            expect(modbus.toUint32(r, o)).toBe(invoke("modbus.toUint32", [r, o], false))
+        }
+    }
+    for x in [21.5, -0.1, 3, 1e30] {
+        expect(modbus.fromFloat(x, { swap: true })).toEqual(invoke("modbus.fromFloat", [x, { swap: true }], false))
+    }
+    for n in [-1, 65536, -2147483648, 5000000000] {
+        expect(modbus.fromInt32(n)).toEqual(invoke("modbus.fromInt32", [n], false))
+    }
+    for n in [0, 32767, 32768, 65535, 70000, -2] {
+        expect(modbus.toInt16(n)).toBe(invoke("modbus.toInt16", [n], false))
+    }
+})
+
+test("cooperative(false) calls blocking operations directly", () => {
+    const srv = modbus.server("127.0.0.1:0")?
+    srv.setHolding(0, [7])
+    expect(modbus.cooperative(false)).toBe(false)
+    expect(serial.cooperative()).toBe(false)
+    const c = modbus.connect("127.0.0.1:" + str(srv.port))?
+    expect(c.readHolding(0, 1)?).toEqual([7])
+    expect(modbus.cooperative(true)).toBe(true)
+    expect(c.readHolding(0, 1)?).toEqual([7])
+    c.close()
+    srv.close()
+})
+
+test("usb and hdmi without hardware", () => {
+    expect(typeof(usb.list())).toBe("list")
+    const [_d, err] = usb.open(0xffff, 0xffff)
+    expect(err.message).toBe("usb.open: no matching device")
+    expect(typeof(hdmi.devices())).toBe("list")
+    // the Fogu constant is the native key table
+    expect(hdmi.keys).toEqual(invoke("hdmi.keys", [], false))
+    expect(len(hdmi.keys)).toBe(43)
+})

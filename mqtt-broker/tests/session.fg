@@ -1,0 +1,75 @@
+// Will messages, persistent sessions, session takeover, keep-alive and kick.
+import mqttd from "../main.fg"
+import mqtt from "fogu:mqtt"
+import net from "fogu:net"
+import { subscribed, waitFor } from "./_util.fg"
+import { client } from "./_proc.fg"
+
+const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+const c = b.inline()
+const wills = c.subscribe("wills/#")?
+
+// a client that vanishes without DISCONNECT: its will is published
+print(client({ url: b.url, opts: { clientId: "dev1", will: { topic: "wills/dev1", payload: "dev1 died", qos: 1 } }, exit: true }))
+const w1 = wills.next(3s)
+print("will:", w1.topic, w1.payload, w1.qos, w1.clientId)
+// a clean DISCONNECT: no will
+print(client({ url: b.url, opts: { clientId: "dev2", will: { topic: "wills/dev2", payload: "dev2 died" } } }))
+print("no will after DISCONNECT:", wills.next(300ms))
+
+// kick() closes a connection like a network failure: the will goes out
+const k = mqtt.connect(b.url, { clientId: "dev3", will: { topic: "wills/dev3", payload: "kicked", retain: true } })?
+print("kick:", b.kick("dev3"), b.kick("nobody"))
+const w3 = wills.next(3s)
+print("will:", w3.topic, w3.payload, "retained:", b.retained("wills/#").map((m) => m.payload))
+k.close()
+
+// keep-alive: a raw client (fogu:net) with keep-alive 1 s that goes silent
+fn str16(s) {
+    const bs = bytes(s)
+    let out = [len(bs) / 256, len(bs) % 256]
+    for i in 0..len(bs) {
+        out.push(bs[i])
+    }
+    return out
+}
+// CONNECT: "MQTT" level 4, flags = clean + will (qos 0), keep-alive 1, id "raw", will "wills/raw" = "timeout"
+let body = str16("MQTT").concat([4, 0x06, 0, 1]).concat(str16("raw")).concat(str16("wills/raw")).concat(str16("timeout"))
+const s = net.tcpConnect("127.0.0.1:" + str(b.port), 2s)?
+s.write([0x10, len(body)].concat(body))?
+print("connack:", s.readExact(4)?.hex())
+const t0 = clock()
+const w4 = wills.next(5s)
+const waited = clock() - t0
+print("keep-alive will:", w4.topic, w4.payload, waited > 1.0 && waited < 3.0)
+print("socket closed by the broker:", s.read() == nil)
+s.close()
+
+// a persistent session keeps its subscriptions and QoS 1 messages while away
+const p1 = mqtt.connect(b.url, { clientId: "p1", clean: false })?
+p1.subscribe("jobs/#", { qos: 1 })?
+subscribed(b, "p1", "jobs/#")
+p1.close()
+waitFor(() => b.clients().find((x) => x.clientId == "p1").connected == false)
+c.publish("jobs/1", "first", { qos: 1 })?
+c.publish("jobs/2", "second", { qos: 1 })?
+c.publish("jobs/3", "lost (qos 0)")?
+const info = b.clients().find((x) => x.clientId == "p1")
+print("offline session:", info.connected, info.subscriptions, info.queued)
+const p2 = mqtt.connect(b.url, { clientId: "p1", clean: false })?
+print("resumed:", p2.next(2s).data, p2.next(2s).data, p2.next(300ms))
+p2.close()
+// a clean session forgets it
+const p3 = mqtt.connect(b.url, { clientId: "p1", clean: true })?
+p3.close()
+waitFor(() => b.clients().find((x) => x.clientId == "p1") == nil)
+print("after a clean session:", b.clients().map((x) => x.clientId))
+
+// takeover: the same client id connecting again replaces the first connection
+const t1 = mqtt.connect(b.url, { clientId: "same", will: { topic: "wills/same", payload: "replaced" } })?
+const t2 = mqtt.connect(b.url, { clientId: "same" })?
+print("takeover will:", wills.next(3s).payload)
+print("sessions named same:", b.clients().filter((x) => x.clientId == "same").map((x) => x.connected))
+t2.close()
+t1.close()
+b.close()

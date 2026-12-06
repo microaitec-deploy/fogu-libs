@@ -1,0 +1,249 @@
+// mcu/drivers/bmp180 — Bosch BMP180 and BMP085 barometric pressure and
+// temperature sensors over I2C (address 0x77, the only one they have).
+//
+//   import mcu from "mcu"
+//   import bmp180 from "mcu/drivers/bmp180"
+//
+//   const bus = mcu.i2c()
+//   if !bmp180.begin(bus) { print("no BMP180") }
+//   bmp180.oversampling(3)                                  // 0 (fastest) .. 3 (least noise)
+//   if bmp180.read() {
+//       print(bmp180.temperature(), bmp180.pressure())      // 2150 = 21.50 °C, 101325 Pa
+//   }
+//
+// Units: temperature in hundredths of a degree Celsius (the chip resolves
+// tenths, so the last digit is 0), pressure in pascals (100 Pa = 1 hPa).
+// For the altitude give the pressure to bme280.altitudeOf().
+//
+// A read() is one temperature and one pressure conversion: 10 ms at
+// oversampling 0, 13 ms at 1, 19 ms at 2, 31 ms at 3. The values are computed
+// with the integer algorithm of the datasheet (figure 4), with the divisions
+// by powers of two as arithmetic shifts, as in Bosch's own driver; the
+// datasheet's worked example (15.0 °C, 69964 Pa) comes out exactly.
+//
+// The algorithm is written for 32 bits and the datasheet's B7 is unsigned:
+// here the products that can pass 2^31 are computed in parts, so nothing
+// overflows for any calibration and raw value. read() fails instead of
+// giving a wrong value when the result is outside what the chip can measure
+// (below -50 °C or above 100 °C, above 200000 Pa), which happens only with
+// a broken chip or a wrong calibration.
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x77
+
+const REG_CALIB = 0xAA
+const REG_ID = 0xD0
+const REG_RESET = 0xE0
+const REG_CONTROL = 0xF4
+const REG_DATA = 0xF6
+
+const ID = 0x55
+const CMD_TEMPERATURE = 0x2E
+const CMD_PRESSURE = 0x34
+
+// B5 (1/160 °C) for -50 °C and +100 °C: the chip works from -40 to +85 °C.
+const B5_MIN = -8000
+const B5_MAX = 16000
+
+let bus: i2c = nil
+let loaded = false
+let oss: uint8 = 0
+
+let ac1: int16 = 0
+let ac2: int16 = 0
+let ac3: int16 = 0
+let ac4: uint16 = 0
+let ac5: uint16 = 0
+let ac6: uint16 = 0
+let b1: int16 = 0
+let b2: int16 = 0
+let mc: int16 = 0
+let md: int16 = 0
+
+let outT = 0
+let outP = 0
+
+// The 22 calibration bytes of registers 0xAA..0xBF (AC1, AC2, AC3, AC4, AC5,
+// AC6, B1, B2, MB, MC, MD; high byte first; AC4..AC6 unsigned, the others
+// signed). False when there are fewer or a word is 0x0000 or 0xFFFF, which
+// the datasheet gives as the sign of a failed read. begin() calls this; it
+// is exported so that the conversion can be checked without a chip.
+export fn loadCalibration(c: bytes): bool {
+    loaded = false
+    if c.len() < 22 {
+        return false
+    }
+    for i in 0..11 {
+        const w = bits.u16(c[i * 2], c[i * 2 + 1])
+        if w == 0 || w == 0xFFFF {
+            return false
+        }
+    }
+    ac1 = bits.s16(c[0], c[1])
+    ac2 = bits.s16(c[2], c[3])
+    ac3 = bits.s16(c[4], c[5])
+    ac4 = bits.u16(c[6], c[7])
+    ac5 = bits.u16(c[8], c[9])
+    ac6 = bits.u16(c[10], c[11])
+    b1 = bits.s16(c[12], c[13])
+    b2 = bits.s16(c[14], c[15])
+    // c[16], c[17] is MB, which the algorithm does not use
+    mc = bits.s16(c[18], c[19])
+    md = bits.s16(c[20], c[21])
+    loaded = true
+    return true
+}
+
+// Temperature and pressure from the raw values UT (0..65535) and UP
+// (below 65536 << mode) taken at oversampling `mode` (0..3) → temperature() and
+// pressure(). False, and the last good values stay, without a calibration,
+// for arguments out of range, or when the result is outside the limits in
+// the header.
+//
+// The names are the datasheet's. Bounds, for the ranges checked below
+// (|B6| <= 12000, signed 16-bit coefficients, AC4..AC6 below 65536):
+//   B6 * B6 <= 144000000, and >> 12 it is <= 35156
+//   B2 * 35156, B1 * 35156 <= 32768 * 35156 = 1151991808
+//   AC2 * B6, AC3 * B6 <= 32768 * 12000 = 393216000
+//   (AC1 * 4 + X3) * 8 <= (131072 + 754496) * 8 = 7084544
+// all below 2^31 = 2147483648.
+export fn compensate(ut: int, up: int, mode: int): bool {
+    if !loaded || mode < 0 || mode > 3 || ut < 0 || ut > 65535 || up < 0 || up >= (65536 << mode) {
+        return false
+    }
+    // X1 = (UT - AC6) * AC5 / 2^15: the product can pass 32 bits, so in parts
+    let x1 = bits.mulShr(ut - ac6, ac5, 15)
+    if x1 + md == 0 {
+        return false
+    }
+    // X2 = MC * 2^11 / (X1 + MD), a division rounded toward zero as in C; |X1| <= 131068
+    const b5 = x1 + (mc * 2048) / (x1 + md)
+    if b5 < B5_MIN || b5 > B5_MAX {
+        return false
+    }
+
+    const b6 = b5 - 4000
+    const b6sq = (b6 * b6) >> 12
+    let x3 = ((b2 * b6sq) >> 11) + ((ac2 * b6) >> 11)
+    const b3 = ((ac1 * 4 + x3) * (1 << mode) + 2) >> 2
+    x1 = (ac3 * b6) >> 13
+    let x2 = (b1 * b6sq) >> 16
+    x3 = (x1 + x2 + 2) >> 2
+    // B4 = AC4 * (X3 + 32768) / 2^15: X3 is -16395..16395 here, so the sum is
+    // positive (the datasheet's unsigned cast changes nothing), and the
+    // product can pass 32 bits: in parts
+    const b4 = bits.mulShr(x3 + 32768, ac4, 15)
+    if b4 <= 0 {
+        return false
+    }
+    // B7 = (UP - B3) * (50000 >> oss) is unsigned 32-bit in the datasheet and
+    // can pass 2^31. Half of it, `half`, is exact (50000 >> oss is even) and
+    // is kept below 2^31; a B7 that would not fit 32 unsigned bits, or a
+    // negative UP - B3, is a failure.
+    const d = up - b3
+    const k = 25000 >> mode
+    if d < 0 || d > 2147483647 / k {
+        return false
+    }
+    const half = d * k
+    const q = half / b4
+    const r = half % b4
+    // more than 200000 Pa: not a pressure, and the steps below would overflow
+    if q > 50000 {
+        return false
+    }
+    let p = 0
+    if half < 0x40000000 {
+        // B7 < 0x80000000: p = (B7 * 2) / B4 = 4 * half / B4
+        p = 4 * q + (4 * r) / b4
+    } else {
+        // p = (B7 / B4) * 2 = (2 * half / B4) * 2
+        p = (2 * q + (2 * r) / b4) * 2
+    }
+    // p <= 200003: (p >> 8)^2 * 3038 <= 781 * 781 * 3038 = 1853061518,
+    // 7357 * p <= 1471422071
+    x1 = (p >> 8) * (p >> 8)
+    x1 = (x1 * 3038) >> 16
+    x2 = (-7357 * p) >> 16
+    outP = p + ((x1 + x2 + 3791) >> 4)
+    // T = (B5 + 8) / 2^4 in 0.1 °C
+    outT = ((b5 + 8) >> 4) * 10
+    return true
+}
+
+// Selects the sensor on `i2cBus` and reads its calibration. False when
+// nothing answers at 0x77, the chip there is not a BMP180 / BMP085 (the
+// identity register is not 0x55; a BME280 can have the same address) or the
+// calibration cannot be read.
+export fn begin(i2cBus: i2c): bool {
+    bus = i2cBus
+    loaded = false
+    const id = bus.writeRead(ADDRESS, [REG_ID], 1)
+    if id.len() < 1 || id[0] != ID {
+        return false
+    }
+    return loadCalibration(bus.writeRead(ADDRESS, [REG_CALIB], 22))
+}
+
+// Restarts the chip as at power-up (soft reset; it is ready 10 ms later).
+// False when it does not answer.
+export fn reset(): bool {
+    if !bus.write(ADDRESS, [REG_RESET, 0xB6]) {
+        return false
+    }
+    mcu.delay(10ms)
+    return true
+}
+
+// The pressure oversampling of the next read(): 0 (one sample, 4.5 ms), 1
+// (two, 7.5 ms), 2 (four, 13.5 ms) or 3 (eight, 25.5 ms). False for another
+// number.
+export fn oversampling(setting: int): bool {
+    if setting < 0 || setting > 3 {
+        return false
+    }
+    oss = setting
+    return true
+}
+
+// Measures temperature, then pressure. False when the sensor does not
+// answer, begin() did not succeed, or the values are outside the limits in
+// the header; the last good values stay.
+export fn read(): bool {
+    if !loaded || !bus.write(ADDRESS, [REG_CONTROL, CMD_TEMPERATURE]) {
+        return false
+    }
+    mcu.delay(5ms)
+    const t = bus.writeRead(ADDRESS, [REG_DATA], 2)
+    if t.len() < 2 || !bus.write(ADDRESS, [REG_CONTROL, CMD_PRESSURE | (oss << 6)]) {
+        return false
+    }
+    // the conversion times of the datasheet (4.5, 7.5, 13.5, 25.5 ms), rounded up
+    if oss == 0 {
+        mcu.delay(5ms)
+    } else if oss == 1 {
+        mcu.delay(8ms)
+    } else if oss == 2 {
+        mcu.delay(14ms)
+    } else {
+        mcu.delay(26ms)
+    }
+    const p = bus.writeRead(ADDRESS, [REG_DATA], 3)
+    if p.len() < 3 {
+        return false
+    }
+    // UP = (MSB << 16 + LSB << 8 + XLSB) >> (8 - oss)
+    return compensate(bits.u16(t[0], t[1]), ((p[0] << 16) | (p[1] << 8) | p[2]) >> (8 - oss), oss)
+}
+
+// Temperature of the last read(), in 0.01 °C (steps of 0.1 °C).
+export fn temperature(): int {
+    return outT
+}
+
+// Pressure of the last read(), in Pa.
+export fn pressure(): int {
+    return outP
+}

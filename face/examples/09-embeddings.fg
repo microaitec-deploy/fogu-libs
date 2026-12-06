@@ -1,0 +1,26 @@
+// 09 — Compute each face's embedding once, then compare plain number lists.
+// Embeddings are 128 numbers; comparing them is instant and needs no image.
+// needs: the recognition model
+import face from "face"
+import fs from "fogu:fs"
+import image from "fogu:image"
+import json from "fogu:json"
+
+// images can also be bytes in memory (an upload, a download, a database blob)
+const photo = image.open("data/einstein-2.jpg")?
+const upload = photo.encode("png")
+print(typeof(upload))
+
+let index = {}
+index.einstein = face.embedding("data/known/einstein.jpg")?
+index.curie = face.embedding("data/known/curie.jpg")?
+index.upload = face.embedding(upload)?
+print(len(index.einstein), "numbers per face")
+
+fs.mkdir("out")?
+fs.writeText("out/embeddings.json", json.stringify(index))?      // store them anywhere
+
+const saved = json.parse(fs.readText("out/embeddings.json")?)
+for name in ["einstein", "curie"] {
+    print(name, face.compare(saved.upload, saved[name], { threshold: 0.5 })?)
+}

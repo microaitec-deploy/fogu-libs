@@ -1,0 +1,71 @@
+// 65 - DS18B20: the waterproof 1-Wire temperature probe, -55 to +125 °C in
+// steps of 1/16 °C (the job of the Arduino OneWire + DallasTemperature
+// libraries, for one sensor per pin).
+// Wiring (Pico): sensor GND (black) -> GND, VDD (red) -> 3V3, DQ (yellow) ->
+// GP4, and a 4.7 kOhm resistor from DQ to 3V3. VDD must be connected: the
+// two-wire "parasite power" hook-up is not supported.
+// Other boards: only the pin name changes (STM32 "PA4", ESP "GPIO4", Uno
+// "D4" with the sensor and the resistor on 5 V).
+// The 1-Wire bit slots are made by the program with pin calls and
+// microsecond waits; begin() measures whether this chip is fast enough and
+// says so (error 3). That is expected to hold on the Pico and the STM32
+// boards; on the Uno the margin is a few microseconds on paper and nothing
+// has been measured on hardware, so this example is written for the Pico.
+// A failed or disturbed read is reported (CRC), never a guessed value.
+// not on: nucleo-f401re bluepill uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import ds18b20 from "mcu/drivers/ds18b20"
+
+fn show(hundredths: int) {
+    let sign = ""
+    let a = hundredths
+    if a < 0 {
+        sign = "-"
+        a = -a
+    }
+    const frac = a % 100
+    let pad = ""
+    if frac < 10 {
+        pad = "0"
+    }
+    print(`${sign}${a / 100}.${pad}${frac} C`)
+}
+
+fn why(code: int) {
+    if code == ds18b20.NO_DEVICE {
+        print("no sensor answers on the pin")
+    } else if code == ds18b20.BUS_LOW {
+        print("the line is low: a short, or the pull-up resistor is missing")
+    } else if code == ds18b20.TOO_SLOW {
+        print("this chip cannot make the 1-Wire timing in this program")
+    } else if code == ds18b20.CRC {
+        print("bad CRC: a disturbed transfer (long cable? handlers or tasks running?)")
+    } else if code == ds18b20.WRONG_FAMILY {
+        print("not a DS18B20: family code", ds18b20.family())
+    } else {
+        print("DS18B20 error", code)
+    }
+}
+
+let found = ds18b20.begin(mcu.pin("GP4"))
+if found {
+    print("DS18B20 found,", ds18b20.resolution(), "bits")
+} else {
+    why(ds18b20.error())
+}
+
+loop {
+    if !found {
+        mcu.delay(2s)
+        found = ds18b20.begin(mcu.pin("GP4"))
+        if !found {
+            why(ds18b20.error())
+        }
+    } else if ds18b20.read() {            // 750 ms: the conversion at 12 bits
+        show(ds18b20.temperature())       // 2506 is 25.06 °C
+        mcu.delay(1s)
+    } else {
+        why(ds18b20.error())
+        mcu.delay(1s)
+    }
+}

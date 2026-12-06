@@ -1,0 +1,297 @@
+// robotics/displays/neopixel — NeoPixel / WS2812 / SK6812 colour maths and
+// effects that produce the byte stream of a strip.
+//
+// This module computes; it does not transmit. The 800 kHz one-wire signal
+// needs precise timing, so on a Linux board the usual trick is an SPI MOSI
+// line at 2.4 MHz where every WS2812 bit becomes 3 SPI bits (1 -> 110,
+// 0 -> 100): `strip.toSpiBytes()` builds exactly that stream. Sending it
+// needs an SPI backend (any object with `transfer(data)`); with only a
+// microcontroller bridge, send `strip.toBytes()` to your own firmware.
+//
+// Colours are packed ints 0xRRGGBB (0xWWRRGGBB with a white channel), as in
+// the Adafruit_NeoPixel library, whose integer formulas are reproduced.
+//
+//   import { Strip, colorHSV, gamma32 } from "robotics/displays/neopixel"
+//   let strip = new Strip(30)                  // GRB order
+//   strip.setBrightness(64)
+//   strip.rainbow(0)
+//   spi.transfer(strip.toSpiBytes())?
+
+import { toBytes } from "../core/bus.fg"
+
+// Packs 8-bit channels into a colour.
+export fn rgb(r: int, g: int, b: int): int { return (r % 256) * 65536 + (g % 256) * 256 + b % 256 }
+
+export fn rgbw(r: int, g: int, b: int, w: int): int { return (w % 256) * 16777216 + rgb(r, g, b) }
+
+// [r, g, b, w] of a packed colour.
+export fn unpack(color: int): list {
+    return [(color / 65536) % 256, (color / 256) % 256, color % 256, (color / 16777216) % 256]
+}
+
+// Gamma 2.6 correction table of Adafruit_NeoPixel: round((x / 255) ^ 2.6 * 255).
+let GAMMA: list<u8> = []
+for i in 0..256 { GAMMA.push(int((i / 255.0) ** 2.6 * 255.0 + 0.5)) }
+
+export fn gamma8(x: int): int { return GAMMA[x % 256] }
+
+// Gamma correction of every channel of a packed colour.
+export fn gamma32(color: int): int {
+    const c = unpack(color)
+    return rgbw(GAMMA[c[0]], GAMMA[c[1]], GAMMA[c[2]], GAMMA[c[3]])
+}
+
+// Hue 0..65535 (one turn of the colour wheel: 0 red, 21845 green, 43690
+// blue), saturation and value 0..255 -> packed RGB (Adafruit `ColorHSV`).
+export fn colorHSV(hue: int, sat: int = 255, val: int = 255): int {
+    let h = hue % 65536
+    if h < 0 { h += 65536 }
+    h = (h * 1530 + 32768) / 65536
+    let r = 0
+    let g = 0
+    let b = 0
+    if h < 510 {
+        if h < 255 {
+            r = 255
+            g = h
+        } else {
+            r = 510 - h
+            g = 255
+        }
+    } else if h < 1020 {
+        if h < 765 {
+            g = 255
+            b = h - 510
+        } else {
+            g = 1020 - h
+            b = 255
+        }
+    } else if h < 1530 {
+        if h < 1275 {
+            r = h - 1020
+            b = 255
+        } else {
+            r = 255
+            b = 1530 - h
+        }
+    } else {
+        r = 255
+    }
+    const v1 = 1 + val
+    const s1 = 1 + sat
+    const s2 = 255 - sat
+    return rgb(((r * s1 / 256 + s2) * v1) / 256, ((g * s1 / 256 + s2) * v1) / 256, ((b * s1 / 256 + s2) * v1) / 256)
+}
+
+// The classic "Wheel" of the strandtest sketch: 0..255 -> red, blue, green, red.
+export fn wheel(pos: int): int {
+    let p = 255 - pos % 256
+    if p < 85 { return rgb(255 - p * 3, 0, p * 3) }
+    if p < 170 {
+        p -= 85
+        return rgb(0, p * 3, 255 - p * 3)
+    }
+    p -= 170
+    return rgb(p * 3, 255 - p * 3, 0)
+}
+
+// Every channel multiplied by scale / 256 (scale 0..256).
+export fn dim(color: int, scale: int): int {
+    const c = unpack(color)
+    return rgbw(c[0] * scale / 256, c[1] * scale / 256, c[2] * scale / 256, c[3] * scale / 256)
+}
+
+// Linear blend: amount 0 = a, 255 = b.
+export fn blend(a: int, b: int, amount: int): int {
+    const x = unpack(a)
+    const y = unpack(b)
+    let out = []
+    for i in 0..4 { out.push(x[i] + (y[i] - x[i]) * amount / 255) }
+    return rgbw(out[0], out[1], out[2], out[3])
+}
+
+// SPI encoding table: a data byte becomes 3 bytes (24 SPI bits).
+let SPI = []
+for v in 0..256 {
+    let bits = 0
+    let x = v
+    let mult = 1
+    // Walk from the least significant bit; each bit is 1b0 (b first on the wire).
+    for i in 0..8 {
+        const b = x % 2
+        bits += (4 + b * 2) * mult
+        mult *= 8
+        x = x / 2
+    }
+    SPI.push([bits / 65536, (bits / 256) % 256, bits % 256])
+}
+
+// WS2812 data bytes -> SPI bytes for a 2.4 MHz MOSI line (3 SPI bits per
+// bit), followed by `resetBytes` zero bytes: the latch gap (90 bytes = 300 us).
+export fn encodeSpi(data, resetBytes: int = 90): buffer {
+    const src = toBytes(data)
+    let out = bytes(len(src) * 3 + resetBytes)
+    let at = 0
+    for v in src {
+        const t = SPI[v]
+        out[at] = t[0]
+        out[at + 1] = t[1]
+        out[at + 2] = t[2]
+        at += 3
+    }
+    return out
+}
+
+const CHANNEL = { R: 0, G: 1, B: 2, W: 3 }
+
+export struct Strip {
+    n = 0
+    order = "GRB"         // wire order: GRB (WS2812), RGB, BRG, GRBW (SK6812 RGBW), RGBW…
+    pixels = []           // packed colours, before brightness
+    brightness = 255
+    map = []
+
+    new(n: int, order: str = "GRB") {
+        this.n = n
+        this.order = order
+        let pixels: list<int> = []
+        this.map = []
+        for ch in order.upper().chars() {
+            const idx = CHANNEL.get(ch)
+            if idx == nil { panic("neopixel: unknown channel '" + ch + "' in order " + order) }
+            this.map.push(idx)
+        }
+        for i in 0..n { pixels.push(0) }
+        this.pixels = pixels
+    }
+
+    // Bytes per pixel on the wire (3 or 4).
+    bytesPerPixel(): int { return len(this.map) }
+
+    setPixel(i: int, color: int) {
+        if i >= 0 && i < this.n { this.pixels[i] = color }
+        return this
+    }
+
+    setRGB(i: int, r: int, g: int, b: int, w: int = 0) { return this.setPixel(i, rgbw(r, g, b, w)) }
+
+    getPixel(i: int): int { return this.pixels[i] }
+
+    // Fills `count` pixels from `first` (all by default).
+    fill(color: int, first: int = 0, count = nil) {
+        let end = this.n
+        if count != nil && first + count < end { end = first + count }
+        let px = this.pixels
+        for i in first..end { px[i] = color }
+        return this
+    }
+
+    clear() { return this.fill(0) }
+
+    // 0..255, applied when the bytes are produced (the pixels keep full precision).
+    setBrightness(b: int) {
+        this.brightness = b
+        return this
+    }
+
+    // ----- effects: each call draws one frame from its arguments -----
+
+    // The whole strip as `reps` turns of the colour wheel starting at `firstHue`.
+    rainbow(firstHue: int = 0, reps: int = 1, sat: int = 255, val: int = 255, gammify: bool = true) {
+        for i in 0..this.n {
+            let c = colorHSV(firstHue + i * reps * 65536 / this.n, sat, val)
+            if gammify { c = gamma32(c) }
+            this.pixels[i] = c
+        }
+        return this
+    }
+
+    // Every `spacing`-th pixel lit, shifted by `step`.
+    theaterChase(color: int, step: int, spacing: int = 3, background: int = 0) {
+        let px = this.pixels
+        for i in 0..this.n {
+            if (i + spacing - step % spacing) % spacing == 0 {
+                px[i] = color
+            } else {
+                px[i] = background
+            }
+        }
+        return this
+    }
+
+    // The first `step` pixels lit (colour wipe in progress).
+    colorWipe(color: int, step: int, background: int = 0) {
+        let px = this.pixels
+        for i in 0..this.n {
+            if i < step {
+                px[i] = color
+            } else {
+                px[i] = background
+            }
+        }
+        return this
+    }
+
+    // A bright head at `head` followed by a tail of `tail` pixels fading
+    // out linearly behind it (towards lower indexes); wraps around when
+    // `wrap` is true.
+    comet(color: int, head: int, tail: int = 5, wrap: bool = false) {
+        let px = this.pixels
+        for i in 0..this.n { px[i] = 0 }
+        for d in 0..(tail + 1) {
+            let i = head - d
+            if wrap {
+                i = i % this.n
+                if i < 0 { i += this.n }
+            }
+            if i >= 0 && i < this.n { this.pixels[i] = dim(color, 256 * (tail + 1 - d) / (tail + 1)) }
+        }
+        return this
+    }
+
+    // Dims every pixel by amount / 256 (FastLED `fadeToBlackBy`).
+    fade(amount: int) {
+        for i in 0..this.n { this.pixels[i] = dim(this.pixels[i], 256 - amount) }
+        return this
+    }
+
+    // Rotates the pixels by `k` positions towards higher indexes.
+    rotate(k: int = 1) {
+        let out: list<int> = []
+        for i in 0..this.n {
+            let j = (i - k) % this.n
+            if j < 0 { j += this.n }
+            out.push(this.pixels[j])
+        }
+        this.pixels = out
+        return this
+    }
+
+    // The data bytes in wire order, with the brightness applied the way
+    // Adafruit_NeoPixel does: c * (brightness + 1) / 256 (255 = unchanged).
+    toBytes(): buffer {
+        const bpp = len(this.map)
+        let out = bytes(this.n * bpp)
+        const scale = this.brightness + 1
+        let at = 0
+        for p in this.pixels {
+            const c = unpack(p)
+            for ch in this.map {
+                out[at] = c[ch] * scale / 256
+                at += 1
+            }
+        }
+        return out
+    }
+
+    // The SPI stream of the strip (see `encodeSpi`).
+    toSpiBytes(resetBytes: int = 90): buffer { return encodeSpi(this.toBytes(), resetBytes) }
+
+    // Estimated current in mA at 5 V: 20 mA per channel at full scale plus
+    // 1 mA quiescent per pixel.
+    currentMa(): float {
+        let sum = 0
+        for b in this.toBytes() { sum += b }
+        return sum * 20.0 / 255.0 + this.n
+    }
+}

@@ -1,0 +1,96 @@
+// 36. Bit operators, sized numbers and char (a self-test).
+//
+// Every check computes with variables (nothing is folded at compile time) and
+// compares with the value Go gives for the same expression on 32-bit ints.
+// The last line binds a value outside its sized type on purpose: the program
+// must stop there with a runtime error that names the line.
+//
+//   fogu mcu run examples/36-bits-sized-selftest.fg --seconds 3
+
+import mcu from "mcu"
+
+let ok: u8 = 0
+let failed: u8 = 0
+
+fn check(name: str, got: int, want: int) {
+    if got == want {
+        ok += 1
+    } else {
+        failed += 1
+        print(`FAIL ${name}: got ${got}, want ${want}`)
+    }
+}
+
+let a = 12
+let b = 10
+let one = 1
+let neg = 0 - 16
+
+// operators
+check("and", a & b, 8)
+check("or", a | b, 14)
+check("xor", a ^ b, 6)
+check("not", ~a, 0 - 13)
+check("shl", one << 10, 1024)
+check("shl 31", one << 31, 0 - 2147483647 - 1)
+check("shl 32", one << 32, 0)
+check("shr", neg >> 2, 0 - 4)
+check("shr sign", neg >> 40, 0 - 1)
+check("shr pos", a >> 40, 0)
+
+// precedence: << >> & bind like *, | ^ like +, all tighter than comparisons
+check("prec 1", one + 2 << 3, 17)
+check("prec 2", one | 2 * 4, 9)
+check("prec 3", 5 ^ one | 8, 12)
+let masked = a & b == 8
+if masked { ok += 1 } else { failed += 1; print("FAIL prec 4") }
+
+// compound assignment
+let f = 5
+f |= 2
+f &= ~1
+f ^= 4
+f <<= 4
+f >>= 1
+check("compound", f, 16)
+
+// sized conversions keep the low bits
+let big = 300
+check("uint8", uint8(big), 44)
+check("int8", int8(200 + 0 * big), 0 - 56)
+check("uint16", uint16(0 - one), 65535)
+check("int16", int16(40000 + 0 * big), 0 - 25536)
+check("byte", byte(big + 256), 44)
+check("int32", int32(big), 300)
+check("bool", uint8(masked), 1)
+
+// sized annotations: a value inside the range passes through
+fn scale(v: uint8, by: int8): int16 {
+    return int16(v * by)
+}
+let level: uint8 = uint8(big)
+check("annotated", scale(level, 0 - 3), 0 - 132)
+
+// an 8-bit rotate, the usual use of all of them together
+fn rotl8(v: uint8, n: int): uint8 {
+    return uint8(v << n | v >> (8 - n))   // the shift binds tighter than -: the parentheses matter
+}
+check("rotl8", rotl8(129, 1), 3)
+check("rotl8 4", rotl8(0xF0 + 0 * big, 4), 15)
+
+// char: one character, from its code and back
+let c: char = "A"
+check("code", c.code(), 65)
+check("char", char(c.code() + 1).code(), 66)
+fn upper(ch: char): char {
+    if ch.code() >= 97 && ch.code() <= 122 { return char(ch.code() & ~32) }
+    return ch
+}
+check("upper", upper("q").code(), 81)
+if char(72) + char(105) == "Hi" { ok += 1 } else { failed += 1; print("FAIL char concat") }
+
+print(`${ok} ok, ${failed} failed`)
+
+// outside its type: stops here
+let tooBig: uint8 = big
+print("not reached", tooBig)

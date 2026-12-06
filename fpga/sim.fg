@@ -1,0 +1,814 @@
+// fpga/sim — a cycle-based simulator for modules described with hdl.fg.
+//
+//   import { simulate } from "fpga/sim"
+//
+//   let sim = simulate(top, { trace: true })?
+//   sim.set("en", 1)
+//   sim.tick(10)                    // ten periods of the input "clk"
+//   print(sim.get("count"))
+//   sim.writeVcd("wave.vcd")?       // open with GTKWave or Surfer
+//
+// The design is flattened: signals of instances are named "inst.signal".
+// Values are two-state (0 and 1): registers start at their `init` value and
+// memories at their initial contents, exactly as the generated Verilog
+// declares them, so there is no unknown (x) state.
+//
+// A clock is an ordinary input. `tick` settles the combinational logic,
+// raises the clock (clocked processes run, all sampling the values from
+// before the edge), then lowers it. Clocks derived from registers work too:
+// after every change the simulator looks for new edges until nothing moves.
+//
+// Asking for a signal that does not exist, or setting a value that does not
+// fit, is a programming mistake and stops the program.
+
+import math from "fogu:math"
+import types from "fogu:types"
+import { isPort, isExpr, lit } from "./hdl.fg"
+
+const SETTLE_LIMIT = 1000
+
+fn maskOf(w) {
+    return (1 << w) - 1
+}
+
+// a * b for values up to 32 bits, without overflowing a 64-bit int.
+fn mulWide(a, b) {
+    const low = a * (b & 0xFFFF)
+    const high = (a * (b >> 16)) & 0xFFFFFFFF
+    return low + (high << 16)
+}
+
+// st: the simulator being built. env: { sigs, params, mems } of one instance.
+fn cx(e, env, st) {
+    let vals = st.vals
+    const k = e.kind
+    if k == "const" {
+        const v = e.value
+        return () => v
+    }
+    if k == "param" {
+        const v = env.params[e.name]
+        return () => v
+    }
+    if k == "sig" {
+        const i = env.sigs[e.name]
+        return () => vals[i]
+    }
+    const mask = maskOf(e.width)
+    if k == "bin" {
+        const f = cx(e.args[0], env, st)
+        const g = cx(e.args[1], env, st)
+        return match e.op {
+            "+" => () => (f() + g()) & mask
+            "-" => () => (f() - g()) & mask
+            "*" => () => mulWide(f(), g()) & mask
+            "&" => () => f() & g()
+            "|" => () => f() | g()
+            _ => () => f() ^ g()
+        }
+    }
+    if k == "cmp" {
+        const f = cx(e.args[0], env, st)
+        const g = cx(e.args[1], env, st)
+        const sign = 1 << (e.args[0].width - 1)
+        const test = match e.op {
+            "==" => () => f() == g()
+            "!=" => () => f() != g()
+            "<" => () => f() < g()
+            "<=" => () => f() <= g()
+            ">" => () => f() > g()
+            ">=" => () => f() >= g()
+            "s<" => () => (f() ^ sign) < (g() ^ sign)
+            "s<=" => () => (f() ^ sign) <= (g() ^ sign)
+            "s>" => () => (f() ^ sign) > (g() ^ sign)
+            _ => () => (f() ^ sign) >= (g() ^ sign)
+        }
+        return fn() {
+            if test() { return 1 }
+            return 0
+        }
+    }
+    if k == "shift" {
+        const f = cx(e.args[0], env, st)
+        const g = cx(e.args[1], env, st)
+        const w = e.width
+        const sign = 1 << (w - 1)
+        if e.op == "<<" {
+            return fn() {
+                const n = g()
+                if n >= w { return 0 }
+                return (f() << n) & mask
+            }
+        }
+        if e.op == ">>" {
+            return fn() {
+                const n = g()
+                if n >= w { return 0 }
+                return f() >> n
+            }
+        }
+        return fn() {
+            let n = g()
+            if n >= w { n = w - 1 }
+            return (((f() ^ sign) - sign) >> n) & mask
+        }
+    }
+    if k == "un" {
+        const f = cx(e.args[0], env, st)
+        const full = maskOf(e.args[0].width)
+        return match e.op {
+            "~" => () => (~f()) & mask
+            "-" => () => (-f()) & mask
+            "&" => fn() {
+                if f() == full { return 1 }
+                return 0
+            }
+            "|" => fn() {
+                if f() != 0 { return 1 }
+                return 0
+            }
+            _ => () => math.popcount(f()) & 1
+        }
+    }
+    if k == "slice" {
+        const f = cx(e.args[0], env, st)
+        const lo = e.value
+        return () => (f() >> lo) & mask
+    }
+    if k == "ext" {
+        const f = cx(e.args[0], env, st)
+        if e.op == "zext" { return f }
+        const sign = 1 << (e.args[0].width - 1)
+        return () => ((f() ^ sign) - sign) & mask
+    }
+    if k == "mux" {
+        const c = cx(e.args[0], env, st)
+        const a = cx(e.args[1], env, st)
+        const b = cx(e.args[2], env, st)
+        return fn() {
+            if c() == 1 { return a() }
+            return b()
+        }
+    }
+    if k == "cat" {
+        const fs = e.args.map((a) => cx(a, env, st))
+        const ws = e.args.map((a) => a.width)
+        const n = len(fs)
+        if n == 2 {
+            const f = fs[0]
+            const g = fs[1]
+            const w1 = ws[1]
+            return () => (f() << w1) | g()
+        }
+        return fn() {
+            let acc = 0
+            let i = 0
+            while i < n {
+                acc = (acc << ws[i]) | fs[i]()
+                i += 1
+            }
+            return acc
+        }
+    }
+    if k == "rep" {
+        const f = cx(e.args[0], env, st)
+        const w = e.args[0].width
+        const n = e.value
+        return fn() {
+            const v = f()
+            let acc = 0
+            let i = 0
+            while i < n {
+                acc = (acc << w) | v
+                i += 1
+            }
+            return acc
+        }
+    }
+    // memread: an address past the last word reads 0 (Verilog gives x).
+    const words = st.mems[env.mems[e.mem.name]]
+    const depth = e.mem.depth
+    const addr = cx(e.args[0], env, st)
+    return fn() {
+        const a = addr()
+        if a >= depth { return 0 }
+        return words[a]
+    }
+}
+
+// Statements of a process as one function. `dest` is the list the
+// assignments write to: the values themselves for combinational processes,
+// the next-state list for clocked ones.
+fn cstmts(list, env, st, dest) {
+    let fns = []
+    for s in list {
+        if s.k == "set" {
+            const i = env.sigs[s.target.name]
+            const f = cx(s.expr, env, st)
+            fns.push(fn() { dest[i] = f() })
+        } else if s.k == "write" {
+            const mi = env.mems[s.mem.name]
+            const depth = s.mem.depth
+            const addr = cx(s.addr, env, st)
+            const data = cx(s.data, env, st)
+            const queue = st.memQueue
+            fns.push(fn() {
+                const a = addr()
+                if a < depth { queue.push([mi, a, data()]) }
+            })
+        } else if s.k == "if" {
+            const conds = s.branches.map((br) => cx(br[0], env, st))
+            const bodies = s.branches.map((br) => cstmts(br[1], env, st, dest))
+            const other = match s.other == nil { true => nil, false => cstmts(s.other, env, st, dest) }
+            const n = len(conds)
+            fns.push(fn() {
+                let i = 0
+                while i < n {
+                    if conds[i]() == 1 {
+                        bodies[i]()
+                        return
+                    }
+                    i += 1
+                }
+                if other != nil { other() }
+            })
+        } else if s.k == "case" {
+            const sel = cx(s.expr, env, st)
+            let table = {}
+            for item in s.items {
+                const body = cstmts(item[1], env, st, dest)
+                for v in item[0] {
+                    const value = match v.kind == "param" { true => env.params[v.name], false => v.value }
+                    if table[str(value)] == nil { table[str(value)] = body }
+                }
+            }
+            const other = match s.other == nil { true => nil, false => cstmts(s.other, env, st, dest) }
+            fns.push(fn() {
+                const body = table[str(sel())]
+                if body != nil {
+                    body()
+                } else if other != nil {
+                    other()
+                }
+            })
+        }
+    }
+    const n = len(fns)
+    if n == 1 { return fns[0] }
+    return fn() {
+        let i = 0
+        while i < n {
+            fns[i]()
+            i += 1
+        }
+    }
+}
+
+fn depsOf(e, env, out) {
+    if e.kind == "sig" {
+        out.push(env.sigs[e.name])
+        return
+    }
+    for a in e.args { depsOf(a, env, out) }
+}
+
+fn stmtDeps(list, env, out) {
+    for s in list {
+        if s.k == "set" {
+            depsOf(s.expr, env, out)
+        } else if s.k == "if" {
+            for br in s.branches {
+                depsOf(br[0], env, out)
+                stmtDeps(br[1], env, out)
+            }
+            if s.other != nil { stmtDeps(s.other, env, out) }
+        } else if s.k == "case" {
+            depsOf(s.expr, env, out)
+            for item in s.items { stmtDeps(item[1], env, out) }
+            if s.other != nil { stmtDeps(s.other, env, out) }
+        }
+    }
+}
+
+fn stmtTargets(list, env, out) {
+    for s in list {
+        if s.k == "set" {
+            const i = env.sigs[s.target.name]
+            if !out.contains(i) { out.push(i) }
+        } else if s.k == "if" {
+            for br in s.branches { stmtTargets(br[1], env, out) }
+            if s.other != nil { stmtTargets(s.other, env, out) }
+        } else if s.k == "case" {
+            for item in s.items { stmtTargets(item[1], env, out) }
+            if s.other != nil { stmtTargets(s.other, env, out) }
+        }
+    }
+}
+
+// Adds the instance of `m` named by `prefix` to the simulator; returns its env.
+fn elaborate(st, m, prefix, overrides, scope) {
+    if m.blackbox {
+        return nil, error(`fpga: ${prefix}${m.name} is a blackbox and cannot be simulated`)
+    }
+    let env = { sigs: {}, params: {}, mems: {} }
+    for p in m.params {
+        const v = overrides[p.name]
+        env.params[p.name] = match v != nil && p.role == "parameter" { true => lit(v, p.width).value, false => p.value }
+    }
+    for s in m.signals {
+        const i = len(st.vals)
+        st.vals.push(s.init)
+        st.next.push(s.init)
+        st.ext.push(0)
+        st.names.push(prefix + s.name)
+        st.widths.push(s.width)
+        st.index[prefix + s.name] = i
+        env.sigs[s.name] = i
+        scope.sigs.push([s.name, i])
+        if prefix == "" && isPort(s) { st.topPorts.push([s.name, s.role, s.width, i]) }
+    }
+    for mem in m.memories {
+        let words = []
+        for i in 0..mem.depth {
+            words.push(match i < len(mem.init) { true => mem.init[i], false => 0 })
+        }
+        env.mems[mem.name] = len(st.mems)
+        st.memIndex[prefix + mem.name] = len(st.mems)
+        st.memWidths.push(mem.width)
+        st.mems.push(words)
+    }
+    let vals = st.vals
+    for a in m.assigns {
+        const i = env.sigs[a.target.name]
+        const f = cx(a.expr, env, st)
+        const deps = []
+        depsOf(a.expr, env, deps)
+        st.nodes.push({ targets: [i], deps: deps, run: fn() { vals[i] = f() }, what: prefix + a.target.name })
+    }
+    for t in m.tristates {
+        const i = env.sigs[t.pad.name]
+        const oe = cx(t.oe, env, st)
+        let out = cx(t.out, env, st)
+        const ext = st.ext
+        const deps = []
+        depsOf(t.oe, env, deps)
+        depsOf(t.out, env, deps)
+        st.nodes.push({
+            targets: [i],
+            deps: deps,
+            run: fn() {
+                if oe() == 1 {
+                    vals[i] = out()
+                } else {
+                    vals[i] = ext[i]
+                }
+            },
+            what: prefix + t.pad.name,
+        })
+        st.pads[prefix + t.pad.name] = i
+    }
+    for p in m.procs {
+        const targets = []
+        stmtTargets(p.body, env, targets)
+        if p.kind == "comb" {
+            const all = []
+            stmtDeps(p.body, env, all)
+            const deps = all.filter((d) => !targets.contains(d))
+            st.nodes.push({ targets: targets, deps: deps, run: cstmts(p.body, env, st, vals), what: `${prefix}comb process` })
+        } else {
+            const body = cstmts(p.body, env, st, st.next)
+            const inits = targets.map((t) => m.signals.find((s) => env.sigs[s.name] == t).init)
+            let run = body
+            let rst = -1
+            if p.rst != nil {
+                rst = env.sigs[p.rst.name]
+                const active = p.rstActive
+                let next = st.next
+                const ri = rst
+                run = fn() {
+                    if vals[ri] == active {
+                        for j, t in targets { next[t] = inits[j] }
+                    } else {
+                        body()
+                    }
+                }
+            }
+            st.syncs.push({
+                clk: env.sigs[p.clk.name],
+                level: match p.edge == "pos" { true => 1, false => 0 },
+                rst: rst,
+                rstActive: p.rstActive,
+                async: p.async,
+                targets: targets,
+                inits: inits,
+                run: run,
+                prev: 0,
+            })
+        }
+    }
+    for inst in m.instances {
+        const childScope = { name: inst.name, sigs: [], children: [] }
+        scope.children.push(childScope)
+        const [cenv, err] = elaborate(st, inst.module, `${prefix}${inst.name}.`, inst.params, childScope)
+        if err != nil { return nil, err }
+        for port in inst.module.ports() {
+            const value = inst.conns[port.name]
+            if value == nil { continue }
+            const ci = cenv.sigs[port.name]
+            if port.role == "input" {
+                const e = match isExpr(value) { true => value, false => lit(value, port.width) }
+                const f = cx(e, env, st)
+                const deps = []
+                depsOf(e, env, deps)
+                st.nodes.push({ targets: [ci], deps: deps, run: fn() { vals[ci] = f() }, what: st.names[ci] })
+            } else {
+                const pi = env.sigs[value.name]
+                st.nodes.push({ targets: [pi], deps: [ci], run: fn() { vals[pi] = vals[ci] }, what: st.names[pi] })
+            }
+        }
+    }
+    return env, nil
+}
+
+// Orders the combinational nodes so that each runs after what it reads.
+fn schedule(st) {
+    let driver = {}
+    for n, node in st.nodes {
+        for t in node.targets { driver[str(t)] = n }
+    }
+    const count = len(st.nodes)
+    let pending = []      // number of unscheduled nodes each node waits for
+    let users = []        // nodes that read each node
+    for n in 0..count {
+        pending.push(0)
+        users.push([])
+    }
+    for n, node in st.nodes {
+        let seen = []
+        for d in node.deps {
+            const src = driver[str(d)]
+            if src == nil || seen.contains(src) { continue }
+            seen.push(src)
+            pending[n] += 1
+            users[src].push(n)
+        }
+    }
+    let order = []
+    let ready = []
+    for n in 0..count {
+        if pending[n] == 0 { ready.push(n) }
+    }
+    let head = 0
+    while head < len(ready) {
+        const n = ready[head]
+        head += 1
+        order.push(st.nodes[n].run)
+        for u in users[n] {
+            pending[u] -= 1
+            if pending[u] == 0 { ready.push(u) }
+        }
+    }
+    if len(order) < count {
+        let stuck = []
+        for n in 0..count {
+            if pending[n] > 0 { stuck.push(st.nodes[n].what) }
+        }
+        return nil, error(`fpga: combinational loop through ${stuck.join(", ")}`)
+    }
+    return order, nil
+}
+
+fn vcdId(n) {
+    let id = ""
+    let v = n
+    loop {
+        id += char(33 + v % 94)
+        v = v / 94
+        if v == 0 { break }
+    }
+    return id
+}
+
+fn bits(value, width) {
+    let s = ""
+    let i = width - 1
+    while i >= 0 {
+        s += str((value >> i) & 1)
+        i -= 1
+    }
+    return s
+}
+
+export struct Sim {
+    top = nil
+    vals = nil          // current value of every signal
+    next = nil          // next value of registers, during a clock edge
+    ext = nil           // value outside an inout pin
+    names = nil
+    widths = nil
+    index = nil         // name -> position in vals
+    mems = nil
+    memIndex = nil
+    memWidths = nil
+    memQueue = nil
+    pads = nil
+    nodes = nil
+    order = nil
+    syncs = nil
+    topPorts = nil      // [name, role, width, index]
+    scope = nil
+    error = nil         // set when the design does not settle
+    time = 0
+    half = 5            // half a clock period, in VCD time units (ns)
+    tracing = false
+    recording = false
+    vcdLines = nil
+    dumped = nil
+    stamp = -1
+    rows = nil
+    recClock = ""
+
+    new(top) {
+        this.top = top
+        this.vals = []
+        this.next = []
+        this.ext = []
+        this.names = []
+        this.widths = []
+        this.index = {}
+        this.mems = []
+        this.memIndex = {}
+        this.memWidths = []
+        this.memQueue = []
+        this.pads = {}
+        this.nodes = []
+        this.order = []
+        this.syncs = []
+        this.topPorts = []
+        this.scope = { name: top.name, sigs: [], children: [] }
+        this.vcdLines = []
+        this.dumped = []
+        this.rows = []
+    }
+
+    fn at(name) {
+        const i = this.index[name]
+        if i == nil { panic(`fpga sim: no signal named '${name}'`) }
+        return i
+    }
+
+    // Sets a top-level input (or the outside value of an inout pin). The
+    // logic is not evaluated until `eval` or `tick`.
+    fn set(name, value) {
+        const i = this.at(name)
+        if typeof(value) == "bool" { value = match value { true => 1, false => 0 } }
+        const port = this.topPorts.find((p) => p[0] == name)
+        if port == nil || (port[1] != "input" && port[1] != "inout") {
+            panic(`fpga sim: '${name}' is not an input of the top module`)
+        }
+        if typeof(value) != "int" || value < 0 || value > maskOf(this.widths[i]) {
+            panic(`fpga sim: ${value} does not fit in '${name}' (${this.widths[i]} bits)`)
+        }
+        if port[1] == "inout" {
+            this.ext[i] = value
+            if this.pads[name] == nil { this.vals[i] = value }
+        } else {
+            this.vals[i] = value
+        }
+    }
+
+    // The value of any signal; signals of instances are "inst.signal".
+    fn get(name) {
+        return this.vals[this.at(name)]
+    }
+
+    // The value read as a two's complement number.
+    fn getSigned(name) {
+        const i = this.at(name)
+        const sign = 1 << (this.widths[i] - 1)
+        return (this.vals[i] ^ sign) - sign
+    }
+
+    fn signals() {
+        return this.names.slice(0)
+    }
+
+    // A copy of the words of a memory ("ram", or "inst.ram").
+    fn mem(name) {
+        const i = this.memIndex[name]
+        if i == nil { panic(`fpga sim: no memory named '${name}'`) }
+        return this.mems[i].slice(0)
+    }
+
+    fn memSet(name, addr, value) {
+        const i = this.memIndex[name]
+        if i == nil { panic(`fpga sim: no memory named '${name}'`) }
+        if addr < 0 || addr >= len(this.mems[i]) || value < 0 || value > maskOf(this.memWidths[i]) {
+            panic(`fpga sim: memSet('${name}', ${addr}, ${value}) is out of range`)
+        }
+        this.mems[i][addr] = value
+    }
+
+    // Settles the design: combinational logic, then every clocked process
+    // whose clock just had its edge, until nothing changes.
+    fn eval() {
+        let vals = this.vals
+        let next = this.next
+        const order = this.order
+        const syncs = this.syncs
+        const count = len(order)
+        let rounds = 0
+        loop {
+            let i = 0
+            while i < count {
+                order[i]()
+                i += 1
+            }
+            let fired = []
+            let again = false
+            for p in syncs {
+                const c = vals[p.clk]
+                const edge = c != p.prev && c == p.level
+                p.prev = c
+                if p.async && vals[p.rst] == p.rstActive {
+                    for j, t in p.targets {
+                        if vals[t] != p.inits[j] {
+                            vals[t] = p.inits[j]
+                            again = true
+                        }
+                    }
+                } else if edge {
+                    fired.push(p)
+                }
+            }
+            if len(fired) > 0 {
+                again = true
+                for p in fired {
+                    for t in p.targets { next[t] = vals[t] }
+                }
+                for p in fired { p.run() }
+                for p in fired {
+                    for t in p.targets { vals[t] = next[t] }
+                }
+                for w in this.memQueue { this.mems[w[0]][w[1]] = w[2] }
+                this.memQueue.clear()
+            }
+            if !again { break }
+            rounds += 1
+            if rounds > SETTLE_LIMIT {
+                this.error = error("fpga sim: the design does not settle (a clock or asynchronous reset depends on itself)")
+                return this.error
+            }
+        }
+        return this.error
+    }
+
+    // `n` periods of the clock input `clock`: settle, rising edge, falling
+    // edge. Inputs set before the call are seen by the rising edge.
+    fn tick(n = 1, clock = "clk") {
+        const ci = this.at(clock)
+        if this.topPorts.find((p) => p[0] == clock && p[1] == "input" && p[2] == 1) == nil {
+            panic(`fpga sim: '${clock}' is not a 1-bit input of the top module`)
+        }
+        let k = 0
+        while k < n {
+            this.vals[ci] = 0
+            this.eval()
+            this.dump()
+            if this.recording { this.record(clock) }
+            this.time += this.half
+            this.vals[ci] = 1
+            this.eval()
+            this.dump()
+            this.time += this.half
+            this.vals[ci] = 0
+            this.eval()
+            this.dump()
+            k += 1
+        }
+        return this.error
+    }
+
+    // Moves the time of the waveform forward, for programs that drive the
+    // clocks themselves with set and eval.
+    fn advance(units) {
+        this.dump()
+        this.time += units
+    }
+
+    fn record(clock) {
+        if this.recClock == "" { this.recClock = clock }
+        if this.recClock != clock {
+            this.error = error("fpga sim: a recorded run must use a single clock")
+            return
+        }
+        let ins = []
+        let outs = []
+        for p in this.topPorts {
+            if p[0] == clock { continue }
+            if p[1] == "input" { ins.push(this.vals[p[3]]) }
+            if p[1] == "output" || p[1] == "outreg" { outs.push(this.vals[p[3]]) }
+        }
+        this.rows.push([ins, outs])
+    }
+
+    // What a run made with { record: true } saw, cycle by cycle: the inputs
+    // applied before each rising edge and the outputs at that moment.
+    // verify.fg turns it into a Verilog testbench.
+    fn recorded() {
+        let ins = []
+        let outs = []
+        for p in this.topPorts {
+            if p[0] == this.recClock { continue }
+            if p[1] == "input" { ins.push({ name: p[0], width: p[2] }) }
+            if p[1] == "output" || p[1] == "outreg" { outs.push({ name: p[0], width: p[2] }) }
+        }
+        return { clock: this.recClock, inputs: ins, outputs: outs, rows: this.rows, half: this.half }
+    }
+
+    fn dump() {
+        if !this.tracing { return }
+        const vals = this.vals
+        let dumped = this.dumped
+        const first = len(dumped) == 0
+        let stamped = this.stamp == this.time
+        let i = 0
+        const n = len(vals)
+        while i < n {
+            const v = vals[i]
+            if first || dumped[i] != v {
+                if !stamped {
+                    this.vcdLines.push(`#${this.time}`)
+                    this.stamp = this.time
+                    stamped = true
+                }
+                if this.widths[i] == 1 {
+                    this.vcdLines.push(`${v}${vcdId(i)}`)
+                } else {
+                    this.vcdLines.push(`b${bits(v, this.widths[i])} ${vcdId(i)}`)
+                }
+                if first { dumped.push(v) } else { dumped[i] = v }
+            }
+            i += 1
+        }
+    }
+
+    // The waveform recorded so far (needs { trace: true }), in VCD format.
+    fn vcd() {
+        let out = ["$version Fogu fpga simulator $end", "$timescale 1ns $end"]
+        this.scopeLines(this.scope, out)
+        out.push("$enddefinitions $end")
+        for line in this.vcdLines { out.push(line) }
+        if this.stamp != this.time { out.push(`#${this.time}`) }
+        return out.join("\n") + "\n"
+    }
+
+    fn scopeLines(scope, out) {
+        out.push(`$scope module ${scope.name} $end`)
+        for s in scope.sigs {
+            const w = this.widths[s[1]]
+            const suffix = match w == 1 { true => "", false => ` [${w - 1}:0]` }
+            out.push(`$var wire ${w} ${vcdId(s[1])} ${s[0]}${suffix} $end`)
+        }
+        for child in scope.children { this.scopeLines(child, out) }
+        out.push("$upscope $end")
+    }
+
+    fn writeVcd(path) {
+        if !this.tracing { return error("fpga sim: no waveform was recorded; create the simulator with { trace: true }") }
+        const r = Fogu.file(path).write(this.vcd())
+        if typeof(r) == "error" { return r }
+        return nil
+    }
+}
+
+// A simulator for `top`. Options:
+//   trace   true: keep the waveform, for vcd() and writeVcd(path)
+//   record  true: keep inputs and outputs of every tick, for recorded()
+//   period  clock period in VCD time units, an even int (10)
+export fn simulate(top, opts = nil) {
+    if types.of(top) != "Module" { return nil, error("fpga: simulate expects a Module") }
+    const cerr = top.check()
+    if cerr != nil { return nil, cerr }
+    const o = opts ?? {}
+    for key in o.keys() {
+        if !["trace", "record", "period"].contains(key) { return nil, error(`fpga: simulate: unknown option '${key}'`) }
+    }
+    const period = o["period"] ?? 10
+    if typeof(period) != "int" || period < 2 || period % 2 != 0 {
+        return nil, error("fpga: simulate: period must be an even int, 2 or more")
+    }
+    let sim = new Sim(top)
+    sim.half = period / 2
+    sim.tracing = o["trace"] == true
+    sim.recording = o["record"] == true
+    const [_, err] = elaborate(sim, top, "", {}, sim.scope)
+    if err != nil { return nil, err }
+    const [order, serr] = schedule(sim)
+    if serr != nil { return nil, serr }
+    sim.order = order
+    for run in order { run() }
+    for p in sim.syncs { p.prev = sim.vals[p.clk] }
+    sim.eval()
+    return sim, nil
+}

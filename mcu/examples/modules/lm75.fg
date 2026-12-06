@@ -1,0 +1,33 @@
+// examples/modules/lm75 - a driver module of your own, in the subset the chip
+// runs: an LM75 temperature sensor (I2C, 0x48..0x4F). Example 47 imports it.
+//
+// A module is a .fg file whose top level declares functions, constants and
+// variables; what it marks with `export` can be used by the file that imports
+// it. Its variables keep the state (here: which bus and address).
+import mcu from "mcu"
+
+export const ADDRESS = 0x48
+
+let bus: i2c = nil          // a handle that is set later, by begin()
+let addr: u8 = 0x48                       // an I2C address: one byte of RAM
+
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    return bus.probe(addr)
+}
+
+// Tenths of a degree Celsius from the two bytes of the temperature register:
+// a signed number of half degrees in the top 9 bits.
+export fn convert(high: int, low: int): int {
+    return (int16((high << 8) | low) >> 7) * 5
+}
+
+// The temperature in tenths of a degree Celsius, or -9999 when the sensor is silent.
+export fn temperature(): int {
+    const d = bus.writeRead(addr, [0x00], 2)
+    if d.len() < 2 {
+        return -9999
+    }
+    return convert(d[0], d[1])
+}

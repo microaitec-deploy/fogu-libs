@@ -1,0 +1,17 @@
+// 47 - Your own driver module: examples/modules/lm75.fg, imported by its path.
+// Wiring (LM75 / LM75A): VCC to 3.3 V, GND, SDA, SCL; A0..A2 to GND (0x48).
+import mcu from "mcu"
+import lm75 from "./modules/lm75.fg"
+
+const bus = mcu.i2c()
+print("LM75 found:", lm75.begin(bus, lm75.ADDRESS))
+// the conversion needs no sensor: 0x19 0x00 is 25.0 C, 0xE7 0x00 is -25.0 C
+print(lm75.convert(0x19, 0x00), lm75.convert(0xE7, 0x00))
+
+loop {
+    const t = lm75.temperature()
+    if t > -9999 {
+        print(t, "x 0.1 C")
+    }
+    mcu.delay(1s)
+}

@@ -1,0 +1,116 @@
+// robotics/sensors/pca9685 — NXP PCA9685 16-channel, 12-bit PWM driver (I2C
+// 0x40..0x7F): the usual servo / LED / motor driver board of robots.
+//
+//   import { PCA9685 } from "robotics/sensors/pca9685"
+//   let pwm = new PCA9685(bus)
+//   pwm.begin(50)?                          // 50 Hz for analog servos
+//   pwm.servoAngle(0, 90.0)?                // channel 0 to the centre
+//   pwm.servoPulse(1, 1500)?                // 1500 us pulse
+//   pwm.setDuty(15, 0.25)?                  // LED at 25 %
+
+import { I2CDevice, delayMs } from "../core/bus.fg"
+import { band, bor, bnot } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const REG_MODE1 = 0x00
+export const REG_MODE2 = 0x01
+export const REG_LED0_ON_L = 0x06        // 4 registers per channel: ON_L, ON_H, OFF_L, OFF_H
+export const REG_ALL_LED_ON_L = 0xFA
+export const REG_PRESCALE = 0xFE
+
+const MODE1_RESTART = 0x80
+const MODE1_AI = 0x20                    // register auto-increment
+const MODE1_SLEEP = 0x10
+const MODE2_OUTDRV = 0x04                // totem-pole outputs
+const FULL = 0x1000                      // bit 4 of ON_H / OFF_H: always on / always off
+
+export struct PCA9685 {
+    dev = nil
+    oscillator = 25000000.0     // Hz; boards differ by a few percent, tune if needed
+    frequency = 0.0             // the PWM frequency the prescaler really gives
+    prescale = 0
+
+    new(bus, addr: int = 0x40, oscillator = 25000000.0) {
+        this.dev = new I2CDevice(bus, addr)
+        this.oscillator = float(oscillator)
+    }
+
+    // Totem-pole outputs and the PWM frequency (24..1526 Hz). Returns the
+    // real frequency.
+    begin(hz = 50) {
+        this.dev.writeU8(REG_MODE2, MODE2_OUTDRV)?
+        return this.setFrequency(hz)
+    }
+
+    // prescale = round(osc / (4096 * hz)) - 1, written while asleep, then
+    // the restart sequence of the datasheet (section 7.3.1.1).
+    setFrequency(hz) {
+        let p = round(this.oscillator / (4096.0 * hz)) - 1
+        if p < 3 { p = 3 }
+        if p > 255 { p = 255 }
+        const old = this.dev.readU8(REG_MODE1)?
+        const awake = band(old, bnot(bor(MODE1_RESTART, MODE1_SLEEP)))
+        this.dev.writeU8(REG_MODE1, bor(awake, MODE1_SLEEP))?
+        this.dev.writeU8(REG_PRESCALE, p)?
+        this.dev.writeU8(REG_MODE1, awake)?
+        delayMs(5)                                     // oscillator start-up, >= 500 us
+        this.dev.writeU8(REG_MODE1, bor(awake, bor(MODE1_RESTART, MODE1_AI)))?
+        this.prescale = p
+        this.frequency = this.oscillator / (4096.0 * (p + 1))
+        return this.frequency, nil
+    }
+
+    // Raw counters of a channel: the output goes high at tick `on` and low
+    // at tick `off` (0..4095); 4096 in `on` = always on, in `off` = always off.
+    setPwm(channel: int, on: int, off: int) {
+        if channel < 0 || channel > 15 { return nil, error("pca9685: channel must be 0..15") }
+        return this.dev.writeReg(REG_LED0_ON_L + 4 * channel, [on % 256, on / 256, off % 256, off / 256])
+    }
+
+    // The same counters on every channel.
+    setAll(on: int, off: int) {
+        return this.dev.writeReg(REG_ALL_LED_ON_L, [on % 256, on / 256, off % 256, off / 256])
+    }
+
+    // Duty cycle 0.0..1.0 (the ends use the full-off / full-on bits).
+    setDuty(channel: int, duty) {
+        const ticks = round(duty * 4096.0)
+        if ticks <= 0 { return this.setPwm(channel, 0, FULL) }
+        if ticks >= 4096 { return this.setPwm(channel, FULL, 0) }
+        return this.setPwm(channel, 0, ticks)
+    }
+
+    // Ticks of a pulse of `microseconds` at the current frequency.
+    pulseTicks(microseconds): int {
+        let t = round(microseconds * this.frequency * 4096.0 / 1000000.0)
+        if t < 0 { t = 0 }
+        if t > 4095 { t = 4095 }
+        return t
+    }
+
+    // A servo pulse of `microseconds` on a channel. Returns the ticks.
+    servoPulse(channel: int, microseconds) {
+        if this.frequency == 0.0 { return nil, error("pca9685: call begin() first") }
+        const t = this.pulseTicks(microseconds)
+        this.setPwm(channel, 0, t)?
+        return t, nil
+    }
+
+    // A servo angle 0..`range` degrees mapped onto minUs..maxUs.
+    servoAngle(channel: int, degrees, minUs = 500, maxUs = 2500, range = 180.0) {
+        let d = float(degrees)
+        if d < 0.0 { d = 0.0 }
+        if d > range { d = float(range) }
+        return this.servoPulse(channel, minUs + (maxUs - minUs) * d / range)
+    }
+
+    // Stops the oscillator (outputs off) or restarts it with the PWM values kept.
+    sleep(on: bool) {
+        const old = this.dev.readU8(REG_MODE1)?
+        const awake = band(old, bnot(bor(MODE1_RESTART, MODE1_SLEEP)))
+        if on { return this.dev.writeU8(REG_MODE1, bor(awake, MODE1_SLEEP)) }
+        this.dev.writeU8(REG_MODE1, awake)?
+        delayMs(5)
+        return this.dev.writeU8(REG_MODE1, bor(awake, MODE1_RESTART))
+    }
+}

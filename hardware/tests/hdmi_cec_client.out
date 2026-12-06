@@ -1,0 +1,10 @@
+43 select blue
+4 1.0.0.0 cec-client
+on Living Room TV 00e091 0.0.0.0
+on Soundbar
+nil error: hdmi: no acknowledgement from device 3
+[{address: 0, device: TV, name: Living Room TV, power: on}, {address: 5, device: Audio system, name: Soundbar, power: on}]
+{from: 0, opcode: 144, params: [0], to: 4}
+error: hdmi: no acknowledgement from device 3
+{from: 0, opcode: 54, params: [], to: 15}
+nil

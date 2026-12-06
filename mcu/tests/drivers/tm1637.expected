@@ -1,0 +1,63 @@
+no begin false false false
+begin true
+numbers true true true true true
+out of range false false
+clock true true true true
+bad clock false false
+hex true false false
+raw true false false
+digit true true false false false
+# glyph: "0" = a b c d e f = 0x3F = 63, "8" = all seven = 0x7F = 127,
+# "F" = a e f g = 1 + 16 + 32 + 64 = 113
+glyph 63 127 113 0 0
+brightness true false false true true
+faster true false false true
+absent false false false
+done
+# What the simulated chip received, one line per transfer (start .. stop),
+# and what the digits show. Segments: a = 0x01, b = 0x02, c = 0x04, d = 0x08,
+# e = 0x10, f = 0x20, g = 0x40; "1" = b c = 0x06, "2" = a b d e g = 0x5B,
+# "3" = a b c d g = 0x4F, "4" = b c f g = 0x66, "5" = a c d f g = 0x6D,
+# "7" = a b c = 0x07, "9" = a b c d f g = 0x6F, "A" = 0x77, "b" = c d e f g = 0x7C,
+# "E" = a d e f g = 0x79, "F" = 0x71, "-" = 0x40.
+# begin(): data command, four blank digits from address 0, display on at brightness 7
+[tm1637] 40
+[tm1637] C0 00 00 00 00: "    "
+[tm1637] 8F: on, brightness 7
+[tm1637] 40
+[tm1637] C0 06 5B 4F 66: "1234"
+[tm1637] 40
+[tm1637] C0 00 40 06 5B: " -12"
+[tm1637] 40
+[tm1637] C0 00 00 00 3F: "   0"
+[tm1637] 40
+[tm1637] C0 6F 6F 6F 6F: "9999"
+[tm1637] 40
+[tm1637] C0 40 6F 6F 6F: "-999"
+# clock(12, 34, true): the colon is bit 7 of the second digit: 0x5B + 0x80 = 0xDB
+[tm1637] 40
+[tm1637] C0 06 DB 4F 66: "12:34"
+# clock(7, 5, false): leading zeros; then the colon on (0x07 + 0x80) and off
+[tm1637] 40
+[tm1637] C0 3F 07 3F 6D: "0705"
+[tm1637] 40
+[tm1637] C0 3F 87 3F 6D: "07:05"
+[tm1637] 40
+[tm1637] C0 3F 07 3F 6D: "0705"
+[tm1637] 40
+[tm1637] C0 7C 79 79 71: "bEEF"
+# raw: the bar, the colon alone, all eight segments, nothing
+[tm1637] 40
+[tm1637] C0 40 80 FF 00: "- :8. "
+# digit(0, "5"), then digit(3, "A"): the others stay
+[tm1637] 40
+[tm1637] C0 6D 80 FF 00: "5 :8. "
+[tm1637] 40
+[tm1637] C0 6D 80 FF 77: "5 :8.A"
+# brightness(0): 0x88 + 0; power(false): 0x80 + 0; power(true)
+[tm1637] 88: on, brightness 0
+[tm1637] 80: off
+[tm1637] 88: on, brightness 0
+# clear(), with 5 µs between the edges
+[tm1637] 40
+[tm1637] C0 00 00 00 00: "    "

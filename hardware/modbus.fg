@@ -1,0 +1,139 @@
+// hardware/modbus — Modbus TCP client and server, and Modbus RTU (client and
+// slave) over a hardware/serial port. The replacement for `fogu:modbus`.
+//
+//   import modbus from "hardware/modbus"
+//   const srv = modbus.server("127.0.0.1:1502")?        // a slave with 10000 of each table
+//   srv.setHolding(0, [100, 200, 300])
+//   const plc = modbus.connect("127.0.0.1:1502", { unit: 1 })?
+//   print(plc.readHolding(0, 3)?)                        // [100, 200, 300]
+//   plc.writeCoil(5, true)?
+//   print(srv.changes())                                 // [{address: 5, table: coils, values: [true]}]
+//   print(modbus.toFloat(modbus.fromFloat(21.5)))        // 21.5
+//
+// Addresses are 0-based (the PDU address). A Modbus exception or a timeout is
+// an `error` value. Requests wait cooperatively (other `fg` tasks keep
+// running) for at most the client's `timeout`. A server answers on native
+// threads from its own tables; the program changes them with set*/get* and
+// polls `changes()` for what clients wrote (there are no request handlers).
+
+import native from "./_native.fg"
+import { invoke, setCooperative as setCoop, cooperative as isCoop } from "./_objects.fg"
+
+// connect("host:port", { unit = 1, timeout = 3s }) → ModbusClient · error  (port 502 when omitted)
+export fn connect(...xs) { return invoke("modbus.connect", xs, true) }
+// rtu(serialPort, { unit = 1, timeout = 3s }) → ModbusClient
+export fn rtu(...xs) { return invoke("modbus.rtu", xs, false) }
+// server("host:port", { coils, discrete, holding, inputs, unit }) → ModbusServer · error
+export fn server(...xs) { return invoke("modbus.server", xs, false) }
+// rtuServer(serialPort, { unit = 1, coils, discrete, holding, inputs }) → ModbusServer
+export fn rtuServer(...xs) { return invoke("modbus.rtuServer", xs, false) }
+
+// ---------- register conversions ----------
+// 32-bit values span two registers (big-endian words; { swap: true } for
+// little-endian word order). Pure Fogu (no native call); the native library
+// has the same operations (modbus.toFloat …) for C callers.
+
+fn swapOpt(o) {
+    return typeof(o) == "map" && o.swap != nil && o.swap != false
+}
+
+fn reg(regs, i, what) {
+    const v = regs[i]
+    if typeof(v) != "int" || v < 0 || v > 65535 {
+        panic(`${what}: expects a list of two registers (ints 0..65535)`)
+    }
+    return v
+}
+
+// The two registers as 4 big-endian bytes.
+fn wordsBuf(regs, o, what) {
+    if typeof(regs) != "list" {
+        panic(`${what}: expects a list of two registers`)
+    }
+    let hi = 0
+    let lo = 0
+    if swapOpt(o) {
+        hi = reg(regs, 1, what)
+        lo = reg(regs, 0, what)
+    } else {
+        hi = reg(regs, 0, what)
+        lo = reg(regs, 1, what)
+    }
+    const b = bytes(4)
+    b.writeU16(0, hi, true)
+    b.writeU16(2, lo, true)
+    return b
+}
+
+// The 4 bytes as two registers, a list<u16> (sized storage, 2 bytes each).
+fn splitBuf(b, o) {
+    const hi = b.readU16(0, true)
+    const lo = b.readU16(2, true)
+    if swapOpt(o) {
+        const swapped: list<u16> = [lo, hi]
+        return swapped
+    }
+    const regs: list<u16> = [hi, lo]
+    return regs
+}
+
+// toFloat([hi, lo], { swap }) → float (IEEE-754 single precision)
+export fn toFloat(regs, o = nil) { return wordsBuf(regs, o, "modbus.toFloat").readF32(0, true) }
+// toInt32([hi, lo], { swap }) → int (signed)
+export fn toInt32(regs, o = nil) { return wordsBuf(regs, o, "modbus.toInt32").readI32(0, true) }
+// toUint32([hi, lo], { swap }) → int (unsigned)
+export fn toUint32(regs, o = nil) { return wordsBuf(regs, o, "modbus.toUint32").readU32(0, true) }
+// toInt16(register) → int: a register (0..65535) as a signed 16-bit value
+export fn toInt16(r, ..._rest) {
+    if typeof(r) != "int" {
+        panic("modbus.toInt16: expects an int register")
+    }
+    const u = ((r % 65536) + 65536) % 65536
+    if u >= 32768 {
+        return u - 65536
+    }
+    return u
+}
+// fromFloat(f, { swap }) → [hi, lo] (a list<u16>)
+export fn fromFloat(f, o = nil) {
+    const t = typeof(f)
+    if t != "float" && t != "int" {
+        panic("modbus.fromFloat: expects a number")
+    }
+    const b = bytes(4)
+    b.writeF32(0, float(f), true)
+    return splitBuf(b, o)
+}
+// fromInt32(n, { swap }) → [hi, lo] (a list<u16>: the low 32 bits of n)
+export fn fromInt32(n, o = nil) {
+    if typeof(n) != "int" {
+        panic("modbus.fromInt32: expects an int")
+    }
+    const b = bytes(4)
+    b.writeU32(0, ((n % 4294967296) + 4294967296) % 4294967296, true)
+    return splitBuf(b, o)
+}
+
+// ---------- native library and handles ----------
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (ports, clients, servers, devices, adapters) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — closes and releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }
+// cooperative(on?) → bool — with an argument, turns cooperative waiting of
+// blocking operations on (default) or off for the whole library; returns the setting.
+export fn cooperative(...xs) {
+    if len(xs) > 0 {
+        setCoop(xs[0])
+    }
+    return isCoop()
+}
+// nativeVersion() → the version of the native library.
+export fn nativeVersion() { return invoke("handle.version", [], false) }

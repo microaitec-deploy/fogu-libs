@@ -1,0 +1,41 @@
+import { test, expect } from "fogu:test"
+import { Debouncer } from "../input/debounce.fg"
+
+test("ignores bounces shorter than the interval", () => {
+    let d = new Debouncer(10)
+    expect(d.update(0, 0)).toBe(false)
+    // bouncing for 6 ms
+    expect(d.update(1, 100)).toBe(false)
+    expect(d.update(0, 102)).toBe(false)
+    expect(d.update(1, 104)).toBe(false)
+    expect(d.update(0, 105)).toBe(false)
+    expect(d.update(1, 106)).toBe(false)
+    expect(d.read()).toBe(0)
+    // stable high: accepted 10 ms after the last flip
+    expect(d.update(1, 115)).toBe(false)
+    expect(d.update(1, 116)).toBe(true)
+    expect(d.rose()).toBe(true)
+    expect(d.fell()).toBe(false)
+    expect(d.read()).toBe(1)
+    expect(d.previousDuration()).toBe(116)
+    // the edge is reported once
+    expect(d.update(1, 117)).toBe(false)
+    expect(d.rose()).toBe(false)
+    expect(d.duration(216)).toBe(100)
+})
+
+test("falling edge, bool levels, initial state", () => {
+    let d = new Debouncer(25, 1)
+    expect(d.read()).toBe(1)
+    d.update(true, 1000)
+    d.update(false, 1010)
+    expect(d.update(false, 1034)).toBe(false)
+    expect(d.update(false, 1035)).toBe(true)
+    expect(d.fell()).toBe(true)
+    expect(d.previousDuration()).toBe(35)
+    // a glitch back up shorter than the interval changes nothing
+    d.update(true, 1100)
+    d.update(false, 1110)
+    expect(d.update(false, 1200)).toBe(false)
+    expect(d.read()).toBe(0)
+})

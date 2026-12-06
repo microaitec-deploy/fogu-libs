@@ -1,0 +1,19 @@
+// Load a CSV file and get to know it: size, columns, first rows, summary stats.
+// Run from the library folder: fogu examples/03-load-csv.fg
+import df from "datascience/dataframe"
+
+const sales = df.readCsv("examples/data/sales.csv")?
+print("shape:", sales.shape)
+print("columns:", sales.columns)
+print(sales.head(4).toString())
+
+// one row as a map, one column as a list
+print("first row:", sales.row(0))
+print("products:", sales.unique("product").col("product"))
+
+// summary statistics of the numeric columns
+print(sales.describe().toString())
+
+// missing values: the last row has no `units`
+print("rows with no units:", sales.filter("isNil(units)").toRows())
+print("units (missing = 0):", sales.fillNil({ units: 0 }).sum("units"))

@@ -1,0 +1,465 @@
+// _objects.fg — the wrapper structs (SerialPort, ModbusClient, ModbusServer,
+// UsbDevice, UsbInterface, Cec), the JSON encoding of arguments and the
+// decoding of results. Every method sends one request to the native library
+// (see _native.fg) and wraps the answer.
+
+import json from "fogu:json"
+import time from "fogu:time"
+import native from "./_native.fg"
+
+// How long one native wait may block (ms) before the other `fg` tasks get a turn.
+const SLICE = 10
+
+// Blocking operations wait cooperatively unless turned off (see setCooperative).
+let coop = true
+
+// setCooperative(on): `true` (default) runs blocking operations on a native
+// worker thread so other `fg` tasks keep running; `false` calls them directly
+// on this thread (lower latency for tight polling loops, but every other task
+// is frozen until the call returns or times out).
+export fn setCooperative(on) {
+    coop = on != false && on != nil
+    return nil
+}
+
+export fn cooperative() {
+    return coop
+}
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+const INF = float("inf")
+
+fn encFloat(x) {
+    if x != x {
+        return "{\"$f\":\"nan\"}"
+    }
+    if x == INF {
+        return "{\"$f\":\"inf\"}"
+    }
+    if x == -INF {
+        return "{\"$f\":\"-inf\"}"
+    }
+    return str(x)
+}
+
+// Values json.stringify cannot carry as they are.
+fn special(x) {
+    const t = typeof(x)
+    return t == "struct" || t == "buffer" || t == "duration" || t == "float" || t == "list" || t == "map"
+}
+
+// Handles travel as {"$h": id}, buffers as {"$b": hex}, durations as
+// {"$d": ns}; floats keep their type ("2.0" is not the int 2).
+fn enc(v) {
+    const t = typeof(v)
+    if t == "struct" {
+        return `{"$h":${v._h}}`
+    }
+    if t == "buffer" {
+        return `{"$b":"${v.hex()}"}`
+    }
+    if t == "duration" {
+        return `{"$d":${v.ns}}`
+    }
+    if t == "float" {
+        return encFloat(v)
+    }
+    if t == "list" {
+        if v.any(special) {
+            return "[" + v.map(enc).join(",") + "]"
+        }
+        return json.stringify(v)
+    }
+    if t == "map" {
+        let parts = []
+        for k, x in v {
+            parts.push(json.stringify(k) + ":" + enc(x))
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    return json.stringify(v)
+}
+
+// ---------- decoding (JSON → Fogu value) ----------
+
+// {"$b": hex} → buffer, {"$f": "nan"} → NaN (only walked when the response says "s": 1)
+fn restore(v) {
+    const t = typeof(v)
+    if t == "list" {
+        return v.map(restore)
+    }
+    if t == "map" {
+        if len(v) == 1 && v.has("$b") {
+            return bytes(v["$b"], "hex")
+        }
+        if len(v) == 1 && v.has("$f") {
+            return match v["$f"] {
+                "nan" => INF - INF
+                "inf" => INF
+                _ => -INF
+            }
+        }
+        let out = {}
+        for k, x in v {
+            out[k] = restore(x)
+        }
+        return out
+    }
+    return v
+}
+
+// Lists and maps are the only values a handle can be inside of.
+fn composite(x) {
+    const t = typeof(x)
+    return t == "list" || t == "map"
+}
+
+fn wrap(v) {
+    const t = typeof(v)
+    if t == "list" {
+        // a list of plain values (numbers, bools, strs) is returned as it is: no copy
+        if v.any(composite) {
+            return v.map(wrap)
+        }
+        return v
+    }
+    if t != "map" || !v.has("$h") {
+        return v
+    }
+    return match v["$t"] {
+        "port" => new SerialPort(v)
+        "client" => new ModbusClient(v)
+        "server" => new ModbusServer(v)
+        "device" => new UsbDevice(v)
+        "interface" => new UsbInterface(v)
+        "cec" => new Cec(v)
+        _ => v
+    }
+}
+
+// ---------- compact results ----------
+// Results whose range the protocol defines are returned with sized storage
+// (Fogu 0.8.3): registers as list<u16> (2 bytes each), coils and discrete
+// inputs as list<bool> (1 byte). The list is taken
+// out of the parsed response (`remove`), so the annotated declaration owns it
+// and packs it in place of the per-element copy `wrap` would make. Storing a
+// value the type cannot hold in such a list is a type error.
+
+const REGS = "u16"
+const BITS = "bool"
+const CHANGES = "changes"
+
+fn packed(r, kind) {
+    const t = typeof(r.ok)
+    if kind == REGS && t == "list" {
+        const out: list<u16> = r.remove("ok")
+        return out
+    }
+    if kind == BITS && t == "list" {
+        const out: list<bool> = r.remove("ok")
+        return out
+    }
+    if kind == CHANGES && t == "list" {
+        // [{ table, address, values }]: the values of each change
+        for c in r.ok {
+            if c.table == "coils" || c.table == "discrete" {
+                const vs: list<bool> = c.remove("values")
+                c.values = vs
+            } else {
+                const vs: list<u16> = c.remove("values")
+                c.values = vs
+            }
+        }
+        return r.ok
+    }
+    return wrap(r.ok)
+}
+
+// invoke(op, args, wait) → value · error — one native operation.
+// Operational failures come back as `error` values; programming errors
+// (wrong argument types, bad options…) stop the program, as in the old modules.
+// `wait`: the operation may block (device I/O). It then runs on a native
+// worker thread and this task waits for it in slices of SLICE ms, letting the
+// other `fg` tasks run in between.
+export fn invoke(op, args, wait = false) {
+    return run(op, args, wait, nil)
+}
+
+// invoke with a `kind` (REGS, BITS, CHANGES or nil): the result is
+// returned compact (see `packed`).
+fn run(op, args, wait, kind) {
+    const encoded = args.map(enc).join(",")
+    let text = ""
+    if wait && coop {
+        text = native.request(`{"op":"${op}","args":[${encoded}],"wait":${SLICE}}`)
+        while text.starts_with("{\"job\":") {
+            time.delay(1ms)
+            const id = json.parse(text).job
+            text = native.request(`{"op":"job.wait","args":[${id},${SLICE}]}`)
+        }
+    } else {
+        text = native.request(`{"op":"${op}","args":[${encoded}]}`)
+    }
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("err") {
+        return nil, error(r.err)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    if kind != nil {
+        return packed(r, kind)
+    }
+    return wrap(r.ok)
+}
+
+// ---------- serial ----------
+
+// A serial port. `name` and `open` are fields; bytes come back as buffers.
+// Reads and writes wait cooperatively (other `fg` tasks keep running).
+struct SerialPort {
+    _h = 0
+    name = ""
+    open = false
+    new(m) {
+        this._h = m["$h"]
+        this.name = m.name
+        this.open = m.open
+    }
+    fn _m(name, xs, wait) {
+        return invoke("port." + name, [this].concat(xs), wait)
+    }
+    // write(str | buffer | [bytes]) → int · error
+    fn write(...xs) { return this._m("write", xs, true) }
+    // read(max = 4096, timeout) → buffer — what arrived before the timeout (maybe nothing)
+    fn read(...xs) { return this._m("read", xs, true) }
+    // readText(max = 4096, timeout) → str
+    fn readText(...xs) { return this._m("readText", xs, true) }
+    // readLine(timeout) → str · error (without "\n" / "\r\n"; a timeout is an error)
+    fn readLine(...xs) { return this._m("readLine", xs, true) }
+    // readUntil(delimiter, timeout) → buffer · error (with the delimiter)
+    fn readUntil(...xs) { return this._m("readUntil", xs, true) }
+    fn flush(...xs) { return this._m("flush", xs, true) }
+    fn available(...xs) { return this._m("available", xs, false) }
+    fn clear(...xs) { return this._m("clear", xs, false) }
+    fn setBaud(...xs) { return this._m("setBaud", xs, false) }
+    fn setDtr(...xs) { return this._m("setDtr", xs, false) }
+    fn setRts(...xs) { return this._m("setRts", xs, false) }
+    // signals() → { cts, dsr, ri, cd }
+    fn signals(...xs) { return this._m("signals", xs, false) }
+    fn toString() { return `<SerialPort ${this.name}>` }
+    fn handle() { return this._h }
+    // close(): closes the port (a Modbus RTU client or server using it keeps it open until it is closed too)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        this.open = false
+        return nil
+    }
+    fn free() { return this.close() }
+}
+
+// ---------- modbus ----------
+
+// A Modbus TCP or RTU client. `unit` (0..255, may be changed) and `address`
+// are fields. Requests wait cooperatively, up to the client's timeout.
+struct ModbusClient {
+    _h = 0
+    unit = 1
+    address = ""
+    new(m) {
+        this._h = m["$h"]
+        this.unit = m.unit
+        this.address = m.address
+    }
+    fn _m(name, xs, kind = nil) {
+        return run("client." + name, [this, this.unit].concat(xs), true, kind)
+    }
+    // readCoils · readDiscrete (address, count) → list<bool> · error
+    fn readCoils(...xs) { return this._m("readCoils", xs, BITS) }
+    fn readDiscrete(...xs) { return this._m("readDiscrete", xs, BITS) }
+    // readHolding · readInputs (address, count) → list<u16> · error
+    fn readHolding(...xs) { return this._m("readHolding", xs, REGS) }
+    fn readInputs(...xs) { return this._m("readInputs", xs, REGS) }
+    fn writeCoil(...xs) { return this._m("writeCoil", xs) }
+    fn writeCoils(...xs) { return this._m("writeCoils", xs) }
+    fn writeRegister(...xs) { return this._m("writeRegister", xs) }
+    fn writeRegisters(...xs) { return this._m("writeRegisters", xs) }
+    fn toString() { return `<ModbusClient ${this.address} unit ${this.unit}>` }
+    fn handle() { return this._h }
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn free() { return this.close() }
+}
+
+// A Modbus slave (TCP or RTU). It answers clients on native threads from its
+// own register tables; the program reads/writes the tables and polls
+// `changes()`. `address` and `port` are fields.
+struct ModbusServer {
+    _h = 0
+    address = ""
+    port = 0
+    new(m) {
+        this._h = m["$h"]
+        this.address = m.address
+        this.port = m.port
+    }
+    fn _m(name, xs, kind = nil) {
+        return run("server." + name, [this].concat(xs), false, kind)
+    }
+    fn setHolding(...xs) { return this._m("setHolding", xs) }
+    fn setInputs(...xs) { return this._m("setInputs", xs) }
+    fn setCoils(...xs) { return this._m("setCoils", xs) }
+    fn setDiscrete(...xs) { return this._m("setDiscrete", xs) }
+    // getHolding · getInputs (address, count) → list<u16>
+    fn getHolding(...xs) { return this._m("getHolding", xs, REGS) }
+    fn getInputs(...xs) { return this._m("getInputs", xs, REGS) }
+    // getCoils · getDiscrete (address, count) → list<bool>
+    fn getCoils(...xs) { return this._m("getCoils", xs, BITS) }
+    fn getDiscrete(...xs) { return this._m("getDiscrete", xs, BITS) }
+    // changes() → [{ table, address, values }]: the writes clients made since the last call
+    // (`values` is a list<u16> for registers, a list<bool> for coils)
+    fn changes(...xs) { return this._m("changes", xs, CHANGES) }
+    fn toString() { return `<ModbusServer ${this.address}>` }
+    fn handle() { return this._h }
+    // close(): stops answering (the threads end within ~200 ms)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn free() { return this.close() }
+}
+
+// ---------- usb ----------
+
+// An open USB device; the fields are those of usb.list().
+struct UsbDevice {
+    _h = 0
+    vid = 0
+    pid = 0
+    id = ""
+    bus = 0
+    address = 0
+    manufacturer = nil
+    product = nil
+    serial = nil
+    class = 0
+    speed = nil
+    interfaces = nil
+    new(m) {
+        this._h = m["$h"]
+        this.vid = m.vid
+        this.pid = m.pid
+        this.id = m.id
+        this.bus = m.bus
+        this.address = m.address
+        this.manufacturer = m.manufacturer
+        this.product = m.product
+        this.serial = m.serial
+        this.class = m.class
+        this.speed = m.speed
+        this.interfaces = m.interfaces
+    }
+    fn _m(name, xs, wait) {
+        return invoke("device." + name, [this].concat(xs), wait)
+    }
+    // claim(interface = 0, { detach = true }) → UsbInterface · error
+    fn claim(...xs) { return this._m("claim", xs, false) }
+    // endpoints() → [{ interface, alt, address, direction, type, maxPacketSize }]
+    fn endpoints(...xs) { return this._m("endpoints", xs, false) }
+    fn reset(...xs) { return this._m("reset", xs, true) }
+    fn toString() { return `<UsbDevice ${this.id}>` }
+    fn handle() { return this._h }
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn free() { return this.close() }
+}
+
+// A claimed interface of a UsbDevice. `number` is a field. Transfers wait
+// cooperatively, up to their timeout (default 1s).
+struct UsbInterface {
+    _h = 0
+    number = 0
+    new(m) {
+        this._h = m["$h"]
+        this.number = m.number
+    }
+    fn _m(name, xs, wait) {
+        return invoke("interface." + name, [this].concat(xs), wait)
+    }
+    fn controlIn(...xs) { return this._m("controlIn", xs, true) }
+    fn controlOut(...xs) { return this._m("controlOut", xs, true) }
+    fn bulkIn(...xs) { return this._m("bulkIn", xs, true) }
+    fn bulkOut(...xs) { return this._m("bulkOut", xs, true) }
+    fn interruptIn(...xs) { return this._m("interruptIn", xs, true) }
+    fn interruptOut(...xs) { return this._m("interruptOut", xs, true) }
+    fn setAlt(...xs) { return this._m("setAlt", xs, false) }
+    fn toString() { return `<UsbInterface ${this.number}>` }
+    fn handle() { return this._h }
+    // close(): releases the interface
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn free() { return this.close() }
+}
+
+// ---------- hdmi ----------
+
+// An HDMI-CEC adapter. `logicalAddress physicalAddress backend` are fields.
+// Every message waits cooperatively for the bus (and for replies).
+struct Cec {
+    _h = 0
+    logicalAddress = 15
+    physicalAddress = ""
+    backend = ""
+    new(m) {
+        this._h = m["$h"]
+        this.logicalAddress = m.logicalAddress
+        this.physicalAddress = m.physicalAddress
+        this.backend = m.backend
+    }
+    fn _m(name, xs) {
+        return invoke("cec." + name, [this].concat(xs), true)
+    }
+    fn on(...xs) { return this._m("on", xs) }
+    fn standby(...xs) { return this._m("standby", xs) }
+    fn off(...xs) { return this._m("off", xs) }
+    fn activeSource(...xs) { return this._m("activeSource", xs) }
+    fn inactiveSource(...xs) { return this._m("inactiveSource", xs) }
+    fn setInput(...xs) { return this._m("setInput", xs) }
+    fn volumeUp(...xs) { return this._m("volumeUp", xs) }
+    fn volumeDown(...xs) { return this._m("volumeDown", xs) }
+    fn mute(...xs) { return this._m("mute", xs) }
+    fn key(...xs) { return this._m("key", xs) }
+    fn powerStatus(...xs) { return this._m("powerStatus", xs) }
+    fn osdName(...xs) { return this._m("osdName", xs) }
+    fn vendor(...xs) { return this._m("vendor", xs) }
+    fn physicalAddressOf(...xs) { return this._m("physicalAddressOf", xs) }
+    fn scan(...xs) { return this._m("scan", xs) }
+    // send(address, opcode, [params], { reply }) → { from, to, opcode, params } | nil · error
+    fn send(...xs) { return this._m("send", xs) }
+    // receive(timeout = 1s) → frame | nil — poll for incoming messages (there are no callbacks)
+    fn receive(...xs) { return this._m("receive", xs) }
+    fn toString() { return `<Cec ${this.backend} ${this.logicalAddress} ${this.physicalAddress}>` }
+    fn handle() { return this._h }
+    // close(): releases the adapter (stops cec-client)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn free() { return this.close() }
+}

@@ -1,0 +1,198 @@
+// mcu/drivers/encoder — a rotary encoder with two quadrature contacts
+// (KY-040 module, EC11 and the like): the knob that clicks round and round.
+//
+//   import mcu from "mcu"
+//   import encoder from "mcu/drivers/encoder"
+//
+//   encoder.begin(mcu.pin("D2"), mcu.pin("D3"))    // A (CLK) and B (DT); the common pin to GND
+//   encoder.watch()                                // decode in the pins' interrupts
+//   mcu.pin("D4").onClick(() => { print("pressed at", encoder.position()) })   // the knob's switch (SW)
+//   loop {
+//       const d = encoder.delta()                  // clicks since the last call, + or -
+//       if d != 0 { print(encoder.position()) }
+//       mcu.delay(20ms)
+//   }
+//
+// Units: position() and delta() in clicks (detents), raw() in transitions.
+// Common encoders (EC11, KY-040) make 4 transitions per click and rest with
+// both contacts open; detents(2) or detents(1) is for those that rest at
+// every second or every transition. The position is raw() divided by that and
+// rounded to the nearest click: it changes halfway between two rests, the
+// point farthest from both, so a knob that wobbles in its detent reads steady.
+// A knob turned halfway and back shows the next click for that moment.
+//
+// Decoding: the two contacts give a 2-bit state; each change of one bit is a
+// step, forward or back by the order of the states (a table of the 16 pairs
+// of old and new state). A contact that bounces steps forward and back the
+// same number of times, so it adds nothing; a change of both bits at once is
+// no step of a knob (a state was missed) and is ignored and counted in
+// missed(). No capacitors or waiting are needed. Counting up means A changes
+// before B; when the knob counts the wrong way, swap the two pins.
+//
+// Two ways to feed it, use one of them:
+//   watch()   the pins' change interrupts call the decoder (inside the
+//             interrupt): nothing is lost while the program is busy. On the
+//             STM32 the two pins must have different numbers (PA5 and PB5
+//             share an interrupt line). The decoder reads the pins when the
+//             interrupt runs, some microseconds after the edge; how short a
+//             bounce it follows on each chip has not been measured.
+//   poll()    the program calls it, often enough to see every state (a knob
+//             turned fast changes state about every millisecond). States that
+//             come and go between two calls are not seen: a jump shows in
+//             missed(), a whole click faster than the polling shows nowhere.
+//
+// The push button of the knob is an ordinary button to GND: the mcu library
+// already debounces those — pin.onPress(h) / pin.onRelease(h) (30 ms),
+// pin.onClick(h, { debounce: 20ms }) and pin.onDblClick(h, { window: 400ms })
+// — so it needs no driver; the same holds for any other push button.
+//
+// One encoder (begin() selects it). An encoder that is not connected reads
+// as a knob nobody turns: there is nothing to detect.
+
+import mcu from "mcu"
+
+// The 16 (old state << 2 | new state) pairs as two bit masks, with the state
+// (A << 1) | B: up is 3 → 1 → 0 → 2 → 3 (A first), down the other way round.
+const UP = 0x2814
+const DOWN = 0x4182
+// the count stops here, so that the rounding in position() and the
+// difference in delta() stay far from the 32-bit limit
+const LIMIT = 1000000000
+
+let pinA: pin = nil
+let pinB: pin = nil
+let ready = false
+let last = 3
+let count = 0
+let lost = 0
+let perClick = 4
+// copies taken with the interrupts masked, and the clicks delta() last saw
+let countCopy = 0
+let lostCopy = 0
+let seen = 0
+
+// Reads the two pins and counts a step when the state changed by one bit.
+fn sample() {
+    let cur = 0
+    if pinA.read() {
+        cur = 2
+    }
+    if pinB.read() {
+        cur = cur | 1
+    }
+    const pair = (last << 2) | cur
+    last = cur
+    if ((UP >> pair) & 1) != 0 {
+        if count < LIMIT {
+            count += 1
+        }
+    } else if ((DOWN >> pair) & 1) != 0 {
+        if count > -LIMIT {
+            count -= 1
+        }
+    } else if pair != 0 && pair != 5 && pair != 10 && pair != 15 {
+        if lost < LIMIT {
+            lost += 1
+        }
+    }
+}
+
+fn copy() {
+    countCopy = count
+    lostCopy = lost
+}
+
+// Takes the pins of the contacts A and B (made inputs with pull-ups here;
+// the encoder's common pin goes to GND) and sets the position to 0. Always
+// true: an encoder cannot be detected.
+export fn begin(a: pin, b: pin): bool {
+    pinA = a
+    pinB = b
+    pinA.inputPullUp()
+    pinB.inputPullUp()
+    last = 0
+    if pinA.read() {
+        last = 2
+    }
+    if pinB.read() {
+        last = last | 1
+    }
+    count = 0
+    lost = 0
+    seen = 0
+    ready = true
+    return true
+}
+
+// The transitions per click: 4 (the default), 2 or 1. False (unchanged) for
+// any other number.
+export fn detents(transitions: int): bool {
+    if transitions != 1 && transitions != 2 && transitions != 4 {
+        return false
+    }
+    perClick = transitions
+    return true
+}
+
+// Decodes inside the change interrupts of the two pins from now on. Call it
+// once, after begin(); do not call poll() as well.
+export fn watch() {
+    if ready {
+        pinA.onChange(sample, { immediate: true })
+        pinB.onChange(sample, { immediate: true })
+    }
+}
+
+// Looks at the pins once (the way without interrupts). Nothing before begin().
+export fn poll() {
+    if ready {
+        sample()
+    }
+}
+
+// The transitions counted since begin() or reset(): up minus down. Stops
+// counting at ±1 000 000 000.
+export fn raw(): int {
+    mcu.critical(copy)
+    return countCopy
+}
+
+// The position in clicks: raw() / the transitions per click, rounded to the
+// nearest click (a knob resting a transition off its detent still reads the
+// same click).
+export fn position(): int {
+    const n = raw()
+    const half = perClick / 2
+    if n >= -half {
+        return (n + half) / perClick
+    }
+    // below zero `/` would round toward zero: -5 with 4 per click is click -1
+    return -((-n + (perClick - 1 - half)) / perClick)
+}
+
+// The clicks the position moved since the last delta() (or begin / reset).
+export fn delta(): int {
+    const p = position()
+    // both are within ±1 000 000 000: the difference fits
+    const d = p - seen
+    seen = p
+    return d
+}
+
+// Sets the position to 0.
+export fn reset() {
+    mcu.critical(clear)
+    seen = 0
+}
+
+fn clear() {
+    count = 0
+    lost = 0
+}
+
+// How many changes of both contacts at once were seen and ignored since
+// begin() / reset(). With poll() a number that grows means: poll more often.
+export fn missed(): int {
+    mcu.critical(copy)
+    return lostCopy
+}

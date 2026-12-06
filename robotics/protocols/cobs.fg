@@ -1,0 +1,123 @@
+// robotics/protocols/cobs — Consistent Overhead Byte Stuffing (Cheshire & Baker).
+//
+// Encodes any byte sequence so that it contains no zero byte, at a cost of
+// one byte per 254; a zero then delimits packets on a serial line.
+//
+//   import { encode, decode, CobsStream } from "robotics/protocols/cobs"
+//   port.write(encode([0x11, 0x00, 0x22]).concat([0]))     // 02 11 02 22 00
+//   let rx = new CobsStream()
+//   for packet in rx.feed(port.read()) { print(packet) }   // buffers
+
+import { toBytes } from "../core/bus.fg"
+
+// The encoded bytes as a list (without the trailing zero delimiter).
+export fn encodeList(data): list {
+    const src = toBytes(data)
+    let out: list<u8> = [0]
+    let codeAt = 0
+    let code = 1
+    for i, b in src {
+        if b == 0 {
+            out[codeAt] = code
+            codeAt = len(out)
+            out.push(0)
+            code = 1
+        } else {
+            out.push(b)
+            code += 1
+            if code == 0xFF {
+                out[codeAt] = code
+                code = 1
+                if i + 1 < len(src) {
+                    codeAt = len(out)
+                    out.push(0)
+                } else {
+                    codeAt = -1
+                }
+            }
+        }
+    }
+    if codeAt >= 0 { out[codeAt] = code }
+    return out
+}
+
+// COBS-encoded buffer (no zero bytes, no delimiter).
+export fn encode(data): buffer { return bytes(encodeList(data)) }
+
+// Encoded packet followed by the zero delimiter, ready to send.
+export fn frame(data): buffer {
+    let out = encodeList(data)
+    out.push(0)
+    return bytes(out)
+}
+
+// Decodes one packet (without its delimiter). A zero inside the data or a
+// truncated block is an error value.
+export fn decode(data) {
+    const src = toBytes(data)
+    let out: list<u8> = []
+    let i = 0
+    const n = len(src)
+    while i < n {
+        const code = src[i]
+        if code == 0 { return nil, error("cobs: zero byte inside an encoded packet") }
+        if i + code > n { return nil, error("cobs: truncated packet") }
+        for k in 1..code {
+            const b = src[i + k]
+            if b == 0 { return nil, error("cobs: zero byte inside an encoded packet") }
+            out.push(b)
+        }
+        i += code
+        if code < 0xFF && i < n { out.push(0) }
+    }
+    return bytes(out), nil
+}
+
+// Largest encoded size for `n` data bytes.
+export fn maxEncodedLength(n: int): int {
+    if n == 0 { return 1 }
+    return n + (n + 253) / 254
+}
+
+// An empty byte list, stored packed (1 byte per element).
+fn emptyBytes(): list<u8> {
+    const b: list<u8> = []
+    return b
+}
+
+// Splits a zero-delimited byte stream into decoded packets.
+export struct CobsStream {
+    pending = []
+    errors = 0
+    maxLength = 4096
+
+    new(maxLength: int = 4096) {
+        this.pending = emptyBytes()
+        this.maxLength = maxLength
+    }
+
+    // Feeds a chunk; returns the packets completed by it (buffers).
+    feed(data): list {
+        let out = []
+        for b in toBytes(data) {
+            if b == 0 {
+                if len(this.pending) > 0 {
+                    const [packet, err] = decode(this.pending)
+                    if err != nil {
+                        this.errors += 1
+                    } else {
+                        out.push(packet)
+                    }
+                    this.pending = emptyBytes()
+                }
+            } else {
+                this.pending.push(b)
+                if len(this.pending) > this.maxLength {
+                    this.pending = emptyBytes()
+                    this.errors += 1
+                }
+            }
+        }
+        return out
+    }
+}

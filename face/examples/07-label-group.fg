@@ -1,0 +1,33 @@
+// 07 — Put names on every known face in a group photo.
+// needs: the recognition model
+import face from "face"
+import fs from "fogu:fs"
+import image from "fogu:image"
+import path from "fogu:path"
+
+const db = face.db({ threshold: 0.5 })                    // stricter than 0.363, see Limitations
+for file in fs.list("data/known")? {
+    db.add(file.replace(".jpg", ""), path.join("data/known", file))?
+}
+
+const img = image.open("data/group.jpg")?
+const everyone = face.embedAll(img)?          // [{ face, embedding }] for every face
+let named = 0
+for item in everyone {
+    const f = item.face
+    const who = db.identify(item.embedding)?
+    let color = "#94a3b8"                      // grey: not in the gallery
+    if who != nil {
+        color = "#f97316"
+    }
+    img.rect(f.x, f.y, f.width, f.height, { stroke: color, width: 2 })
+    if who != nil {
+        named += 1
+        img.text(who.name, f.x, f.y + f.height + 14, { size: 14, color: color, bold: true })
+        print(who.name, "at", f.x, f.y, "similarity", who.similarity)
+    }
+}
+fs.mkdir("out")?
+img.save("out/labeled.jpg")?
+print(`${named} of ${len(everyone)} faces named`)
+db.free()

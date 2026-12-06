@@ -1,0 +1,63 @@
+// 04 — Hooks: decide who connects (authorize), inspect / drop / rewrite every
+// publish (intercept), and observe what clients do (on).
+//
+//   fogu examples/04-hooks.fg
+//
+// The clients run in another process (examples/_client.fg, see why there).
+import mqttd from "mqtt-broker"
+import json from "fogu:json"
+import { run } from "./_run.fg"
+
+// tokens a real program would look up in a database
+const TOKENS = { "tok-kitchen": "kitchen", "tok-garage": "garage" }
+
+const b = mqttd.start({
+    tcp: "127.0.0.1:0",
+    users: { admin: "admin-pass" },          // `users` are checked first, without the hook
+    // authorize: for everyone else. Return true to accept.
+    auth: fn(e) {
+        const ok = e.username == "token" && TOKENS[e.password] != nil
+        print(`  [auth] ${e.clientId} with ${e.password}: ${ok}`)
+        return ok
+    },
+    // intercept: every PUBLISH of a network client, before it is routed.
+    // true/nil = pass, false = drop, { topic?, payload? } = rewrite.
+    intercept: fn(m) {
+        if m.topic.starts_with("debug/") {
+            print(`  [intercept] drop ${m.topic}`)
+            return false
+        }
+        if m.topic.starts_with("raw/") {
+            // normalize: raw/<x> → sensors/<x>, payload wrapped in JSON with its sender
+            const topic = "sensors/" + m.topic.slice(4, len(m.topic))
+            print(`  [intercept] rewrite ${m.topic} → ${topic}`)
+            return { topic: topic, payload: json.stringify({ from: m.clientId, value: m.payload }) }
+        }
+        return true
+    },
+})?
+
+// observe-only events (the broker does not wait for them)
+b.on("connect", fn(e) { print(`  [event] connect ${e.clientId} user=${e.username}`) })
+b.on("disconnect", fn(e) { print(`  [event] disconnect ${e.clientId} (${e.reason})`) })
+
+const all = b.subscribe("#")?
+
+print("bad token:")
+print("  client:", run({ url: b.url, opts: { clientId: "intruder", username: "token", password: "guess" } }))
+
+print("admin (from `users`, no auth hook call):")
+print("  client:", run({ url: b.url, opts: { clientId: "ops", username: "admin", password: "admin-pass" } }))
+
+print("kitchen device publishes three messages:")
+print("  client:", run({
+    url: b.url,
+    opts: { clientId: "kitchen-1", username: "token", password: "tok-kitchen" },
+    publish: [["debug/trace", "x", 1], ["raw/kitchen/temp", "21.5", 1], ["status/kitchen-1", "ok", 1]],
+}))
+
+print("routed to subscribers:")
+for m in all.drain() {
+    print(" ", m.topic, m.payload)
+}
+b.close()

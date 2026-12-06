@@ -1,0 +1,13 @@
+// 01 — convert one document to Markdown.
+//
+//   fogu examples/01-convert-file.fg [file]      (run from libs/anydoc)
+//
+// The format comes from the file's content, so a mislabeled file still works.
+import anydoc from "anydoc"
+
+let file = "examples/data/report.docx"
+if len(Fogu.args) > 0 {
+    file = Fogu.args[0]
+}
+const md = anydoc.convert(file)?
+print(md)

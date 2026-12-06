@@ -1,0 +1,390 @@
+// mcu/drivers/stepper — a stepper motor behind a step / direction driver:
+// A4988, DRV8825, TMC2208 / TMC2209 in step/dir mode, TB6600 and the like
+// (what the Arduino AccelStepper library's DRIVER mode does). For the small
+// 28BYJ-48 geared motor on a ULN2003 board see mcu/drivers/uln2003.
+//
+//   import mcu from "mcu"
+//   import stepper from "mcu/drivers/stepper"
+//
+//   stepper.begin(mcu.pin("D2"), mcu.pin("D3"))     // STEP, DIR
+//   stepper.enablePin(mcu.pin("D4"))                // optional: the driver's EN (active low)
+//   stepper.speed(800)                              // steps per second
+//   stepper.acceleration(2000)                      // steps per second², 0 = none (the default)
+//   stepper.move(1600)                              // blocks until done; negative = the other way
+//   stepper.target(0)                               // or: set a target and call tick() often
+//   loop { if !stepper.tick() { break } }
+//
+// Units: positions in steps (microsteps, when the driver's MS pins select
+// them) within ±500 000 000 (the longest ramp, 800 000 000 steps, added to it
+// still fits a 32-bit int), speeds in steps per second (1..40000),
+// acceleration in steps per second² (0..1 000 000), times in microseconds.
+//
+// Timing, from the datasheets: a step is taken on the rising edge of STEP.
+// The A4988 wants STEP high and low for at least 1 µs each and DIR stable
+// 200 ns before and after the edge; the DRV8825 1.9 µs and 650 ns. EN
+// (ENABLE) is active low on both. mcu.delayUs(n) counts whole microseconds,
+// so it lasts between n - 1 and n µs plus the call; the driver therefore
+// holds STEP high with delayUs(3) (2 µs or more; pulseWidth() changes it:
+// optocoupler inputs such as a TB6600's want 5 µs or more), keeps it low at
+// least as long, and waits delayUs(2) (1 µs or more) after changing DIR or EN.
+//
+// The time between steps is 1000000 / speed µs rounded up to a whole µs and
+// measured with mcu.micros(): a step is made by the first tick() that comes
+// when that time has passed, so the real rate is the one asked or a little
+// below it, never above. How fast a chip can go is limited by the time one
+// tick() takes (a clock reading, with a ramp also a square root and a
+// division; on the Uno micros() has 4 µs steps and 32-bit arithmetic is
+// slow); that limit has not been measured on any chip.
+//
+// With an acceleration the speed after n steps from rest is
+// sqrt(a * (2n + 1)) steps per second (constant acceleration: v² = 2·a·s,
+// taken half a step ahead), limited to speed(), and the same going down
+// before the target: a move starts and ends at rest. A new target while the
+// motor turns is reached without a jump in speed (it slows down, and comes
+// back when it has to pass the target).
+//
+// One motor (begin() selects it). A second one, at a constant speed and one
+// at a time, can be driven with pulses(), which keeps no state.
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const MAX_SPEED = 40000
+export const MAX_ACCELERATION = 1000000
+export const MAX_POSITION = 500000000
+
+const SETUP_US = 2
+
+let stepPin: pin = nil
+let dirPin: pin = nil
+let enPin: pin = nil
+let hasEnable = false
+let ready = false
+let pos = 0
+let goal = 0
+// the direction of the last step (1 or -1) and the level DIR has now (0: not set yet)
+let heading = 1
+let dirNow = 0
+// the ramp: 0 at rest, n = the speed of n steps of acceleration from rest
+let level = 0
+// the level at which speed() is reached
+let top = 1
+let rate = 1000
+let accel = 0
+let widthUs = 3
+// micros() of the last step, and how long the next one must wait after it
+let lastAt = 0
+let waitUs = 0
+
+fn setTop() {
+    top = 1
+    if accel > 0 {
+        // the smallest n with accel * (2n + 1) >= rate²; rate² is at most 1.6e9
+        // and adding accel (at most 1e6) keeps it below 2^31
+        top = ((rate * rate + accel - 1) / accel) / 2
+        if top < 1 {
+            top = 1
+        }
+    }
+}
+
+// sqrt(accel * (2n + 1)): the speed n steps of acceleration away from rest.
+// n is a level the ramp has reached, at most `top` of the highest speed():
+// accel * (2n + 1) is then below rate² + 2 * accel, under 2^31 (see setTop).
+fn levelSpeed(n: int): int {
+    return bits.isqrt(accel * (2 * n + 1))
+}
+
+// The time of one step at v steps per second (1..46340) in µs, rounded up (so
+// the rate is never above v) and at least twice the pulse width (so STEP is
+// low at least as long as it is high).
+fn stepTime(v: int): int {
+    let t = (1000000 + v - 1) / v
+    if t < 2 * widthUs {
+        t = 2 * widthUs
+    }
+    return t
+}
+
+// The speed in steps per second n steps after a start from rest: the lower of
+// speed() and sqrt(acceleration * (2n + 1)), at least 1.
+export fn speedAt(n: int): int {
+    if accel == 0 {
+        return rate
+    }
+    let k = n
+    if k < 0 {
+        k = 0
+    }
+    if k > top {
+        k = top
+    }
+    let v = levelSpeed(k)
+    if v > rate {
+        v = rate
+    }
+    if v < 1 {
+        v = 1
+    }
+    return v
+}
+
+// Takes the STEP and DIR pins (made outputs here, STEP low) and sets the
+// position to 0; speed(), acceleration() and pulseWidth() stay as they are.
+// Always true: a step/dir driver cannot be detected.
+export fn begin(step: pin, dir: pin): bool {
+    stepPin = step
+    dirPin = dir
+    // low first, then output: a pin that was an input with its pull-up
+    // would otherwise drive STEP high for a moment (one step too many)
+    stepPin.low()
+    stepPin.output()
+    dirPin.output()
+    hasEnable = false
+    pos = 0
+    goal = 0
+    heading = 1
+    dirNow = 0
+    level = 0
+    lastAt = mcu.micros()
+    waitUs = 0
+    ready = true
+    return true
+}
+
+// Takes the driver's enable pin (EN / ENABLE, active low) and enables the
+// driver. Without it the pin is left to the board (the modules pull it to
+// "enabled").
+export fn enablePin(en: pin) {
+    enPin = en
+    hasEnable = true
+    enPin.output()
+    enable()
+}
+
+// Powers the motor's coils (EN low). Nothing without an enable pin.
+export fn enable() {
+    if hasEnable {
+        enPin.low()
+        mcu.delayUs(SETUP_US)
+    }
+}
+
+// Removes the current from the coils (EN high): the motor does not hold its
+// position and can be turned by hand, so position() may no longer be true.
+// The driver chip ignores STEP while disabled: a move made then is not made
+// by the motor, though position() counts it.
+export fn disable() {
+    if hasEnable {
+        enPin.high()
+    }
+}
+
+// The full speed in steps per second, 1..40000. False (unchanged) outside that.
+export fn speed(stepsPerSecond: int): bool {
+    if stepsPerSecond < 1 || stepsPerSecond > MAX_SPEED {
+        return false
+    }
+    rate = stepsPerSecond
+    setTop()
+    return true
+}
+
+// The acceleration in steps per second², 1..1000000, or 0 for none (every
+// step at the full speed). False (unchanged) outside that range and while
+// the motor is moving.
+export fn acceleration(stepsPerSecond2: int): bool {
+    if stepsPerSecond2 < 0 || stepsPerSecond2 > MAX_ACCELERATION || level != 0 {
+        return false
+    }
+    accel = stepsPerSecond2
+    setTop()
+    return true
+}
+
+// How long STEP stays high: the driver waits delayUs(us), which lasts between
+// us - 1 and us µs plus the call. 1..1000, 3 by default. False outside that.
+export fn pulseWidth(us: int): bool {
+    if us < 1 || us > 1000 {
+        return false
+    }
+    widthUs = us
+    return true
+}
+
+// Sets where to go, in steps from the position at begin(). Returns at once;
+// tick() does the moving. False (unchanged) beyond ±500 000 000.
+export fn target(position: int): bool {
+    if position < -MAX_POSITION || position > MAX_POSITION {
+        return false
+    }
+    goal = position
+    return true
+}
+
+// Makes one step when its time has come; call it as often as possible (at
+// least once per step time). True while the motor has not arrived, false when
+// it stands at the target (and before begin()).
+export fn tick(): bool {
+    if !ready || (level == 0 && pos == goal) {
+        return false
+    }
+    const now = mcu.micros()
+    if bits.usSince(now, lastAt) < waitUs {
+        return true
+    }
+    let d = heading
+    if level == 0 {
+        // at rest: free to choose the direction
+        d = 1
+        if goal < pos {
+            d = -1
+        }
+    }
+    let at = now
+    if d != dirNow {
+        dirPin.write(d > 0)
+        dirNow = d
+        mcu.delayUs(SETUP_US)
+        at = mcu.micros()
+    }
+    heading = d
+    lastAt = at
+    stepPin.high()
+    mcu.delayUs(widthUs)
+    stepPin.low()
+    pos += d
+    // the steps left in this direction (negative: the target is behind). The
+    // target is within ±5e8 and the position at most a ramp (8e8) beyond that,
+    // where a target that came too near is passed: the difference is below 1.8e9
+    const left = (goal - pos) * d
+    if accel == 0 {
+        level = 0
+        if left > 0 {
+            level = 1
+        }
+    } else {
+        let next = level + 1
+        if next > top {
+            next = top
+            if level > top {
+                next = level - 1        // speed() was lowered: come down a level per step
+            }
+        }
+        if left >= level - 1 {
+            // room to stop: never more levels than steps left
+            if left < next {
+                next = left
+            }
+        } else {
+            next = level - 1            // too fast to stop at the target: slow down, pass it, return
+        }
+        level = next
+    }
+    // above `top` (speed() was lowered) the ramp's own speed still applies
+    let v = rate
+    if accel > 0 {
+        v = levelSpeed(level)
+        if level <= top && v > rate {
+            v = rate
+        }
+        if v < 1 {
+            v = 1
+        }
+    }
+    waitUs = stepTime(v)
+    return level != 0 || pos != goal
+}
+
+// Runs tick() until the motor stands at the target.
+export fn run() {
+    loop {
+        if !tick() {
+            break
+        }
+    }
+}
+
+// Goes to `position` and returns when the motor is there. False (nothing
+// done) beyond ±500 000 000 or before begin().
+export fn moveTo(position: int): bool {
+    if !ready || !target(position) {
+        return false
+    }
+    run()
+    return true
+}
+
+// Makes `steps` steps (negative: the other way) and returns when done. False
+// (nothing done) when that would pass ±500 000 000 or before begin().
+export fn move(steps: int): bool {
+    if steps < -MAX_POSITION || steps > MAX_POSITION {
+        return false
+    }
+    return moveTo(goal + steps)
+}
+
+// Stops as fast as the acceleration allows (at once without one): the target
+// becomes the place where the motor comes to rest. tick() / run() finish it.
+export fn stop() {
+    // |pos| is at most 5e8 + 8e8 and level at most 8e8: the sum fits. Beyond
+    // ±500 000 000 the target is the limit (the motor passes it and comes back).
+    if accel == 0 {
+        goal = bits.clamp(pos, -MAX_POSITION, MAX_POSITION)
+    } else {
+        goal = bits.clamp(pos + heading * level, -MAX_POSITION, MAX_POSITION)
+    }
+}
+
+// The position now, in steps.
+export fn position(): int {
+    return pos
+}
+
+// Calls the place where the motor stands `position` (for example 0 at a limit
+// switch). False while it is moving or beyond ±500 000 000.
+export fn setPosition(position: int): bool {
+    if level != 0 || pos != goal || position < -MAX_POSITION || position > MAX_POSITION {
+        return false
+    }
+    pos = position
+    goal = position
+    return true
+}
+
+// The steps left to the target (negative: it is behind the position).
+export fn remaining(): int {
+    return goal - pos
+}
+
+// Whether the motor has not arrived yet.
+export fn moving(): bool {
+    return level != 0 || pos != goal
+}
+
+// Without state, for a second motor: `steps` pulses on `step` (negative: DIR
+// low) at about `stepsPerSecond`, then returns. The step time is waited with
+// mcu.delayUs, so the real rate is lower by the time the pin calls take
+// (high for pulseWidth(), low for the rest and at least as long). The
+// pins must be outputs. False (nothing done) unless 1 <= stepsPerSecond <= 40000
+// and steps is within ±500 000 000.
+export fn pulses(step: pin, dir: pin, steps: int, stepsPerSecond: int): bool {
+    if stepsPerSecond < 1 || stepsPerSecond > MAX_SPEED || steps < -MAX_POSITION || steps > MAX_POSITION {
+        return false
+    }
+    let n = steps
+    dir.write(n > 0)
+    if n < 0 {
+        n = -n
+    }
+    mcu.delayUs(SETUP_US)
+    // at 40000 steps per second the step time is 25 µs: 3 high, 22 low
+    const lowUs = stepTime(stepsPerSecond) - widthUs
+    for i in 0..n {
+        step.high()
+        mcu.delayUs(widthUs)
+        step.low()
+        mcu.delayUs(lowUs)
+    }
+    return true
+}

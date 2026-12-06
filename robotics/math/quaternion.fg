@@ -1,0 +1,115 @@
+// robotics/math/quaternion — unit quaternions [w, x, y, z] and 3-vectors [x, y, z]
+// as plain lists: rotation composition, Euler conversion (aerospace ZYX:
+// yaw-pitch-roll) and interpolation.
+//
+//   import { fromEuler, toEuler, rotate, multiply } from "robotics/math/quaternion"
+//   const q = fromEuler(0.0, 0.0, 1.5707963)     // roll, pitch, yaw (radians)
+//   print(rotate(q, [1.0, 0.0, 0.0]))            // ~[0, 1, 0]
+
+import math from "fogu:math"
+import { sin, cos, atan2, asin, acos } from "./trig.fg"
+
+export const IDENTITY = [1.0, 0.0, 0.0, 0.0]
+
+export fn multiply(a: list, b: list): list {
+    return [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]
+    ]
+}
+
+export fn conjugate(q: list): list { return [q[0], -q[1], -q[2], -q[3]] }
+
+export fn norm(q: list): float {
+    return math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+}
+
+export fn normalize(q: list): list {
+    const n = norm(q)
+    if n == 0.0 { return [1.0, 0.0, 0.0, 0.0] }
+    return [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+}
+
+// Rotation of `angle` radians about `axis` (need not be normalised).
+export fn fromAxisAngle(axis: list, angle: float): list {
+    const n = math.sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2])
+    if n == 0.0 { return [1.0, 0.0, 0.0, 0.0] }
+    const s = sin(angle / 2.0) / n
+    return [cos(angle / 2.0), axis[0] * s, axis[1] * s, axis[2] * s]
+}
+
+// From roll (x), pitch (y), yaw (z) in radians, applied in ZYX order.
+export fn fromEuler(roll: float, pitch: float, yaw: float): list {
+    const cr = cos(roll / 2.0)
+    const sr = sin(roll / 2.0)
+    const cp = cos(pitch / 2.0)
+    const sp = sin(pitch / 2.0)
+    const cy = cos(yaw / 2.0)
+    const sy = sin(yaw / 2.0)
+    return [
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy
+    ]
+}
+
+// [roll, pitch, yaw] in radians.
+export fn toEuler(q: list): list {
+    const roll = atan2(2.0 * (q[0] * q[1] + q[2] * q[3]), 1.0 - 2.0 * (q[1] * q[1] + q[2] * q[2]))
+    const pitch = asin(2.0 * (q[0] * q[2] - q[3] * q[1]))
+    const yaw = atan2(2.0 * (q[0] * q[3] + q[1] * q[2]), 1.0 - 2.0 * (q[2] * q[2] + q[3] * q[3]))
+    return [roll, pitch, yaw]
+}
+
+// The vector `v` rotated by the unit quaternion `q`.
+export fn rotate(q: list, v: list): list {
+    const p = multiply(multiply(q, [0.0, v[0], v[1], v[2]]), conjugate(q))
+    return [p[1], p[2], p[3]]
+}
+
+// The 3x3 rotation matrix of a unit quaternion.
+export fn toMatrix(q: list): list {
+    const w = q[0]
+    const x = q[1]
+    const y = q[2]
+    const z = q[3]
+    return [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+        [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+        [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)]
+    ]
+}
+
+// Spherical linear interpolation from `a` (t = 0) to `b` (t = 1).
+export fn slerp(a: list, b: list, t: float): list {
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    let e = b
+    if d < 0.0 {
+        d = -d
+        e = [-b[0], -b[1], -b[2], -b[3]]
+    }
+    if d > 0.9995 {
+        return normalize([
+            a[0] + (e[0] - a[0]) * t,
+            a[1] + (e[1] - a[1]) * t,
+            a[2] + (e[2] - a[2]) * t,
+            a[3] + (e[3] - a[3]) * t
+        ])
+    }
+    const theta = acos(d)
+    const s = sin(theta)
+    const wa = sin((1.0 - t) * theta) / s
+    const wb = sin(t * theta) / s
+    return [a[0] * wa + e[0] * wb, a[1] * wa + e[1] * wb, a[2] * wa + e[2] * wb, a[3] * wa + e[3] * wb]
+}
+
+// Angle in radians of the rotation between two unit quaternions.
+export fn angleBetween(a: list, b: list): float {
+    let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    if d < 0.0 { d = -d }
+    if d > 1.0 { d = 1.0 }
+    return 2.0 * acos(d)
+}

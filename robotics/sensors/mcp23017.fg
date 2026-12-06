@@ -1,0 +1,120 @@
+// robotics/sensors/mcp23017 — Microchip MCP23017 16-bit I/O expander (I2C
+// 0x20..0x27, IOCON.BANK = 0 register map). Pins 0..7 are port A, 8..15
+// port B; `pin(n)` gives an object with the Pin contract of core/bus.fg.
+//
+//   import { MCP23017 } from "robotics/sensors/mcp23017"
+//   let io = new MCP23017(bus)
+//   io.begin()?                             // all inputs, no pull-ups
+//   const led = io.pin(8)                   // GPB0
+//   led.mode("out")?
+//   led.write(1)?
+//   const button = io.pin(0)                // GPA0
+//   button.mode("pullup")?
+//   print(button.read()?, io.readAll()?)
+
+import { I2CDevice, level } from "../core/bus.fg"
+import { bit, pow2 } from "../core/bits.fg"
+
+// Port A registers; port B is +1.
+export const REG_IODIR = 0x00            // 1 = input
+export const REG_IPOL = 0x02             // 1 = inverted input
+export const REG_GPINTEN = 0x04          // interrupt on change
+export const REG_DEFVAL = 0x06
+export const REG_INTCON = 0x08           // 0 = compare with the previous value
+export const REG_IOCON = 0x0A
+export const REG_GPPU = 0x0C             // 100 k pull-ups
+export const REG_INTF = 0x0E
+export const REG_INTCAP = 0x10
+export const REG_GPIO = 0x12
+export const REG_OLAT = 0x14
+
+export struct MCP23017Pin {
+    chip = nil
+    number = 0
+
+    new(chip, number: int) {
+        this.chip = chip
+        this.number = number
+    }
+
+    mode(m: str) { return this.chip.pinMode(this.number, m) }
+    write(v) { return this.chip.digitalWrite(this.number, v) }
+    read() { return this.chip.digitalRead(this.number) }
+}
+
+export struct MCP23017 {
+    dev = nil
+
+    new(bus, addr: int = 0x20) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // The power-on state: every pin an input, pull-ups off, latches low.
+    begin() {
+        this.dev.writeReg(REG_IOCON, [0x00, 0x00])?    // BANK = 0, sequential addressing
+        this.dev.writeReg(REG_IODIR, [0xFF, 0xFF])?
+        this.dev.writeReg(REG_GPPU, [0x00, 0x00])?
+        this.dev.writeReg(REG_OLAT, [0x00, 0x00])?
+        return nil
+    }
+
+    // Sets or clears bit `n % 8` of the A or B register of the pair at `reg`.
+    setBitOf(reg: int, n: int, on: bool) {
+        if n < 0 || n > 15 { return nil, error("mcp23017: pin must be 0..15") }
+        const m = pow2(n % 8)
+        let v = 0
+        if on { v = m }
+        return this.dev.updateReg(reg + n / 8, m, v)
+    }
+
+    // "in", "pullup" or "out".
+    pinMode(n: int, m: str) {
+        if m == "out" { return this.setBitOf(REG_IODIR, n, false) }
+        if m == "in" || m == "pullup" {
+            this.setBitOf(REG_IODIR, n, true)?
+            return this.setBitOf(REG_GPPU, n, m == "pullup")
+        }
+        return nil, error("mcp23017: unknown pin mode '" + m + "'")
+    }
+
+    digitalWrite(n: int, v) { return this.setBitOf(REG_OLAT, n, level(v) == 1) }
+
+    digitalRead(n: int) {
+        if n < 0 || n > 15 { return nil, error("mcp23017: pin must be 0..15") }
+        const p = this.dev.readU8(REG_GPIO + n / 8)?
+        if bit(p, n % 8) { return 1, nil }
+        return 0, nil
+    }
+
+    // All 16 pin levels: port B in the high byte.
+    readAll() {
+        const b = this.dev.readReg(REG_GPIO, 2)?
+        return b[1] * 256 + b[0], nil
+    }
+
+    // All 16 output latches at once.
+    writeAll(value: int) { return this.dev.writeReg(REG_OLAT, [value % 256, (value / 256) % 256]) }
+
+    // Input polarity inversion of one pin.
+    setInverted(n: int, on: bool) { return this.setBitOf(REG_IPOL, n, on) }
+
+    // Interrupt on any change of pin `n` (INTA / INTB go active).
+    enableInterrupt(n: int, on: bool = true) {
+        this.setBitOf(REG_INTCON, n, false)?
+        return this.setBitOf(REG_GPINTEN, n, on)
+    }
+
+    // The 16 interrupt flags (which pins caused the interrupt).
+    interruptFlags() {
+        const b = this.dev.readReg(REG_INTF, 2)?
+        return b[1] * 256 + b[0], nil
+    }
+
+    // The pin levels captured when the interrupt happened (clears it).
+    interruptCapture() {
+        const b = this.dev.readReg(REG_INTCAP, 2)?
+        return b[1] * 256 + b[0], nil
+    }
+
+    pin(n: int) { return new MCP23017Pin(this, n) }
+}

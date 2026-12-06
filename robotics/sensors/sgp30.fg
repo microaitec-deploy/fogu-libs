@@ -1,0 +1,126 @@
+// robotics/sensors/sgp30 — Sensirion SGP30 indoor air quality sensor (TVOC and
+// CO2-equivalent), I2C address 0x58.
+//
+// Call `measure()` once per second after `begin()`: the on-chip baseline
+// algorithm assumes a 1 Hz rhythm (the first 15 s return 400 ppm / 0 ppb).
+// Every word on the bus carries the Sensirion CRC-8, generated and verified
+// here.
+//
+//   import { SGP30, absoluteHumidity } from "robotics/sensors/sgp30"
+//   let s = new SGP30(bus)
+//   s.begin()?
+//   s.setHumidity(absoluteHumidity(25.0, 50.0))?     // optional compensation
+//   const m = s.measure()?                           // { eco2 (ppm), tvoc (ppb) }
+
+import { I2CDevice } from "../core/bus.fg"
+import { crc8Sensirion } from "../math/crc.fg"
+import { exp } from "../math/trig.fg"
+import { round } from "../math/util.fg"
+
+export const CMD_IAQ_INIT = 0x2003
+export const CMD_MEASURE_IAQ = 0x2008
+export const CMD_GET_BASELINE = 0x2015
+export const CMD_SET_BASELINE = 0x201E
+export const CMD_SET_HUMIDITY = 0x2061
+export const CMD_MEASURE_TEST = 0x2032
+export const CMD_GET_FEATURE_SET = 0x202F
+export const CMD_MEASURE_RAW = 0x2050
+export const CMD_GET_SERIAL = 0x3682
+
+// Absolute humidity in g/m^3 from temperature (C) and relative humidity (%),
+// the formula of the SGP30 driver integration guide.
+export fn absoluteHumidity(tempC, rh): float {
+    const t = float(tempC)
+    return 216.7 * (float(rh) / 100.0 * 6.112 * exp(17.62 * t / (243.12 + t))) / (273.15 + t)
+}
+
+// The bytes of a command followed by CRC-protected argument words.
+export fn frame(cmd: int, words: list = []): list {
+    let out = [cmd / 256, cmd % 256]
+    for w in words {
+        const hi = (w / 256) % 256
+        const lo = w % 256
+        out.push(hi)
+        out.push(lo)
+        out.push(crc8Sensirion([hi, lo]))
+    }
+    return out
+}
+
+export struct SGP30 {
+    dev = nil
+
+    new(bus, addr: int = 0x58) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Sends a command, waits and reads `n` CRC-checked words.
+    query(cmd: int, args: list, waitMs: int, n: int) {
+        this.dev.write(frame(cmd, args))?
+        this.dev.delay(waitMs)
+        if n == 0 { return [], nil }
+        const b = this.dev.read(n * 3)?
+        let out = []
+        for i in 0..n {
+            const hi = b[i * 3]
+            const lo = b[i * 3 + 1]
+            if crc8Sensirion([hi, lo]) != b[i * 3 + 2] { return nil, error("sgp30: CRC mismatch") }
+            out.push(hi * 256 + lo)
+        }
+        return out, nil
+    }
+
+    // Checks the product type (feature set 0x0xxx = SGP30) and starts the
+    // air quality algorithm. Returns the feature set word.
+    begin() {
+        const fs = this.query(CMD_GET_FEATURE_SET, [], 10, 1)?
+        if fs[0] / 4096 != 0 { return nil, error("sgp30: not an SGP30 (feature set " + str(fs[0]) + ")") }
+        this.query(CMD_IAQ_INIT, [], 10, 0)?
+        return fs[0], nil
+    }
+
+    // { eco2 (ppm, 400..60000), tvoc (ppb, 0..60000) }.
+    measure() {
+        const w = this.query(CMD_MEASURE_IAQ, [], 12, 2)?
+        return { eco2: w[0], tvoc: w[1] }, nil
+    }
+
+    // Raw sensor signals { h2, ethanol } (for cross-checks, not concentrations).
+    measureRaw() {
+        const w = this.query(CMD_MEASURE_RAW, [], 25, 2)?
+        return { h2: w[0], ethanol: w[1] }, nil
+    }
+
+    // The algorithm baselines { eco2, tvoc }: store them and restore with
+    // `setBaseline` after a power cycle (valid for about a week).
+    baseline() {
+        const w = this.query(CMD_GET_BASELINE, [], 10, 2)?
+        return { eco2: w[0], tvoc: w[1] }, nil
+    }
+
+    // Note the order on the wire: TVOC first, then CO2eq.
+    setBaseline(eco2: int, tvoc: int) {
+        this.query(CMD_SET_BASELINE, [tvoc, eco2], 10, 0)?
+        return nil
+    }
+
+    // Humidity compensation with an absolute humidity in g/m^3 (0 disables it).
+    setHumidity(gramsPerM3) {
+        let fixed = round(float(gramsPerM3) * 256.0)
+        if fixed > 65535 { fixed = 65535 }
+        this.query(CMD_SET_HUMIDITY, [fixed], 10, 0)?
+        return nil
+    }
+
+    // The 48-bit serial number.
+    serial() {
+        const w = this.query(CMD_GET_SERIAL, [], 1, 3)?
+        return w[0] * 4294967296 + w[1] * 65536 + w[2], nil
+    }
+
+    // The on-chip self test (220 ms): true when it answers 0xD400.
+    selfTest() {
+        const w = this.query(CMD_MEASURE_TEST, [], 220, 1)?
+        return w[0] == 0xD400, nil
+    }
+}

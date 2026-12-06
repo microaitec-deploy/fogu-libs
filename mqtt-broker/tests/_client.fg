@@ -1,0 +1,45 @@
+// A separate MQTT client process for the hook tests (fogu:mqtt waits without
+// yielding to other tasks, so a client in the broker's own process would
+// hold the hooks back). Usage: fogu _client.fg '<json spec>'
+//   { url, opts, subscribe: [filters], publish: [[topic, payload, qos]],
+//     expect: n, exit: true (leave without DISCONNECT) }
+import mqtt from "fogu:mqtt"
+import json from "fogu:json"
+import time from "fogu:time"
+
+const spec = json.parse(Fogu.args[0])?
+const [m, err] = mqtt.connect(spec.url, spec.opts ?? {})
+if err != nil {
+    // without the address (the port changes from run to run)
+    const parts = err.message.split(": ")
+    print("connect error:", parts[len(parts) - 1])
+    Fogu.exit(0)
+}
+print("connected")
+const subs = spec.subscribe ?? []
+const pubs = spec.publish ?? []
+const expect = spec.expect ?? 0
+for f in subs {
+    m.subscribe(f, { qos: 1 })?
+}
+for p in pubs {
+    const [_r, e] = m.publish(p[0], p[1], { qos: p[2] ?? 0 })
+    if e != nil {
+        print("publish error:", e.message)
+    }
+}
+for i in 0..expect {
+    const x = m.next(3s)
+    if x == nil {
+        print("timeout")
+        break
+    }
+    print("got", x.topic, x.data)
+}
+// fogu:mqtt sends in the background: give it time to flush before leaving
+time.delay(300ms)
+if spec.exit == true {
+    Fogu.exit(0)
+}
+m.close()
+time.delay(200ms)

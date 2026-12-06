@@ -1,0 +1,30 @@
+// 06 — A small "known faces" gallery: enroll people, then identify a new photo.
+// needs: the recognition model
+import face from "face"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const db = face.db({ threshold: 0.5 })                    // stricter than 0.363, see Limitations
+for file in fs.list("data/known")? {
+    const name = file.replace(".jpg", "")
+    db.add(name, path.join("data/known", file))?          // one embedding per photo
+}
+print(db.toString(), db.names)
+
+for photo in ["data/einstein-2.jpg", "data/langevin.jpg"] {
+    const who = db.identify(photo)?                        // nil when nobody matches
+    if who == nil {
+        print(photo, "-> unknown")
+    } else {
+        print(photo, "->", who.name, who.similarity)
+    }
+}
+
+// keep the gallery for later runs
+fs.mkdir("out")?
+db.save("out/gallery.json")?
+const again = face.db()                                    // load() restores the threshold too
+again.load("out/gallery.json")?
+print("reloaded:", again.names, again.threshold)
+db.free()                                                  // databases live in native memory
+again.free()

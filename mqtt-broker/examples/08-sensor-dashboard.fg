@@ -1,0 +1,97 @@
+// 08 — A sensor dashboard: aggregate many topics into one summary topic.
+// Sensors publish sensors/<room>/<kind>; the program keeps count/min/max/avg
+// per topic and publishes a retained JSON summary on dashboard/summary that
+// any screen (MQTT, WebSocket or HTTP — see 06 and 07) can subscribe to.
+//
+//   fogu examples/08-sensor-dashboard.fg
+import mqttd from "mqtt-broker"
+import mqtt from "fogu:mqtt"
+import json from "fogu:json"
+import time from "fogu:time"
+
+const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+
+// 1. the aggregator: one inline subscription for every sensor topic
+let stats = {}
+fn record(m) {
+    const parts = m.topic.split("/")          // sensors/<room>/<kind>
+    const key = `${parts[1]}.${parts[2]}`
+    const v = float(m.payload)
+    let s = stats[key]
+    if s == nil {
+        stats[key] = { count: 1, min: v, max: v, sum: v, last: v }
+        return nil
+    }
+    s.count += 1
+    s.sum += v
+    s.last = v
+    if v < s.min {
+        s.min = v
+    }
+    if v > s.max {
+        s.max = v
+    }
+    return nil
+}
+fn pad(v, n) {                                  // right-align in n columns
+    const t = str(v)
+    return " ".repeat(n - len(t)) + t
+}
+fn round1(x) {
+    return float(int(x * 10.0 + 0.5)) / 10.0
+}
+fn summary() {
+    let out = {}
+    for key, s in stats {
+        out[key] = { n: s.count, last: s.last, min: s.min, max: s.max, avg: round1(s.sum / float(s.count)) }
+    }
+    return out
+}
+const readings = b.inline({ clientId: "aggregator" }).subscribe("sensors/+/+")?
+
+// 2. a screen: an ordinary MQTT client that only reads the summary
+const screen = mqtt.connect(b.url, { clientId: "screen" })?
+screen.subscribe("dashboard/summary", { qos: 1 })?
+// fogu:mqtt's subscribe() returns before the broker has processed it: wait for it
+while !b.clients()[0].subscriptions.contains("dashboard/summary") {
+    time.delay(5ms)
+}
+
+// 3. three simulated sensors (inline clients with their own ids)
+const rooms = ["kitchen", "office", "garage"]
+for round in 0..4 {
+    for i, room in rooms {
+        const sensor = b.inline({ clientId: `sensor-${room}` })
+        const t = 18.0 + float(i * 2) + float((round * 7 + i * 3) % 5) / 2.0
+        sensor.publish(`sensors/${room}/temperature`, str(t))?
+        sensor.publish(`sensors/${room}/humidity`, str(40 + round + i * 5))?
+    }
+    // every round: fold what arrived and publish the summary (retained, so a
+    // screen that connects later gets the current state at once)
+    for m in readings.drain() {
+        record(m)
+    }
+    b.publish("dashboard/summary", summary(), { qos: 1, retain: true })?
+    time.delay(20ms)
+}
+
+// the screen got one summary per round; show the last one as a table
+let last = nil
+let received = 0
+loop {
+    const m = screen.next(300ms)
+    if m == nil {
+        break
+    }
+    received += 1
+    last = m
+}
+print("summaries received by the screen:", received, "· the last one:")
+const data = last.json()?
+print("sensor                n   last    min    max    avg")
+for key, s in data {
+    print(key + " ".repeat(20 - len(key)), pad(s.n, 2), pad(s.last, 6), pad(s.min, 6), pad(s.max, 6), pad(s.avg, 6))
+}
+print("retained summary size:", len(b.retained("dashboard/summary")[0].payload), "bytes")
+screen.close()
+b.close()

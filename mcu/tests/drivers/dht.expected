@@ -1,0 +1,69 @@
+# begin() takes DHT11 (11) or DHT22 (22) only
+types false true
+# The AM2302 datasheet's example: 0x02 0x8C = 652 -> 65.2 %RH, 0x01 0x5F = 351 -> 35.1 C,
+# checksum 0x02 + 0x8C + 0x01 + 0x5F = 0xEE
+decode true 652 351 0
+# its negative example: 0x80 0x65 -> bit 15 is the sign, 0x0065 = 101 -> -10.1 C
+# (checksum 0x02 + 0x8C + 0x80 + 0x65 = 0x173 -> 0x73)
+decode negative true 652 -101
+# 0xEF instead of 0xEE: CHECKSUM (3), the last good values stay
+decode checksum false 3 652 -101
+decode short false 3
+# the limits of the sensor: 0x03E8 = 100.0 %, 0x0320 = 80.0 C (sum 0x10E -> 0x0E); 0x8190 = -40.0 C (sum 0x111 -> 0x11)
+decode limits true 1000 800 true 0 -400
+# past them, with a right checksum: RANGE (4). 0x03E9 = 100.1 % (sum 0xEC), 0x0321 = 80.1 C (0x24), 0x8191 = -40.1 C (0x112 -> 0x12)
+decode range false 4 false false 4 -400
+# On the wire: the same frame, bit by bit (a 0 is 26 us high, a 1 is 70 us; the driver's threshold is 49 us)
+read true 652 351 0
+# begin() at 0, the read waits until 1000 ms, start signal 2 ms, answer 30 + 160 us,
+# 17 ones and 23 zeros: 17 * 120 + 23 * 76 = 3788 us: back at about 1006 ms
+first read 1 s after begin true
+frame 2 140 1 95 238
+read negative true 652 -101 0
+# a DHT22 is asked at most every 2 s: this read started 2000 ms after the first one started
+next read 2 s later true
+read bad checksum false 3 652 -101
+frame 2 140 1 95 239
+# 0x01F4 = 500 -> 50.0 %, 0x00FA = 250 -> 25.0 C, sum 0x01 + 0xF4 + 0x00 + 0xFA = 0x1EF -> 0xEF
+read again true 500 250 0
+begin true
+read 30 / 68 us true 500 250 0
+begin true
+# the sensor falls silent after 20 bits: TIMEOUT (2), 1 ms after the last edge; the values stay
+stops after 20 bits false 2 500 250
+begin true
+# the line is low before the start signal: NO_RESPONSE (1)
+line stuck low false 1
+begin true
+# only the pull-up on the pin: NO_RESPONSE (1). 1000 ms wait + 2 ms start + 40 us + the 1 ms
+# timeout (looked at every 256 turns of 2 us: at 512 us, then at 1026 us)
+no sensor false 1
+no sensor took 1 s + 3 ms true
+begin true
+# DHT11, the frame of its datasheet's example: 0x35 = 53 %, 0x00 tenths, 0x18 = 24 C, 0x04 tenths
+# -> 53.0 %, 24.4 C; checksum 0x35 + 0x00 + 0x18 + 0x04 = 0x51
+decode true 530 244 0
+# 101 %, 10 tenths, 61 C, and the sign flag of the newer DHT11 (bit 7 of the 4th byte): RANGE (4)
+decode range false 4 false false false 4
+decode checksum false 3
+read true 530 244 0
+# 1000 ms wait + 20 ms start + 190 us + 10 ones and 30 zeros (10 * 120 + 30 * 76 = 3480 us): about 1023.7 ms
+first read 1 s after begin true
+read true 530 244 0
+# a DHT11 is asked at most every 1 s
+next read 1 s later true
+begin true
+# 2 ms of start signal is too short for a DHT11: no answer
+DHT11 as DHT22 false 1
+done
+# start signal: output low, delay, release: 2 ms (20 ms for the DHT11) + the 2 us of the releasing call
+[dht] start ok (2002 us), sending 02 8C 01 5F EE
+[dht] start ok (2002 us), sending 02 8C 80 65 73
+[dht] start ok (2002 us), sending 02 8C 01 5F EF
+[dht] start ok (2002 us), sending 01 F4 00 FA EF
+[dht] start ok (2002 us), sending 01 F4 00 FA EF
+[dht] start ok (2002 us), sending 02 8C 01 5F EE
+[dht] stopped after 20 bits
+[dht] start ok (20002 us), sending 35 00 18 04 51
+[dht] start ok (20002 us), sending 35 00 18 04 51
+[dht] start too short (2002 us)

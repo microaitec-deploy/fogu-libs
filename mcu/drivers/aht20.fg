@@ -1,0 +1,100 @@
+// mcu/drivers/aht20 — Aosong AHT20 (and AHT21, AHT25) temperature and
+// humidity sensors over I2C.
+//
+//   import mcu from "mcu"
+//   import aht20 from "mcu/drivers/aht20"
+//
+//   const bus = mcu.i2c()
+//   if !aht20.begin(bus, 0x38) { print("no AHT20") }
+//   if aht20.read() {
+//       print(aht20.temperature(), aht20.humidity())       // 2312 = 23.12 °C, 4567 = 45.67 %RH
+//   }
+//
+// Units: temperature in hundredths of a degree Celsius, humidity in
+// hundredths of a percent. A read() takes about 80 ms (the sensor's
+// conversion time) and checks the CRC the sensor sends.
+//
+// The AHT20 has one address (0x38). The older AHT10 uses another
+// initialization command (0xE1) and sends no CRC: it is not covered.
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x38
+
+let bus: i2c = nil
+let addr = 0x38
+let outT = 0
+let outH = 0
+
+// Relative humidity in 0.01 % from the 20-bit raw value: raw / 2^20 * 100 %.
+export fn convertHumidity(raw: int): int {
+    return (raw * 625 + 32768) >> 16
+}
+
+// Temperature in 0.01 °C from the 20-bit raw value: raw / 2^20 * 200 - 50 °C.
+export fn convertTemperature(raw: int): int {
+    return ((raw * 625 + 16384) >> 15) - 5000
+}
+
+// The seven bytes of a measurement (status, 20 bits of humidity, 20 bits of
+// temperature, CRC) → temperature() and humidity(). False while the sensor
+// is still busy (bit 7 of the status) or when the CRC is wrong.
+export fn decode(d: bytes): bool {
+    if d.len() < 7 || (d[0] & 0x80) != 0 || bits.crc8(d, 0, 6) != d[6] {
+        return false
+    }
+    outH = convertHumidity((d[1] << 12) | (d[2] << 4) | (d[3] >> 4))
+    outT = convertTemperature(((d[3] & 0x0F) << 16) | (d[4] << 8) | d[5])
+    return true
+}
+
+// Selects the sensor on `i2cBus` (address 0x38) and, when its status says it
+// is not calibrated (bit 3), sends the initialization command 0xBE 0x08 0x00.
+// Call it 100 ms or more after power-up. False when nothing answers.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    const st = bus.writeRead(addr, [0x71], 1)
+    if st.len() < 1 {
+        return false
+    }
+    if (st[0] & 0x08) == 0 {
+        if !bus.write(addr, [0xBE, 0x08, 0x00]) {
+            return false
+        }
+        mcu.delay(10ms)
+    }
+    return true
+}
+
+// Measures once (command 0xAC 0x33 0x00, then 80 ms). False when the sensor
+// does not answer, is still busy after 100 ms more, or the CRC is wrong; the
+// last good values stay.
+export fn read(): bool {
+    if !bus.write(addr, [0xAC, 0x33, 0x00]) {
+        return false
+    }
+    mcu.delay(80ms)
+    for i in 0..10 {
+        const d = bus.read(addr, 7)
+        if d.len() < 7 {
+            return false
+        }
+        if (d[0] & 0x80) == 0 {
+            return decode(d)
+        }
+        mcu.delay(10ms)
+    }
+    return false
+}
+
+// Temperature of the last read(), in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// Relative humidity of the last read(), in 0.01 %.
+export fn humidity(): int {
+    return outH
+}

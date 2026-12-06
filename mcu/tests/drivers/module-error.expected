@@ -1,0 +1,2 @@
+limit 3 ratio 3 calls 1
+[fogu] runtime error at lib/faulty.fg:9: division by zero (program stopped)

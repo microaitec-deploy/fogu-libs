@@ -1,0 +1,270 @@
+// mcu/drivers/max7219 — Maxim MAX7219 / MAX7221 LED display drivers over SPI:
+// 8-digit 7-segment displays and 8x8 LED matrices, one module or up to four
+// cascaded (DOUT of one to DIN of the next).
+//
+//   import mcu from "mcu"
+//   import max7219 from "mcu/drivers/max7219"
+//
+//   const dev = mcu.spi({ cs: "D10", freq: 1000000 })   // DIN = MOSI, CLK = SCK, LOAD/CS = cs
+//   max7219.begin(dev, 1)                  // one module: on, cleared, intensity 8
+//   max7219.number(0, -1234)               // 7-segment: "   -1234", right-aligned
+//   max7219.digit(0, 7, 0xA, true)         // the leftmost digit: "A."
+//   max7219.pixel(0, 3, 4, true)           // 8x8 matrix: one LED on
+//   max7219.row(0, 0, 0b10000001)          // 8x8 matrix: a whole row
+//
+// SPI: mode 0, MSB first (the defaults of mcu.spi), up to 10 MHz, and the
+// handle must have a chip select (`cs`): the chip takes the last 16 bits when
+// LOAD/CS rises. MISO is not used.
+//
+// The chip is write-only: it never answers, so no function here can tell
+// whether a display is connected. The bools they return only say that the
+// arguments were in range.
+//
+// Positions. `module` counts from 0, the module wired to the microcontroller
+// first. `digit` is the chip's digit line, 0 (DIG0) to 7 (DIG7); on the usual
+// 8-digit modules DIG0 is the rightmost digit. A segment byte has the bits
+// DP A B C D E F G, from bit 7 to bit 0. On a matrix a digit line is a row
+// (`y`) and `x` counts the segment lines from DP (x 0, bit 7) to G (x 7,
+// bit 0); which way round that looks depends on how the module is wired.
+//
+// Every write of a digit also goes to a copy kept here (8 bytes per module),
+// which is what pixel() changes. digit(), number() and segments() write raw
+// segment patterns: they need decode mode 0, which begin() sets. codeB() is
+// for digits switched to the chip's own Code B font with decode().
+
+import mcu from "mcu"
+
+export const MAX_MODULES = 4
+
+export const REG_NOOP = 0x00
+export const REG_DIGIT0 = 0x01
+export const REG_DECODE = 0x09
+export const REG_INTENSITY = 0x0A
+export const REG_SCAN_LIMIT = 0x0B
+export const REG_SHUTDOWN = 0x0C
+export const REG_TEST = 0x0F
+
+// Code B characters after the digits 0..9 (codeB()).
+export const CODE_MINUS = 10
+export const CODE_E = 11
+export const CODE_H = 12
+export const CODE_L = 13
+export const CODE_P = 14
+export const CODE_BLANK = 15
+
+// Segment patterns (DP A B C D E F G) of 0..9, A, b, C, d, E, F.
+const FONT = mcu.table([0x7E, 0x30, 0x6D, 0x79, 0x33, 0x5B, 0x5F, 0x70, 0x7F, 0x7B, 0x77, 0x1F, 0x4E, 0x3D, 0x4F, 0x47])
+const SEG_MINUS = 0x01
+const SEG_DP = 0x80
+
+let dev: spi = nil
+let count = 1
+let shadow = mcu.bytes(32)
+
+// Writes `value` to register `reg` of one module: one frame of 16 bits per
+// module in the chain, a no-op for the others. The first frame sent ends up
+// in the last module. False when `module` is out of range.
+export fn write(module: int, reg: int, value: int): bool {
+    if module < 0 || module >= count {
+        return false
+    }
+    let frame = mcu.bytes(0)
+    let m = count - 1
+    while m >= 0 {
+        if m == module {
+            frame.push(reg & 0x0F)
+            frame.push(value & 0xFF)
+        } else {
+            frame.push(REG_NOOP)
+            frame.push(0)
+        }
+        m -= 1
+    }
+    dev.write(frame)
+    return true
+}
+
+// Display test: every LED on at full intensity, whatever the other registers say.
+export fn test(module: int, on: bool): bool {
+    if on {
+        return write(module, REG_TEST, 1)
+    }
+    return write(module, REG_TEST, 0)
+}
+
+// Switches the display on (normal operation) or off (shutdown: the LEDs are
+// off, the registers keep their values).
+export fn power(module: int, on: bool): bool {
+    if on {
+        return write(module, REG_SHUTDOWN, 1)
+    }
+    return write(module, REG_SHUTDOWN, 0)
+}
+
+// Brightness, 0 (dimmest, not off) to 15. False when out of range.
+export fn intensity(module: int, level: int): bool {
+    if level < 0 || level > 15 {
+        return false
+    }
+    return write(module, REG_INTENSITY, level)
+}
+
+// How many digit lines are scanned: `digits` 1..8 (DIG0 up to that many).
+// begin() sets 8. The datasheet warns that with 3 or fewer the segment
+// current resistor must be chosen for the higher duty cycle.
+export fn scanLimit(module: int, digits: int): bool {
+    if digits < 1 || digits > 8 {
+        return false
+    }
+    return write(module, REG_SCAN_LIMIT, digits - 1)
+}
+
+// Decode mode: bit n of `mask` set = digit n shows the Code B character of
+// the low 4 bits written to it (codeB()); clear = raw segments. 0xFF: all
+// Code B, 0: none (what begin() sets).
+export fn decode(module: int, mask: int): bool {
+    if mask < 0 || mask > 0xFF {
+        return false
+    }
+    return write(module, REG_DECODE, mask)
+}
+
+// Writes the segment byte of one digit (DP A B C D E F G), or one row of a
+// matrix. False when `module`, `digit` or `bits` is out of range.
+export fn segments(module: int, digit: int, bits: int): bool {
+    if module < 0 || module >= count || digit < 0 || digit > 7 || bits < 0 || bits > 0xFF {
+        return false
+    }
+    shadow[module * 8 + digit] = bits
+    return write(module, REG_DIGIT0 + digit, bits)
+}
+
+// Row `y` (0..7) of a matrix: the same register write as segments().
+export fn row(module: int, y: int, bits: int): bool {
+    return segments(module, y, bits)
+}
+
+// One LED of a matrix on or off: `y` the digit line, `x` 0 (DP) to 7 (G).
+export fn pixel(module: int, x: int, y: int, on: bool): bool {
+    if module < 0 || module >= count || x < 0 || x > 7 || y < 0 || y > 7 {
+        return false
+    }
+    let bits = shadow[module * 8 + y]
+    if on {
+        bits = bits | (0x80 >> x)
+    } else {
+        bits = bits & ~(0x80 >> x)
+    }
+    return segments(module, y, bits)
+}
+
+// The byte last written to a digit / row (from the copy kept here, not from
+// the chip), or -1 when out of range.
+export fn shown(module: int, digit: int): int {
+    if module < 0 || module >= count || digit < 0 || digit > 7 {
+        return -1
+    }
+    return shadow[module * 8 + digit]
+}
+
+// All 8 digits / rows of a module off.
+export fn clear(module: int): bool {
+    if module < 0 || module >= count {
+        return false
+    }
+    for d in 0..8 {
+        segments(module, d, 0)
+    }
+    return true
+}
+
+// The segment pattern of a hexadecimal digit 0..15 (0 when out of range).
+export fn pattern(value: int): int {
+    if value < 0 || value > 15 {
+        return 0
+    }
+    return FONT[value]
+}
+
+// Shows a hexadecimal digit (`value` 0..15) at `digit`, with the decimal
+// point when `dp`. Raw segments: for digits in decode mode 0.
+export fn digit(module: int, digit: int, value: int, dp: bool): bool {
+    if value < 0 || value > 15 {
+        return false
+    }
+    if dp {
+        return segments(module, digit, FONT[value] | SEG_DP)
+    }
+    return segments(module, digit, FONT[value])
+}
+
+// Writes a Code B character to a digit that decode() switched to Code B:
+// `code` 0..9, CODE_MINUS, CODE_E, CODE_H, CODE_L, CODE_P or CODE_BLANK, with
+// the decimal point when `dp` (bit 7).
+export fn codeB(module: int, digit: int, code: int, dp: bool): bool {
+    if code < 0 || code > 15 {
+        return false
+    }
+    if dp {
+        return segments(module, digit, code | SEG_DP)
+    }
+    return segments(module, digit, code)
+}
+
+// Shows a decimal number on the 8 digits of a module, right-aligned (the
+// units at DIG0), with a minus sign before a negative one and the other
+// digits blank. Raw segments (decode mode 0). False, and nothing written,
+// when it does not fit: below -9999999 or above 99999999.
+export fn number(module: int, value: int): bool {
+    if module < 0 || module >= count || value < -9999999 || value > 99999999 {
+        return false
+    }
+    let v = value
+    if v < 0 {
+        v = -v
+    }
+    let d = 0
+    loop {
+        segments(module, d, FONT[v % 10])
+        v = v / 10
+        d += 1
+        if v == 0 {
+            break
+        }
+    }
+    if value < 0 {
+        segments(module, d, SEG_MINUS)
+        d += 1
+    }
+    while d < 8 {
+        segments(module, d, 0)
+        d += 1
+    }
+    return true
+}
+
+// Takes the display(s) on `spiDev`, `modules` of them in a chain (1..4), and
+// sets each one up: display test off, all 8 digits scanned, raw segments
+// (decode mode 0), intensity 8, every LED off, then out of shutdown. False
+// only when `modules` is out of range — the chip cannot be detected.
+export fn begin(spiDev: spi, modules: int): bool {
+    if modules < 1 || modules > MAX_MODULES {
+        return false
+    }
+    dev = spiDev
+    count = modules
+    for m in 0..count {
+        write(m, REG_TEST, 0)
+        write(m, REG_SCAN_LIMIT, 7)
+        write(m, REG_DECODE, 0)
+        write(m, REG_INTENSITY, 8)
+        clear(m)
+        write(m, REG_SHUTDOWN, 1)
+    }
+    return true
+}
+
+// The number of modules begin() was given.
+export fn modules(): int {
+    return count
+}

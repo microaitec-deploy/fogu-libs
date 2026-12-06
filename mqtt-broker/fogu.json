@@ -1,0 +1,12 @@
+{
+  "name": "mqtt-broker",
+  "version": "0.1.0",
+  "description": "An MQTT 3.1.1/5 broker inside your Fogu program: TCP, TLS and WebSocket listeners, an inline client (publish/subscribe without a socket), users, ACLs and hooks (native core through fogu:ffi)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path native/Cargo.toml",
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

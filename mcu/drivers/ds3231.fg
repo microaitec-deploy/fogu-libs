@@ -1,0 +1,236 @@
+// mcu/drivers/ds3231 — Maxim DS3231 real-time clock over I2C (address 0x68).
+// The time registers of the DS1307 are the same, so read() works with it
+// too. set() sets its time as well, but then clears bit 7 of register 0x0F,
+// which on a DS1307 is a byte of its user RAM; lostPower() and temperature()
+// are the DS3231's only.
+//
+//   import mcu from "mcu"
+//   import ds3231 from "mcu/drivers/ds3231"
+//
+//   const bus = mcu.i2c()
+//   if !ds3231.begin(bus) { print("no DS3231") }
+//   if ds3231.lostPower() {
+//       ds3231.set(2026, 11, 16, 14, 30, 0)                 // year, month, day, hour, minute, second
+//   }
+//   loop {
+//       if ds3231.read() {
+//           print(`${ds3231.year()}-${ds3231.month()}-${ds3231.day()} ${ds3231.hour()}:${ds3231.minute()}:${ds3231.second()}`)
+//       }
+//       mcu.delay(1s)
+//   }
+//
+// The clock is kept in 24-hour form, years 2000..2099 (the chip's century
+// bit is neither set nor read: its two year digits are taken as 20xx).
+// weekday() is 1 for Monday … 7 for Sunday (ISO 8601), computed from the
+// date. unixTime() is the number of seconds since 1970-01-01 00:00:00 of the
+// same clock time (the chip does not know time zones); it fits an int up to
+// 2038-01-18 and is 2147483647 from 2038-01-19 on.
+// Temperature in hundredths of a degree Celsius (the chip measures in
+// quarter degrees, every 64 s).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x68
+
+const REG_TIME = 0x00
+const REG_STATUS = 0x0F
+const REG_TEMPERATURE = 0x11
+
+let bus: i2c = nil
+let outYear = 2000
+let outMonth = 1
+let outDay = 1
+let outHour = 0
+let outMinute = 0
+let outSecond = 0
+
+// Days before each month in a year that is not a leap year, 2 bytes each.
+const DAYS_BEFORE = mcu.table([0, 0, 0, 31, 0, 59, 0, 90, 0, 120, 0, 151, 0, 181, 0, 212, 0, 243, 1, 17, 1, 48, 1, 78])
+
+fn leap(y: int): bool {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+// The number of days of month `m` (1..12) of year `y`.
+fn daysIn(y: int, m: int): int {
+    if m == 2 {
+        if leap(y) {
+            return 29
+        }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        return 30
+    }
+    return 31
+}
+
+// Days from 1970-01-01 to the given date, or -1 for a year outside
+// 1970..9999 or a month outside 1..12.
+export fn daysSince1970(y: int, m: int, d: int): int {
+    if y < 1970 || y > 9999 || m < 1 || m > 12 {
+        return -1
+    }
+    const before = y - 1
+    // leap days up to the end of last year, minus those up to the end of 1969 (477)
+    let days = (y - 1970) * 365 + (before / 4 - before / 100 + before / 400) - 477
+    days += (DAYS_BEFORE[(m - 1) * 2] << 8) | DAYS_BEFORE[(m - 1) * 2 + 1]
+    if m > 2 && leap(y) {
+        days += 1
+    }
+    return days + d - 1
+}
+
+// Day of the week of a date: 1 = Monday … 7 = Sunday; 0 for a date that
+// daysSince1970() refuses.
+export fn weekdayOf(y: int, m: int, d: int): int {
+    const days = daysSince1970(y, m, d)
+    if days < 0 {
+        return 0
+    }
+    // 1970-01-01 was a Thursday (4)
+    return (days + 3) % 7 + 1
+}
+
+// Whether both halves of a register are decimal digits.
+fn isBcd(v: int): bool {
+    return (v & 0x0F) <= 9 && (v >> 4) <= 9
+}
+
+// The seven time registers (seconds, minutes, hours, day of week, date,
+// month, year; binary-coded decimal) → the values below. False when they are
+// not a date and time. read() calls this; it is exported so that the
+// conversion can be checked without a chip.
+export fn decode(d: bytes): bool {
+    if d.len() < 7 {
+        return false
+    }
+    // bit 7 of the seconds is 0 (the DS1307's "clock halted" bit), bit 6 and 5 of the
+    // hours are the 12-hour form and AM / PM, bit 7 of the month is the century bit
+    if !isBcd(d[0] & 0x7F) || !isBcd(d[1] & 0x7F) || !isBcd(d[2] & 0x1F) || !isBcd(d[4] & 0x3F) || !isBcd(d[5] & 0x1F) || !isBcd(d[6]) {
+        return false
+    }
+    const s = bits.fromBcd(d[0] & 0x7F)
+    const mi = bits.fromBcd(d[1] & 0x7F)
+    let h = 0
+    if (d[2] & 0x40) != 0 {
+        // 12-hour form: hours 1..12, bit 5 is PM, 12 AM is midnight
+        h = bits.fromBcd(d[2] & 0x1F)
+        if h < 1 || h > 12 {
+            return false
+        }
+        h = h % 12
+        if (d[2] & 0x20) != 0 {
+            h += 12
+        }
+    } else {
+        h = bits.fromBcd(d[2] & 0x3F)
+    }
+    const day = bits.fromBcd(d[4] & 0x3F)
+    const mo = bits.fromBcd(d[5] & 0x1F)
+    const y = 2000 + bits.fromBcd(d[6])
+    if s > 59 || mi > 59 || h > 23 || mo < 1 || mo > 12 || day < 1 || day > daysIn(y, mo) {
+        return false
+    }
+    outSecond = s
+    outMinute = mi
+    outHour = h
+    outDay = day
+    outMonth = mo
+    outYear = y
+    return true
+}
+
+// Selects the clock on `i2cBus`. False when nothing answers at 0x68.
+export fn begin(i2cBus: i2c): bool {
+    bus = i2cBus
+    return bus.writeRead(ADDRESS, [REG_TIME], 1).len() == 1
+}
+
+// Reads date and time in one transfer. False when the chip does not answer
+// or what it holds is not a date; the last good values stay.
+export fn read(): bool {
+    return decode(bus.writeRead(ADDRESS, [REG_TIME], 7))
+}
+
+// Sets date and time (24-hour form; the day of the week is computed) and
+// clears the "oscillator stopped" flag. False for a year outside 2000..2099,
+// a date or time that does not exist (February 30th, 24:00), or when the
+// chip does not answer.
+export fn set(y: int, m: int, d: int, h: int, mi: int, s: int): bool {
+    if y < 2000 || y > 2099 || m < 1 || m > 12 || d < 1 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59 {
+        return false
+    }
+    if d > daysIn(y, m) {
+        return false
+    }
+    if !bus.write(ADDRESS, [REG_TIME, bits.toBcd(s), bits.toBcd(mi), bits.toBcd(h), weekdayOf(y, m, d), bits.toBcd(d), bits.toBcd(m), bits.toBcd(y - 2000)]) {
+        return false
+    }
+    const st = bus.writeRead(ADDRESS, [REG_STATUS], 1)
+    if st.len() < 1 {
+        return false
+    }
+    return bus.write(ADDRESS, [REG_STATUS, st[0] & 0x7F])
+}
+
+// True when the clock stopped since it was last set (first power-up, or the
+// backup battery ran out): the time it shows is not to be trusted. Also true
+// when the chip does not answer.
+export fn lostPower(): bool {
+    const st = bus.writeRead(ADDRESS, [REG_STATUS], 1)
+    return st.len() < 1 || (st[0] & 0x80) != 0
+}
+
+// The chip's temperature in 0.01 °C (steps of 0.25 °C; -12800..12775), or
+// -32768 when it does not answer.
+export fn temperature(): int {
+    const d = bus.writeRead(ADDRESS, [REG_TEMPERATURE], 2)
+    if d.len() < 2 {
+        return -32768
+    }
+    // a signed 10-bit number of quarter degrees: high byte, then the top 2 bits of the low byte
+    return (int8(d[0]) * 4 + (d[1] >> 6)) * 25
+}
+
+export fn year(): int {
+    return outYear
+}
+
+export fn month(): int {
+    return outMonth
+}
+
+export fn day(): int {
+    return outDay
+}
+
+export fn hour(): int {
+    return outHour
+}
+
+export fn minute(): int {
+    return outMinute
+}
+
+export fn second(): int {
+    return outSecond
+}
+
+// Day of the week of the last read(): 1 = Monday … 7 = Sunday.
+export fn weekday(): int {
+    return weekdayOf(outYear, outMonth, outDay)
+}
+
+// Seconds since 1970-01-01 00:00:00 of the last read(); 2147483647 from
+// 2038-01-19 03:14:07 on, where it no longer fits an int.
+export fn unixTime(): int {
+    const days = daysSince1970(outYear, outMonth, outDay)
+    const inDay = outHour * 3600 + outMinute * 60 + outSecond
+    // day 24855 is 2038-01-19: 24855 * 86400 + 11647 = 2147483647
+    if days > 24855 || (days == 24855 && inDay > 11647) {
+        return 2147483647
+    }
+    return days * 86400 + inDay
+}

@@ -1,0 +1,531 @@
+// tests/host/sim_gpio — simulated devices on plain pins: an HC-SR04, a
+// DHT11 / DHT22, a DS18B20 and an HX711, which answer with the timing of
+// their datasheets on the virtual clock of sim_core, and report what the
+// program does outside those limits. (The first three began as ports of
+// tests/emu/devices.ts; the DHT and DS18B20 here are stricter and do more.)
+// Scenario: "gpio": [ { "kind": "dht", "pin": "PB0", "bytes": [...] } ].
+//
+// A device is a function attach(spec) that watches pins with core.onChange,
+// drives them with core.drive and schedules its answers with core.at. To add
+// a kind: write the function and name it in load() (the timing sensors) or in
+// sim_gpio_more.fg (motors, displays, inputs).
+import core from "./sim_core.fg"
+import more from "./sim_gpio_more.fg"
+
+// A pin of a scenario: a number (4), or a name as the program writes it ("PB0", "D4").
+fn pinOf(v) {
+    if typeof(v) == "str" {
+        const n = core.pinNumber(v)
+        const c = v.slice(0, 1)
+        if n >= 0 && !(c >= "0" && c <= "9") {
+            return n
+        }
+    }
+    return core.num(v)
+}
+
+// A line held at one level by something outside: { "kind": "stuck", "pin": 4,
+// "high": false } is a short to ground, "high": true a short to the supply.
+fn stuck(spec) {
+    core.drive(pinOf(spec.pin), spec.high == true)
+}
+
+// HC-SR04 (datasheet timing): a trigger pulse of at least 10 µs, then the
+// module sends its 8-cycle burst and raises ECHO (about 460 µs after the
+// trigger's end) for as long as the sound travels: "echo_us". A module with
+// nothing in range answers with about 38 ms ("echo_us": 38000). "echo_us"
+// may be a list: one entry per trigger, the last one repeating; 0, or no
+// "echo_us" at all, is a module that stays silent. A trigger while ECHO is
+// high is ignored, as the module does.
+fn hcsr04(spec) {
+    const trig = pinOf(spec.trig)
+    const echo = pinOf(spec.echo)
+    let widths = spec.echo_us ?? 0
+    if typeof(widths) != "list" {
+        widths = [widths]
+    }
+    let st = { rose: -1, count: 0, busyUntil: -1 }
+    core.drive(echo, false)
+    core.onChange(trig, () => {
+        const l = core.level(trig)
+        if l == true {
+            st.rose = core.now()
+        } else if l == false && st.rose >= 0 {
+            const width = core.now() - st.rose
+            st.rose = -1
+            if width < 10 {
+                core.logDevice(`[hcsr04] trigger too short (${width} us)`)
+                return
+            }
+            if core.now() < st.busyUntil {
+                core.logDevice(`[hcsr04] trigger ignored: the echo is still high`)
+                return
+            }
+            let i = st.count
+            if i >= widths.len() {
+                i = widths.len() - 1
+            }
+            st.count += 1
+            const w = core.num(widths[i])
+            if w <= 0 {
+                core.logDevice(`[hcsr04] trigger ok (${width} us), no echo`)
+                return
+            }
+            core.logDevice(`[hcsr04] trigger ok (${width} us), echo ${w} us`)
+            const t0 = core.now() + 460
+            st.busyUntil = t0 + w
+            core.at(t0, () => { core.drive(echo, true) })
+            core.at(t0 + w, () => { core.drive(echo, false) })
+        }
+    })
+}
+
+// DHT11 / DHT22: the host holds the line low (at least `start_ms`, 1 ms for a
+// DHT22 and 18 ms for a DHT11), releases it, and the sensor answers 30 µs
+// later with 80 µs low, 80 µs high, then 40 bits: 50 µs low and 26 µs (0) or
+// 70 µs (1) high, the high bit of each byte first, and a last 50 µs low.
+// "bytes" is the frame; "frames" a list of frames, one per start signal, the
+// last one repeating. "high0_us" / "high1_us" change the two high times
+// (the datasheets give ranges), "stop_after_bits": n is a sensor that goes
+// silent (line released) after n bits.
+fn dht(spec) {
+    const pin = pinOf(spec.pin)
+    const frames = spec.frames ?? [spec.bytes ?? []]
+    const need = core.num(spec.start_ms ?? 1) * 1000
+    const high0 = core.num(spec.high0_us ?? 26)
+    const high1 = core.num(spec.high1_us ?? 70)
+    const stopAfter = core.num(spec.stop_after_bits ?? 40)
+    let st = { fell: -1, busy: false, t: 0, count: 0 }
+    core.drive(pin, true)
+    const seg = (high, us) => {
+        core.at(st.t, () => { core.drive(pin, high) })
+        st.t += us
+    }
+    core.onChange(pin, () => {
+        if st.busy {
+            return
+        }
+        const l = core.level(pin)
+        if l == false {
+            st.fell = core.now()
+        } else if st.fell >= 0 {
+            const held = core.now() - st.fell
+            st.fell = -1
+            if held < need {
+                core.logDevice(`[dht] start too short (${held} us)`)
+                return
+            }
+            let i = st.count
+            if i >= frames.len() {
+                i = frames.len() - 1
+            }
+            st.count += 1
+            const data = frames[i].map((x) => core.num(x))
+            core.logDevice(`[dht] start ok (${held} us), sending${core.hexList(data)}`)
+            st.busy = true
+            st.t = core.now() + 30
+            seg(false, 80)
+            seg(true, 80)
+            let sent = 0
+            for b in data {
+                for k in 0..8 {
+                    if sent < stopAfter {
+                        sent += 1
+                        seg(false, 50)
+                        if ((b >> (7 - k)) & 1) != 0 {
+                            seg(true, high1)
+                        } else {
+                            seg(true, high0)
+                        }
+                    }
+                }
+            }
+            if sent < data.len() * 8 {
+                // silent from here: the line stays released
+                core.logDevice(`[dht] stopped after ${sent} bits`)
+            } else {
+                seg(false, 50)
+            }
+            core.at(st.t, () => {
+                core.drive(pin, true)
+                st.busy = false
+            })
+        }
+    })
+}
+
+// The CRC-8 of the 1-Wire devices: x^8 + x^5 + x^4 + 1, lowest bit first (0x8C).
+fn crc1w(list) {
+    let crc = 0
+    for b in list {
+        crc = crc ^ b
+        for k in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x8C
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    return crc
+}
+
+// DS18B20 on a 1-Wire bus, alone on its pin and powered through VDD, with
+// the limits of its datasheet:
+// - reset: the line low for at least 480 µs; the device answers 30 µs after
+//   the release with a presence pulse of 100 µs.
+// - a write slot is told by how long the host holds the line low: 1 to 15 µs
+//   is a 1, 60 to 120 µs a 0; anything else is reported (and read as the
+//   device would most likely sample it, at 30 µs).
+// - a read slot: the device holds a 0 for "hold_us" (15, the shortest the
+//   datasheet promises valid data) from the falling edge; the host must
+//   release within 15 µs. A host that samples later reads a 1.
+// - slots start at least 61 µs apart (60 µs + 1 µs of recovery).
+// - ROM commands 0x33 (read ROM: "rom", 7 bytes, the CRC is added) and 0xCC
+//   (skip ROM); function commands 0x44 (convert T: read slots answer 0 until
+//   the conversion is over — 93.75 / 187.5 / 375 / 750 ms for 9 / 10 / 11 /
+//   12 bits — and only then does the scratchpad change), 0xBE (read the
+//   scratchpad and its CRC) and 0x4E (write TH, TL, configuration).
+// "raw": the 16-bit temperature of each conversion (a list; the last one
+// repeats); before the first one the scratchpad holds the power-on value
+// 0x0550 (+85 °C). At less than 12 bits the undefined low bits read as 1.
+// "corrupt": [0, 1] flips a bit in those scratchpad reads (counted from 0);
+// "mute": true is a device that answers the reset and nothing else. With
+// "trace": true the device logs every reset, command and scratchpad it
+// sends; slots outside the limits are logged always.
+fn ds18b20(spec) {
+    const pin = pinOf(spec.pin)
+    const hold = core.num(spec.hold_us ?? 15)
+    const rom = (spec.rom ?? [0x28, 0x4A, 0x11, 0x5C, 0x07, 0x00, 0x00]).map((x) => core.num(x))
+    if rom.len() == 7 {
+        rom.push(crc1w(rom))
+    }
+    let raws = spec.raw ?? [0x0550]
+    if typeof(raws) != "list" {
+        raws = [raws]
+    }
+    const corrupt = (spec.corrupt ?? []).map((x) => core.num(x))
+    const cfg0 = ((core.num(spec.resolution ?? 12) - 9) << 5) | 0x1F
+    const note = (line) => {
+        if spec.trace == true {
+            core.logDevice(line)
+        }
+    }
+    let st = {
+        fell: -1, prevFall: -1, rose: -1, kind: "", rx: 0, rxBits: 0, tx: [], txBit: 0,
+        phase: "idle", wbuf: [], polling: false, convUntil: -1, convs: 0, reads: 0,
+        pad: [0x50, 0x05, 0x4B, 0x46, cfg0, 0xFF, 0x0C, 0x10]
+    }
+    core.drive(pin, true)
+    const answer = (bit, now) => {
+        st.kind = "read"
+        if bit == 0 {
+            core.drive(pin, false)
+            core.at(now + hold, () => { core.drive(pin, true) })
+        }
+    }
+    const byteIn = (b) => {
+        if st.phase == "rom" {
+            note(`[1wire] ROM command ${core.hex2(b)}`)
+            if b == 0xCC {
+                st.phase = "fn"
+            } else if b == 0x33 {
+                st.tx = rom.slice(0)
+                st.txBit = 0
+                st.phase = "fn"
+            } else {
+                st.phase = "idle"
+            }
+        } else if st.phase == "fn" {
+            note(`[1wire] command ${core.hex2(b)}`)
+            st.phase = "idle"
+            if b == 0x44 {
+                const bits = 9 + ((st.pad[4] >> 5) & 3)
+                const us = 750000 >> (12 - bits)
+                let i = st.convs
+                if i >= raws.len() {
+                    i = raws.len() - 1
+                }
+                st.convs += 1
+                let raw = core.num(raws[i]) & 0xFFFF
+                raw = raw | ((1 << (12 - bits)) - 1)
+                st.convUntil = core.now() + us
+                st.polling = true
+                core.at(st.convUntil, () => {
+                    st.pad[0] = raw & 0xFF
+                    st.pad[1] = raw >> 8
+                })
+            } else if b == 0xBE {
+                let out = st.pad.slice(0)
+                out.push(crc1w(out))
+                note(`[1wire] scratchpad${core.hexList(out)}`)
+                if corrupt.contains(st.reads) {
+                    out[1] = out[1] ^ 0x04
+                    note("[1wire] (one bit flipped on the way)")
+                }
+                st.reads += 1
+                st.tx = out
+                st.txBit = 0
+            } else if b == 0x4E {
+                st.phase = "write"
+                st.wbuf = []
+            }
+        } else if st.phase == "write" {
+            st.wbuf.push(b)
+            if st.wbuf.len() == 3 {
+                st.pad[2] = st.wbuf[0]
+                st.pad[3] = st.wbuf[1]
+                st.pad[4] = (st.wbuf[2] & 0x60) | 0x1F
+                note(`[1wire] written TH ${core.hex2(st.pad[2])} TL ${core.hex2(st.pad[3])} configuration ${core.hex2(st.pad[4])}`)
+                st.phase = "idle"
+            }
+        }
+    }
+    core.onChange(pin, () => {
+        const l = core.level(pin)
+        const now = core.now()
+        if l == false {
+            if st.fell >= 0 {
+                return
+            }
+            if st.rose >= 0 && now - st.rose < 1 {
+                core.logDevice("[1wire] no recovery time between two slots")
+            }
+            if st.prevFall >= 0 && now - st.prevFall < 61 {
+                core.logDevice(`[1wire] slots ${now - st.prevFall} us apart (61 at least)`)
+            }
+            st.fell = now
+            st.prevFall = now
+            st.kind = "write"
+            if st.txBit < st.tx.len() * 8 {
+                const bit = (st.tx[st.txBit >> 3] >> (st.txBit & 7)) & 1
+                st.txBit += 1
+                answer(bit, now)
+            } else if st.polling {
+                if now >= st.convUntil {
+                    answer(1, now)
+                } else {
+                    answer(0, now)
+                }
+            }
+        } else if st.fell >= 0 {
+            const low = now - st.fell
+            st.fell = -1
+            st.rose = now
+            if low >= 480 {
+                note(`[1wire] reset (${low} us)`)
+                st.rx = 0
+                st.rxBits = 0
+                st.tx = []
+                st.txBit = 0
+                st.polling = false
+                st.prevFall = -1
+                st.phase = "rom"
+                if spec.mute == true {
+                    st.phase = "idle"
+                }
+                core.at(now + 30, () => { core.drive(pin, false) })
+                core.at(now + 130, () => { core.drive(pin, true) })
+                return
+            }
+            if low < 1 {
+                core.logDevice("[1wire] slot low for less than 1 us")
+            }
+            if st.kind == "read" {
+                if low > 15 {
+                    core.logDevice(`[1wire] read slot: the host held the line low ${low} us (15 at most)`)
+                }
+                return
+            }
+            let bit = 0
+            if low <= 15 {
+                bit = 1
+            } else if low < 60 || low > 120 {
+                core.logDevice(`[1wire] write slot low for ${low} us: neither a 1 (1 to 15) nor a 0 (60 to 120)`)
+                if low < 30 {
+                    bit = 1
+                }
+            }
+            if st.phase == "idle" {
+                return
+            }
+            st.rx = st.rx | (bit << st.rxBits)
+            st.rxBits += 1
+            if st.rxBits == 8 {
+                const b = st.rx
+                st.rx = 0
+                st.rxBits = 0
+                byteIn(b)
+            }
+        }
+    })
+}
+
+// HX711 (datasheet): DOUT is high until a conversion is ready, then low.
+// Each rising edge of PD_SCK puts the next bit on DOUT, the highest of 24
+// first; the 25th pulse puts DOUT back high, and the number of pulses (25,
+// 26, 27) selects channel A / gain 128, channel B / gain 32 or channel A /
+// gain 64 for the next conversion, which is ready "period_ms" (100: 10 Hz)
+// later. PD_SCK high for more than 60 µs powers the chip down; low again
+// resets it to channel A / gain 128, and the first conversion comes
+// "settle_ms" (400) later, as after power-up. A pulse high for more than
+// 50 µs is reported. "a128", "a64", "b32": the counts of the conversions on
+// each setting (signed, the last one repeats; "values" for all three).
+fn hx711(spec) {
+    const dout = pinOf(spec.dout)
+    const sck = pinOf(spec.sck)
+    const period = core.num(spec.period_ms ?? 100) * 1000
+    const settle = core.num(spec.settle_ms ?? 400) * 1000
+    const lists = {
+        A128: spec.a128 ?? spec.values ?? [0],
+        B32: spec.b32 ?? spec.values ?? [0],
+        A64: spec.a64 ?? spec.values ?? [0]
+    }
+    let used = { A128: 0, B32: 0, A64: 0 }
+    const names = { A128: "channel A, gain 128", B32: "channel B, gain 32", A64: "channel A, gain 64" }
+    let st = { config: "A128", ready: false, value: 0, n: 0, rose: -1, down: false, epoch: 0, idle: false }
+    const next = () => {
+        const l = lists[st.config]
+        let i = used[st.config]
+        if i >= l.len() {
+            i = l.len() - 1
+        }
+        used[st.config] += 1
+        st.value = core.num(l[i]) & 0xFFFFFF
+        st.n = 0
+        st.ready = true
+        core.drive(dout, false)
+    }
+    const later = (us, run) => {
+        const e = st.epoch
+        core.at(core.now() + us, () => {
+            if e == st.epoch && !st.down {
+                run()
+            }
+        })
+    }
+    const conclude = () => {
+        let v = st.value
+        if v >= 0x800000 {
+            v = v - 0x1000000
+        }
+        if st.n == 26 {
+            st.config = "B32"
+        } else if st.n == 27 {
+            st.config = "A64"
+        } else {
+            st.config = "A128"
+        }
+        if st.n > 27 {
+            core.logDevice(`[hx711] ${st.n} pulses in one reading (27 at most)`)
+        }
+        core.logDevice(`[hx711] read ${v} with ${st.n} pulses: next is ${names[st.config]}`)
+        next()
+    }
+    core.drive(dout, true)
+    later(settle, next)
+    core.onChange(sck, () => {
+        const l = core.level(sck)
+        const now = core.now()
+        if l == true {
+            if st.rose >= 0 {
+                return
+            }
+            st.rose = now
+            const mark = now
+            core.at(now + 61, () => {
+                if st.rose == mark && !st.down {
+                    st.down = true
+                    st.ready = false
+                    st.epoch += 1
+                    core.drive(dout, true)
+                    core.logDevice("[hx711] power down")
+                }
+            })
+            if st.down {
+                return
+            }
+            if !st.ready {
+                st.idle = true          // reported at the falling edge, unless it is a power-down
+                return
+            }
+            st.n += 1
+            if st.n <= 24 {
+                core.drive(dout, ((st.value >> (24 - st.n)) & 1) != 0)
+            } else {
+                core.drive(dout, true)
+            }
+            if st.n == 25 {
+                later(period, conclude)
+            }
+        } else if l == false && st.rose >= 0 {
+            const high = now - st.rose
+            st.rose = -1
+            if st.down {
+                st.down = false
+                st.config = "A128"
+                st.n = 0
+                st.epoch += 1
+                st.idle = false
+                core.logDevice("[hx711] reset: channel A, gain 128")
+                later(settle, next)
+                return
+            }
+            if st.idle {
+                st.idle = false
+                core.logDevice("[hx711] clock pulse while no conversion is ready")
+            }
+            if high > 50 {
+                core.logDevice(`[hx711] PD_SCK high for ${high} us (50 at most)`)
+            }
+        }
+    })
+}
+
+// Something that takes the CPU away from the program at a bad moment (an
+// interrupt, a handler, another task): { "kind": "stall", "pin": "PB1",
+// "rise": 30, "us": 100 } lets 100 µs pass inside the call that makes the
+// 30th rising edge the program drives on that pin.
+fn stall(spec) {
+    const pin = pinOf(spec.pin)
+    const at = core.num(spec.rise)
+    const us = core.num(spec.us)
+    let st = { rises: 0, high: false }
+    core.onChange(pin, () => {
+        const l = core.level(pin)
+        if l == true && !st.high {
+            st.high = true
+            st.rises += 1
+            if st.rises == at {
+                core.advance(us)
+            }
+        } else if l != true {
+            st.high = false
+        }
+    })
+}
+
+// What the displays on plain pins show at the end.
+export fn pictures() {
+    return more.pictures()
+}
+
+export fn load(scenario) {
+    for spec in (scenario.gpio ?? []) {
+        if spec.kind == "hcsr04" {
+            hcsr04(spec)
+        } else if spec.kind == "stuck" {
+            stuck(spec)
+        } else if spec.kind == "dht" {
+            dht(spec)
+        } else if spec.kind == "ds18b20" {
+            ds18b20(spec)
+        } else if spec.kind == "hx711" {
+            hx711(spec)
+        } else if spec.kind == "stall" {
+            stall(spec)
+        } else if !more.attach(spec) {
+            panic(`unknown gpio device '${spec.kind}'`)
+        }
+    }
+}

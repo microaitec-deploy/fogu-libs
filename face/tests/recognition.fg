@@ -1,0 +1,41 @@
+import face from "../main.fg"
+// needs: the recognition model (downloaded once, 38 MB). tests/run.fg runs this file
+// only when FOGU_FACE_RECOGNITION=1 (set FOGU_FACE_MODEL to use a local copy).
+// The stdlib.md example of fogu:face, with photos made from the fixture.
+// The expected output comes from the old built-in fogu:face module.
+import image from "fogu:image"
+
+const group = image.open("fixtures/solvay.jpg")?
+const faces = face.detect(group)?
+fn region(f, pad) {
+    return group.crop(f.x - pad, f.y - pad, f.width + 2 * pad, f.height + 2 * pad)
+}
+region(faces[1], 40).save("ana-1.tmp.jpg")?
+region(faces[1], 48).resize(200).brightness(12).save("ana-2.tmp.jpg")?
+region(faces[4], 40).save("bob.tmp.jpg")?
+
+print(face.detect("ana-2.tmp.jpg")?)
+const db = face.db()
+db.add("ana", "ana-1.tmp.jpg")?
+db.add("bob", "bob.tmp.jpg")?
+print(face.compare("ana-1.tmp.jpg", "ana-2.tmp.jpg")?)
+print(db.identify("ana-2.tmp.jpg")?)
+face.crop("ana-2.tmp.jpg", nil, { size: 160 })?.save("ana-face.tmp.png")?
+print(image.info("ana-face.tmp.png")?)
+
+// embeddings
+const a = face.embedding("ana-1.tmp.jpg")?
+const b = face.embedding(image.open("ana-2.tmp.jpg")?)?
+print(len(a), typeof(a[0]), face.similarity(a, b), face.compare(a, "bob.tmp.jpg")?)
+const own = face.embedding(group, faces[1])?
+print(face.similarity(own, a) > 0.5)
+const all = face.embedAll(group)?
+print(len(all), all[0].face, len(all[0].embedding))
+print(db.identify(all[1].embedding)?, db.identify(all[4].embedding)?)
+print(db.identify(all[10].embedding)?)
+db.save("db.tmp.json")?
+const db2 = face.db()
+db2.load("db.tmp.json")?
+print(db2.names, db2.identify("ana-2.tmp.jpg")?)
+const [_n, err] = face.embedding(image.new(80, 80, "white"))
+print(err.message)

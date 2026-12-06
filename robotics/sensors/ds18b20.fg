@@ -1,0 +1,176 @@
+// robotics/sensors/ds18b20 — Maxim DS18B20 / DS18S20 / DS1822 1-Wire
+// thermometers.
+//
+// Two parts:
+//  * pure decoding of the 9-byte scratchpad and the 8-byte ROM code, with the
+//    Dallas CRC-8 (for data that comes from a 1-Wire master such as a
+//    DS2482 bridge or a microcontroller);
+//  * `W1Bus`, a real reader for Linux: the kernel's w1-gpio / w1-therm
+//    drivers do the 1-Wire timing and publish each sensor under
+//    /sys/bus/w1/devices/28-xxxxxxxxxxxx/w1_slave (Raspberry Pi: add
+//    `dtoverlay=w1-gpio` to config.txt). Reading that file takes ~750 ms.
+//
+//   import { W1Bus, decodeScratchpad } from "robotics/sensors/ds18b20"
+//   let w1 = new W1Bus()
+//   for id in w1.list()? { print(id, w1.read(id)?) }      // degrees Celsius
+//   const m = decodeScratchpad([0x91, 0x01, 0x4B, 0x46, 0x7F, 0xFF, 0x0F, 0x10, 0x25])?
+//   print(m.temperature, m.resolution)                    // 25.0625 12
+
+import fs from "fogu:fs"
+import { toBytes } from "../core/bus.fg"
+import { toSigned, hex } from "../core/bits.fg"
+import { crc8Maxim } from "../math/crc.fg"
+
+export const FAMILY_DS18S20 = 0x10
+export const FAMILY_DS1822 = 0x22
+export const FAMILY_DS18B20 = 0x28
+
+// ROM function and memory commands, for callers that drive a 1-Wire master.
+export const CMD_CONVERT_T = 0x44
+export const CMD_READ_SCRATCHPAD = 0xBE
+export const CMD_WRITE_SCRATCHPAD = 0x4E
+export const CMD_COPY_SCRATCHPAD = 0x48
+export const CMD_SKIP_ROM = 0xCC
+export const CMD_MATCH_ROM = 0x55
+export const CMD_SEARCH_ROM = 0xF0
+
+// The power-on value of the temperature register: reading exactly 85.0 C
+// usually means the conversion did not run (e.g. a brown-out).
+export const POWER_ON_TEMPERATURE = 85.0
+
+// Maximum conversion time in ms for a resolution of 9..12 bits.
+export fn conversionTimeMs(resolution: int): int {
+    return match resolution {
+        9 => 94
+        10 => 188
+        11 => 375
+        _ => 750
+    }
+}
+
+// The configuration register byte for a resolution of 9..12 bits.
+export fn configByte(resolution: int): int { return 0x1F + (resolution - 9) * 0x20 }
+
+// True when the last byte of the 8-byte ROM code is the CRC of the first seven.
+export fn validRom(rom): bool {
+    const b = toBytes(rom)
+    return len(b) == 8 && crc8Maxim(b.slice(0, 7)) == b[7]
+}
+
+// { temperature (C), resolution (bits), th, tl } from the 9 scratchpad bytes;
+// `family` selects the DS18B20/DS1822 (default) or DS18S20 (0x10) layout.
+export fn decodeScratchpad(data, family: int = 0x28) {
+    const b = toBytes(data)
+    if len(b) != 9 { return nil, error("ds18b20: a scratchpad has 9 bytes, got " + str(len(b))) }
+    if crc8Maxim(b.slice(0, 8)) != b[8] { return nil, error("ds18b20: scratchpad CRC mismatch") }
+    const raw = toSigned(b[1] * 256 + b[0], 16)
+    let out = { temperature: 0.0, resolution: 12, th: toSigned(b[2], 8), tl: toSigned(b[3], 8) }
+    if family == FAMILY_DS18S20 {
+        // 9-bit reading in 0.5 C steps, extended with COUNT_REMAIN / COUNT_PER_C.
+        out.resolution = 9
+        let whole = raw / 2
+        if raw < 0 && raw % 2 != 0 { whole -= 1 }
+        out.temperature = whole - 0.25 + float(b[7] - b[6]) / b[7]
+        return out, nil
+    }
+    const res = 9 + (b[4] / 32) % 4
+    out.resolution = res
+    // Bits below the resolution are undefined: clear them.
+    const step = 2 ** (12 - res)
+    let r = raw
+    let rem = r % step
+    if rem < 0 { rem += step }
+    r -= rem
+    out.temperature = r / 16.0
+    return out, nil
+}
+
+// "28-00000a1b2c3d" (the Linux name) from an 8-byte ROM code as read from
+// the wire (family code first, CRC last).
+export fn romToId(rom): str {
+    const b = toBytes(rom)
+    let s = hex(b[0]) + "-"
+    for i in 0..6 { s = s + hex(b[6 - i]) }
+    return s
+}
+
+fn parseInt(text: str) {
+    const digits = "0123456789"
+    let s = text.trim()
+    let neg = false
+    if s.starts_with("-") {
+        neg = true
+        s = s.slice(1)
+    }
+    if len(s) == 0 { return nil }
+    let v = 0
+    for c in s.chars() {
+        const d = digits.index_of(c)
+        if d < 0 { return nil }
+        v = v * 10 + d
+    }
+    if neg { return -v }
+    return v
+}
+
+// The Linux 1-Wire thermometer interface (w1_therm).
+export struct W1Bus {
+    root = "/sys/bus/w1/devices"
+
+    new(root: str = "/sys/bus/w1/devices") {
+        this.root = root
+    }
+
+    // Ids of the thermometers present ("28-…", "10-…", "22-…"), sorted.
+    list() {
+        const names = fs.list(this.root)?
+        let out = []
+        for n in names {
+            if n.starts_with("28-") || n.starts_with("10-") || n.starts_with("22-") { out.push(n) }
+        }
+        return out, nil
+    }
+
+    // The raw text of a sensor's w1_slave file (reading it starts a conversion).
+    readFile(id: str) { return fs.readText(this.root + "/" + id + "/w1_slave") }
+
+    // The 9 scratchpad bytes as reported by the kernel.
+    scratchpad(id: str) {
+        const text = this.readFile(id)?
+        const lines = text.lines()
+        if len(lines) < 1 { return nil, error("ds18b20: empty w1_slave for " + id) }
+        const parts = lines[0].trim().split(" ")
+        if len(parts) < 9 { return nil, error("ds18b20: malformed w1_slave for " + id) }
+        let out = []
+        for i in 0..9 {
+            if len(parts[i]) != 2 { return nil, error("ds18b20: malformed w1_slave for " + id) }
+            out.push(bytes(parts[i], "hex")[0])
+        }
+        return out, nil
+    }
+
+    // Temperature in C. Fails when the kernel reports a bad CRC ("NO"),
+    // e.g. with a missing pull-up or a cable that is too long.
+    read(id: str) {
+        const text = this.readFile(id)?
+        const lines = text.lines()
+        if len(lines) < 2 { return nil, error("ds18b20: malformed w1_slave for " + id) }
+        if !lines[0].trim().ends_with("YES") { return nil, error("ds18b20: CRC check failed for " + id) }
+        const at = lines[1].index_of("t=")
+        if at < 0 { return nil, error("ds18b20: no temperature in w1_slave for " + id) }
+        const milli = parseInt(lines[1].slice(at + 2))
+        if milli == nil { return nil, error("ds18b20: malformed temperature for " + id) }
+        return milli / 1000.0, nil
+    }
+
+    // { id: temperature } for every sensor that could be read.
+    readAll() {
+        const ids = this.list()?
+        let out = {}
+        for id in ids {
+            const [t, err] = this.read(id)
+            if err == nil { out[id] = t }
+        }
+        return out, nil
+    }
+}

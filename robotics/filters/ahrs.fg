@@ -1,0 +1,271 @@
+// robotics/filters/ahrs — orientation filters for IMUs: Madgwick's gradient
+// descent filter and Mahony's complementary filter, both in the 6-axis
+// (gyro + accel) and 9-axis (+ magnetometer) forms of the reference C code.
+//
+// Units: gyro in rad/s, accelerometer and magnetometer in any unit (they are
+// normalised), dt in seconds. The state is the quaternion `q` = [w, x, y, z]
+// (earth relative to sensor, as in the reference implementations).
+//
+//   import { Madgwick } from "robotics/filters/ahrs"
+//   let ahrs = new Madgwick(0.1)
+//   ahrs.updateImu(gx, gy, gz, ax, ay, az, dt)
+//   const [roll, pitch, yaw] = ahrs.eulerDeg()
+
+import math from "fogu:math"
+import { atan2, asin, RAD } from "../math/trig.fg"
+
+fn eulerOf(q: list): list {
+    const roll = atan2(q[0] * q[1] + q[2] * q[3], 0.5 - q[1] * q[1] - q[2] * q[2])
+    const pitch = asin(-2.0 * (q[1] * q[3] - q[0] * q[2]))
+    const yaw = atan2(q[1] * q[2] + q[0] * q[3], 0.5 - q[2] * q[2] - q[3] * q[3])
+    return [roll, pitch, yaw]
+}
+
+export struct Madgwick {
+    beta = 0.1            // algorithm gain: higher trusts the accelerometer more
+    q = [1.0, 0.0, 0.0, 0.0]
+
+    new(beta: float = 0.1) {
+        this.beta = beta
+        this.q = [1.0, 0.0, 0.0, 0.0]
+    }
+
+    // Gyro + accelerometer.
+    updateImu(gx: float, gy: float, gz: float, axIn: float, ayIn: float, azIn: float, dt: float) {
+        let q0 = this.q[0]
+        let q1 = this.q[1]
+        let q2 = this.q[2]
+        let q3 = this.q[3]
+        // Rate of change of the quaternion from the gyroscope.
+        let qDot1 = 0.5 * (-q1 * gx - q2 * gy - q3 * gz)
+        let qDot2 = 0.5 * (q0 * gx + q2 * gz - q3 * gy)
+        let qDot3 = 0.5 * (q0 * gy - q1 * gz + q3 * gx)
+        let qDot4 = 0.5 * (q0 * gz + q1 * gy - q2 * gx)
+        const an = math.sqrt(axIn * axIn + ayIn * ayIn + azIn * azIn)
+        if an > 0.0 {
+            const ax = axIn / an
+            const ay = ayIn / an
+            const az = azIn / an
+            const q0q0 = q0 * q0
+            const q1q1 = q1 * q1
+            const q2q2 = q2 * q2
+            const q3q3 = q3 * q3
+            // Gradient descent corrective step.
+            let s0 = 4.0 * q0 * q2q2 + 2.0 * q2 * ax + 4.0 * q0 * q1q1 - 2.0 * q1 * ay
+            let s1 = 4.0 * q1 * q3q3 - 2.0 * q3 * ax + 4.0 * q0q0 * q1 - 2.0 * q0 * ay - 4.0 * q1 + 8.0 * q1 * q1q1 + 8.0 * q1 * q2q2 + 4.0 * q1 * az
+            let s2 = 4.0 * q0q0 * q2 + 2.0 * q0 * ax + 4.0 * q2 * q3q3 - 2.0 * q3 * ay - 4.0 * q2 + 8.0 * q2 * q1q1 + 8.0 * q2 * q2q2 + 4.0 * q2 * az
+            let s3 = 4.0 * q1q1 * q3 - 2.0 * q1 * ax + 4.0 * q2q2 * q3 - 2.0 * q2 * ay
+            const sn = math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + s3 * s3)
+            if sn > 0.0 {
+                qDot1 -= this.beta * s0 / sn
+                qDot2 -= this.beta * s1 / sn
+                qDot3 -= this.beta * s2 / sn
+                qDot4 -= this.beta * s3 / sn
+            }
+        }
+        q0 += qDot1 * dt
+        q1 += qDot2 * dt
+        q2 += qDot3 * dt
+        q3 += qDot4 * dt
+        const n = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+        this.q = [q0 / n, q1 / n, q2 / n, q3 / n]
+        return nil
+    }
+
+    // Gyro + accelerometer + magnetometer. Falls back to `updateImu` when the
+    // magnetometer reads zero.
+    update(gx: float, gy: float, gz: float, axIn: float, ayIn: float, azIn: float, mxIn: float, myIn: float, mzIn: float, dt: float) {
+        const mn = math.sqrt(mxIn * mxIn + myIn * myIn + mzIn * mzIn)
+        if mn == 0.0 { return this.updateImu(gx, gy, gz, axIn, ayIn, azIn, dt) }
+        let q0 = this.q[0]
+        let q1 = this.q[1]
+        let q2 = this.q[2]
+        let q3 = this.q[3]
+        let qDot1 = 0.5 * (-q1 * gx - q2 * gy - q3 * gz)
+        let qDot2 = 0.5 * (q0 * gx + q2 * gz - q3 * gy)
+        let qDot3 = 0.5 * (q0 * gy - q1 * gz + q3 * gx)
+        let qDot4 = 0.5 * (q0 * gz + q1 * gy - q2 * gx)
+        const an = math.sqrt(axIn * axIn + ayIn * ayIn + azIn * azIn)
+        if an > 0.0 {
+            const ax = axIn / an
+            const ay = ayIn / an
+            const az = azIn / an
+            const mx = mxIn / mn
+            const my = myIn / mn
+            const mz = mzIn / mn
+            const q0q0 = q0 * q0
+            const q0q1 = q0 * q1
+            const q0q2 = q0 * q2
+            const q0q3 = q0 * q3
+            const q1q1 = q1 * q1
+            const q1q2 = q1 * q2
+            const q1q3 = q1 * q3
+            const q2q2 = q2 * q2
+            const q2q3 = q2 * q3
+            const q3q3 = q3 * q3
+            // Reference direction of the earth's magnetic field.
+            const hx = mx * q0q0 - 2.0 * q0 * my * q3 + 2.0 * q0 * mz * q2 + mx * q1q1 + 2.0 * q1 * my * q2 + 2.0 * q1 * mz * q3 - mx * q2q2 - mx * q3q3
+            const hy = 2.0 * q0 * mx * q3 + my * q0q0 - 2.0 * q0 * mz * q1 + 2.0 * q1 * mx * q2 - my * q1q1 + my * q2q2 + 2.0 * q2 * mz * q3 - my * q3q3
+            const bx2 = math.sqrt(hx * hx + hy * hy)
+            const bz2 = -2.0 * q0 * mx * q2 + 2.0 * q0 * my * q1 + mz * q0q0 + 2.0 * q1 * mx * q3 - mz * q1q1 + 2.0 * q2 * my * q3 - mz * q2q2 + mz * q3q3
+            const bx4 = 2.0 * bx2
+            const bz4 = 2.0 * bz2
+            // Objective function terms.
+            const f1 = 2.0 * q1q3 - 2.0 * q0q2 - ax
+            const f2 = 2.0 * q0q1 + 2.0 * q2q3 - ay
+            const f3 = 1.0 - 2.0 * q1q1 - 2.0 * q2q2 - az
+            const f4 = bx2 * (0.5 - q2q2 - q3q3) + bz2 * (q1q3 - q0q2) - mx
+            const f5 = bx2 * (q1q2 - q0q3) + bz2 * (q0q1 + q2q3) - my
+            const f6 = bx2 * (q0q2 + q1q3) + bz2 * (0.5 - q1q1 - q2q2) - mz
+            let s0 = -2.0 * q2 * f1 + 2.0 * q1 * f2 - bz2 * q2 * f4 + (-bx2 * q3 + bz2 * q1) * f5 + bx2 * q2 * f6
+            let s1 = 2.0 * q3 * f1 + 2.0 * q0 * f2 - 4.0 * q1 * f3 + bz2 * q3 * f4 + (bx2 * q2 + bz2 * q0) * f5 + (bx2 * q3 - bz4 * q1) * f6
+            let s2 = -2.0 * q0 * f1 + 2.0 * q3 * f2 - 4.0 * q2 * f3 + (-bx4 * q2 - bz2 * q0) * f4 + (bx2 * q1 + bz2 * q3) * f5 + (bx2 * q0 - bz4 * q2) * f6
+            let s3 = 2.0 * q1 * f1 + 2.0 * q2 * f2 + (-bx4 * q3 + bz2 * q1) * f4 + (-bx2 * q0 + bz2 * q2) * f5 + bx2 * q1 * f6
+            const sn = math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + s3 * s3)
+            if sn > 0.0 {
+                qDot1 -= this.beta * s0 / sn
+                qDot2 -= this.beta * s1 / sn
+                qDot3 -= this.beta * s2 / sn
+                qDot4 -= this.beta * s3 / sn
+            }
+        }
+        q0 += qDot1 * dt
+        q1 += qDot2 * dt
+        q2 += qDot3 * dt
+        q3 += qDot4 * dt
+        const n = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+        this.q = [q0 / n, q1 / n, q2 / n, q3 / n]
+        return nil
+    }
+
+    // [roll, pitch, yaw] in radians.
+    euler(): list { return eulerOf(this.q) }
+
+    // [roll, pitch, yaw] in degrees.
+    eulerDeg(): list { return eulerOf(this.q).map((a) => a * RAD) }
+}
+
+export struct Mahony {
+    kp = 0.5              // proportional gain
+    ki = 0.0              // integral gain (gyro bias correction)
+    q = [1.0, 0.0, 0.0, 0.0]
+    ix = 0.0
+    iy = 0.0
+    iz = 0.0
+
+    new(kp: float = 0.5, ki: float = 0.0) {
+        this.kp = kp
+        this.ki = ki
+        this.q = [1.0, 0.0, 0.0, 0.0]
+    }
+
+    // Applies the error feedback and integrates the gyro rate.
+    integrate(gxIn: float, gyIn: float, gzIn: float, ex: float, ey: float, ez: float, dt: float) {
+        let gx = gxIn
+        let gy = gyIn
+        let gz = gzIn
+        if this.ki > 0.0 {
+            this.ix += 2.0 * this.ki * ex * dt
+            this.iy += 2.0 * this.ki * ey * dt
+            this.iz += 2.0 * this.ki * ez * dt
+            gx += this.ix
+            gy += this.iy
+            gz += this.iz
+        } else {
+            this.ix = 0.0
+            this.iy = 0.0
+            this.iz = 0.0
+        }
+        gx += 2.0 * this.kp * ex
+        gy += 2.0 * this.kp * ey
+        gz += 2.0 * this.kp * ez
+        gx *= 0.5 * dt
+        gy *= 0.5 * dt
+        gz *= 0.5 * dt
+        const qa = this.q[0]
+        const qb = this.q[1]
+        const qc = this.q[2]
+        const qd = this.q[3]
+        const q0 = qa + (-qb * gx - qc * gy - qd * gz)
+        const q1 = qb + (qa * gx + qc * gz - qd * gy)
+        const q2 = qc + (qa * gy - qb * gz + qd * gx)
+        const q3 = qd + (qa * gz + qb * gy - qc * gx)
+        const n = math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+        this.q = [q0 / n, q1 / n, q2 / n, q3 / n]
+        return nil
+    }
+
+    updateImu(gx: float, gy: float, gz: float, axIn: float, ayIn: float, azIn: float, dt: float) {
+        let ex = 0.0
+        let ey = 0.0
+        let ez = 0.0
+        const an = math.sqrt(axIn * axIn + ayIn * ayIn + azIn * azIn)
+        if an > 0.0 {
+            const ax = axIn / an
+            const ay = ayIn / an
+            const az = azIn / an
+            const q0 = this.q[0]
+            const q1 = this.q[1]
+            const q2 = this.q[2]
+            const q3 = this.q[3]
+            // Estimated direction of gravity (half magnitude).
+            const hvx = q1 * q3 - q0 * q2
+            const hvy = q0 * q1 + q2 * q3
+            const hvz = q0 * q0 - 0.5 + q3 * q3
+            ex = ay * hvz - az * hvy
+            ey = az * hvx - ax * hvz
+            ez = ax * hvy - ay * hvx
+        }
+        return this.integrate(gx, gy, gz, ex, ey, ez, dt)
+    }
+
+    update(gx: float, gy: float, gz: float, axIn: float, ayIn: float, azIn: float, mxIn: float, myIn: float, mzIn: float, dt: float) {
+        const mn = math.sqrt(mxIn * mxIn + myIn * myIn + mzIn * mzIn)
+        if mn == 0.0 { return this.updateImu(gx, gy, gz, axIn, ayIn, azIn, dt) }
+        let ex = 0.0
+        let ey = 0.0
+        let ez = 0.0
+        const an = math.sqrt(axIn * axIn + ayIn * ayIn + azIn * azIn)
+        if an > 0.0 {
+            const ax = axIn / an
+            const ay = ayIn / an
+            const az = azIn / an
+            const mx = mxIn / mn
+            const my = myIn / mn
+            const mz = mzIn / mn
+            const q0 = this.q[0]
+            const q1 = this.q[1]
+            const q2 = this.q[2]
+            const q3 = this.q[3]
+            const q0q0 = q0 * q0
+            const q0q1 = q0 * q1
+            const q0q2 = q0 * q2
+            const q0q3 = q0 * q3
+            const q1q1 = q1 * q1
+            const q1q2 = q1 * q2
+            const q1q3 = q1 * q3
+            const q2q2 = q2 * q2
+            const q2q3 = q2 * q3
+            const q3q3 = q3 * q3
+            // Reference direction of the earth's magnetic field.
+            const hx = 2.0 * (mx * (0.5 - q2q2 - q3q3) + my * (q1q2 - q0q3) + mz * (q1q3 + q0q2))
+            const hy = 2.0 * (mx * (q1q2 + q0q3) + my * (0.5 - q1q1 - q3q3) + mz * (q2q3 - q0q1))
+            const bx = math.sqrt(hx * hx + hy * hy)
+            const bz = 2.0 * (mx * (q1q3 - q0q2) + my * (q2q3 + q0q1) + mz * (0.5 - q1q1 - q2q2))
+            // Estimated directions of gravity and magnetic field.
+            const hvx = q1q3 - q0q2
+            const hvy = q0q1 + q2q3
+            const hvz = q0q0 - 0.5 + q3q3
+            const hwx = bx * (0.5 - q2q2 - q3q3) + bz * (q1q3 - q0q2)
+            const hwy = bx * (q1q2 - q0q3) + bz * (q0q1 + q2q3)
+            const hwz = bx * (q0q2 + q1q3) + bz * (0.5 - q1q1 - q2q2)
+            ex = (ay * hvz - az * hvy) + (my * hwz - mz * hwy)
+            ey = (az * hvx - ax * hvz) + (mz * hwx - mx * hwz)
+            ez = (ax * hvy - ay * hvx) + (mx * hwy - my * hwx)
+        }
+        return this.integrate(gx, gy, gz, ex, ey, ez, dt)
+    }
+
+    euler(): list { return eulerOf(this.q) }
+    eulerDeg(): list { return eulerOf(this.q).map((a) => a * RAD) }
+}

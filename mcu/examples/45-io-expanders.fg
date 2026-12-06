@@ -1,0 +1,32 @@
+// 45 - MCP23017 (16 pins) and PCF8574 (8 pins): more inputs and outputs over I2C.
+// MCP23017 at 0x20: an LED (with resistor) from GPA0 to GND, a button from GPB0 to GND.
+// PCF8574 at 0x21 (A0 high): an LED from VCC through a resistor to P0 (it sinks
+// current), a button from P7 to GND.
+import mcu from "mcu"
+import mcp23017 from "mcu/drivers/mcp23017"
+import pcf8574 from "mcu/drivers/pcf8574"
+
+const bus = mcu.i2c()
+const haveMcp = mcp23017.begin(bus, 0x20)
+const havePcf = pcf8574.begin(bus, 0x21)
+print("MCP23017:", haveMcp, "PCF8574:", havePcf)
+
+// one expander of a kind at a time: the module remembers the chip begin() selected
+if haveMcp {
+    mcp23017.output(0)
+    mcp23017.inputPullUp(8)
+}
+
+let on = false
+loop {
+    on = !on
+    if haveMcp {
+        mcp23017.write(0, on)
+        print("MCP button pressed:", !mcp23017.read(8))
+    }
+    if havePcf {
+        pcf8574.write(0, !on)                 // low lights the LED
+        print("PCF button pressed:", !pcf8574.read(7))
+    }
+    mcu.delay(500ms)
+}

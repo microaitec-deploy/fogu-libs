@@ -1,0 +1,32 @@
+// 09 — Control a TV over the HDMI cable with HDMI-CEC: discover the devices,
+// wake the TV, switch it to our input, turn the volume up, then watch the bus.
+// NEEDS A DEVICE: a board with a CEC-capable HDMI port (/dev/cec0, e.g. a
+// Raspberry Pi) or a Pulse-Eight USB-CEC adapter with libCEC's cec-client on PATH.
+// Without one, try it against the fake cec-client used by the tests:
+//   PATH=../tests/fixtures:$PATH fogu 09-hdmi-cec.fg
+import hdmi from "hardware/hdmi"
+
+print("CEC adapters (/dev/cec*):", hdmi.devices())
+
+const [cec, err] = hdmi.open({ name: "Fogu" })   // /dev/cec0 if present, else cec-client
+if err != nil {
+    print("no CEC adapter:", err.message)
+    Fogu.exit(1)
+}
+print(`we are logical address ${cec.logicalAddress} at ${cec.physicalAddress} (${cec.backend})`)
+
+for d in cec.scan()? {
+    print(`  ${d.address}: ${d.device} "${d.name}" power=${d.power}`)
+}
+
+cec.on()?                           // wake the TV
+cec.activeSource()?                 // "watch me": the TV switches to our input
+print("TV power:", cec.powerStatus("tv")?)
+cec.volumeUp()?                     // goes to the audio system (or the TV)
+
+// Incoming messages are polled (there are no callbacks).
+const msg = cec.receive(2s)?
+if msg != nil {
+    print("received:", msg)
+}
+cec.close()

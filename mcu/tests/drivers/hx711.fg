@@ -1,0 +1,73 @@
+// Driver test: HX711 on a simulated chip that puts the counts of hx711.json
+// on DOUT, selects channel and gain from the number of pulses and powers
+// down when PD_SCK stays high, on the simulator's clock (a pin call or a
+// mcu.micros() takes 2 µs there): it checks the driver's logic, not whether
+// a chip is fast (or slow) enough.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hx711 from "mcu/drivers/hx711"
+
+// ---- a chip on PB0 (DOUT) / PB1 (PD_SCK) --------------------------------------------
+let t0 = mcu.millis()
+print("begin", hx711.begin(mcu.pin("PB0"), mcu.pin("PB1")), hx711.error(), hx711.raw(), hx711.clockWaitUs())
+let ms = mcu.elapsed(t0)
+print("begin took 400 ms", ms >= 400 && ms <= 402)
+print("largest", hx711.read(), hx711.raw())
+t0 = mcu.millis()
+print("smallest", hx711.read(), hx711.raw(), hx711.ready())
+ms = mcu.elapsed(t0)
+print("a reading every 100 ms", ms >= 100 && ms <= 101)
+// the limits of value(): the widest difference with the steepest scale, and a cell wired backwards
+print("limits", hx711.setOffset(8388607), hx711.setScale(1, 127), hx711.value(), hx711.setOffset(0), hx711.setScale(-2, 1), hx711.value(), hx711.setScale(1, 1))
+print("all ones", hx711.read(), hx711.raw(), hx711.value())
+
+// ---- tare and scale -----------------------------------------------------------------
+print("average", hx711.readAverage(4), hx711.raw(), hx711.value())
+print("tare", hx711.tare(2), hx711.offset(), hx711.value())
+print("calibrate", hx711.calibrate(1000, 2), hx711.scaleCountsPer(), hx711.value())
+print("500 g", hx711.read(), hx711.raw(), hx711.value())
+print("empty", hx711.read(), hx711.value())
+print("-10 g", hx711.read(), hx711.value())
+print("1 g", hx711.read(), hx711.value())
+print("just under 1 g", hx711.read(), hx711.value())
+
+// ---- channel and gain ---------------------------------------------------------------
+print("A / 64", hx711.setGain(64), hx711.read(), hx711.raw())
+print("B / 32", hx711.setGain(32), hx711.read(), hx711.raw())
+print("A / 128", hx711.setGain(128), hx711.read(), hx711.raw())
+print("gain", hx711.setGain(100), hx711.setGain(128))
+// the 1 µs waits of a fast chip
+print("clock wait", hx711.setClockWait(1), hx711.clockWaitUs(), hx711.read(), hx711.raw(), hx711.setClockWait(11), hx711.setClockWait(-1), hx711.setClockWait(0))
+
+// ---- power-down -----------------------------------------------------------------------
+mcu.delay(150ms)
+hx711.powerDown()
+print("timeout", hx711.setTimeout(0), hx711.setTimeout(60001), hx711.setTimeout(200))
+t0 = mcu.millis()
+print("asleep", hx711.read(), hx711.error(), hx711.raw())
+ms = mcu.elapsed(t0)
+print("gave up after 200 ms", ms >= 200 && ms <= 201)
+hx711.powerUp()
+t0 = mcu.millis()
+print("awake", hx711.setTimeout(1000), hx711.read(), hx711.raw(), hx711.error())
+ms = mcu.elapsed(t0)
+print("settled and read twice in 500 ms", ms >= 500 && ms <= 502)
+
+// ---- arguments ------------------------------------------------------------------------
+print("scale", hx711.setScale(0, 1), hx711.setScale(1, 128), hx711.setScale(16777216, 1), hx711.setScale(16777215, 129), hx711.setScale(1000, 0), hx711.setScale(16777215, 128), hx711.scaleCountsPer())
+print("offset", hx711.setOffset(8388608), hx711.setOffset(-8388609), hx711.offset())
+print("average", hx711.readAverage(0), hx711.readAverage(65), hx711.tare(0))
+
+// ---- a clock pulse stretched to 100 µs (an interrupt, a handler): PB3 / PB4 ----------
+print("begin", hx711.begin(mcu.pin("PB3"), mcu.pin("PB4")), hx711.raw())
+print("spoiled", hx711.read(), hx711.error(), hx711.raw())
+print("next", hx711.read(), hx711.raw(), hx711.error())
+
+// ---- no chip, and DOUT shorted to ground ----------------------------------------------
+t0 = mcu.millis()
+print("no chip", hx711.begin(mcu.pin("PC0"), mcu.pin("PC1")), hx711.error(), hx711.read(), hx711.error())
+ms = mcu.elapsed(t0)
+print("no chip took 2 s", ms >= 2000 && ms <= 2004)
+print("DOUT stuck low", hx711.begin(mcu.pin("PC2"), mcu.pin("PC3")), hx711.error(), hx711.read(), hx711.error())
+print("done")

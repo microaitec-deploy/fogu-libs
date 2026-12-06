@@ -1,0 +1,9 @@
+// Converts every sample document in fixtures/ and prints its format and Markdown.
+import anydoc from "../main.fg"
+
+const files = ["sample.csv", "sample.docx", "sample.epub", "sample.odt", "sample.pdf", "sample.pptx", "sample.rtf", "sample.xlsx"]
+for f in files {
+    const p = "fixtures/" + f
+    print(`## ${f} (${anydoc.detect(p)?})`)
+    print(anydoc.convert(p)?)
+}

@@ -1,0 +1,93 @@
+// 07 — Bridge MQTT and HTTP: a REST API that publishes into the broker and
+// returns the latest values, for programs that cannot speak MQTT.
+//
+//   fogu examples/07-http-bridge.fg          serve (MQTT 1883, HTTP 8080) until Ctrl+C
+//   fogu examples/07-http-bridge.fg --demo   call the API from this program, then stop
+//
+//   POST /publish?topic=<topic>&retain=1   body = payload  → { topic, deliveries }
+//   GET  /last                             latest value of every topic seen
+//   GET  /retained?filter=sensors/%23      retained messages matching a filter
+//   GET  /stats                            broker counters
+//
+//   curl -X POST --data 21.5 'http://127.0.0.1:8080/publish?topic=sensors/kitchen/temp&retain=1'
+//   curl 'http://127.0.0.1:8080/retained?filter=sensors/%23'
+import mqttd from "mqtt-broker"
+import mqtt from "fogu:mqtt"
+import web from "fogu:web"
+import http from "fogu:http"
+import time from "fogu:time"
+
+const demo = Fogu.args.contains("--demo")
+let tcp = "0.0.0.0:1883"
+let httpPort = 8080
+if demo {
+    tcp = "127.0.0.1:0"
+    httpPort = 18087
+}
+const b = mqttd.start({ tcp: tcp })?
+
+// the latest payload of every topic, kept by an inline subscription
+let last = {}
+b.inline({ clientId: "http-bridge" }).on("#", fn(m) {
+    last[m.topic] = { value: m.payload, from: m.clientId }
+})
+
+const app = web.app()
+app.post("/publish", (ctx) => {
+    const topic = ctx.query.topic ?? ""        // in the query string: it is URL-decoded
+    if topic == "" || topic.contains("+") || topic.contains("#") {
+        return web.json({ error: "invalid topic" }, { status: 400 })
+    }
+    const retain = ctx.query.retain == "1"
+    const n = b.inline({ clientId: "http" }).publish(topic, ctx.body, { qos: 1, retain: retain })?
+    return { topic: topic, deliveries: n }
+})
+app.get("/last", (ctx) => last)
+app.get("/retained", (ctx) => {
+    const filter = ctx.query.filter ?? "#"
+    if !mqttd.validFilter(filter) {
+        return web.json({ error: "invalid filter" }, { status: 400 })
+    }
+    return b.retained(filter).map((m) => ({ topic: m.topic, value: m.payload }))
+})
+app.get("/stats", (ctx) => {
+    const s = b.stats()
+    return { clients: s.clients, retained: s.retained, messagesIn: s.messagesIn, messagesOut: s.messagesOut }
+})
+app.listen(httpPort, { quiet: true })?
+
+if !demo {
+    print(`MQTT on mqtt://${b.tcp}, HTTP API on http://127.0.0.1:${httpPort} (Ctrl+C to stop)`)
+    Fogu.signal.wait()
+    b.close()
+    Fogu.exit(0)
+}
+
+// --demo: an MQTT device publishes, the HTTP API reads and writes
+const base = `http://127.0.0.1:${httpPort}`
+const device = mqtt.connect(b.url, { clientId: "thermo-1" })?
+device.subscribe("cmd/thermo-1/#", { qos: 1 })?
+device.publish("sensors/office/temp", "22.1", { qos: 1, retain: true })?
+device.publish("sensors/office/humidity", "41", { qos: 1 })?
+// fogu:mqtt's subscribe() returns before the broker has processed it: wait for it
+while !b.clients()[0].subscriptions.contains("cmd/thermo-1/#") {
+    time.delay(5ms)
+}
+
+// HTTP → MQTT: the device receives the command
+const r1 = http.post(base + "/publish", "23.0", { query: { topic: "cmd/thermo-1/setpoint" } })?
+print("POST /publish?topic=cmd/thermo-1/setpoint →", r1.status, r1.body)
+const cmd = device.next(2s)
+print("device got:", cmd.topic, cmd.data)
+const r2 = http.post(base + "/publish", "20.4", { query: { topic: "sensors/kitchen/temp", retain: "1" } })?
+print("POST /publish?topic=sensors/kitchen/temp&retain=1 →", r2.status, r2.body)
+const r3 = http.post(base + "/publish", "x", { query: { topic: "bad/#" } })?
+print("POST /publish?topic=bad/# →", r3.status, r3.body)
+
+// MQTT → HTTP
+time.delay(50ms)                       // let the "#" subscription catch up
+print("GET /last →", http.get(base + "/last")?.body)
+print("GET /retained?filter=sensors/# →", http.get(base + "/retained", { query: { filter: "sensors/#" } })?.body)
+print("GET /stats →", http.get(base + "/stats")?.body)
+device.close()
+b.close()

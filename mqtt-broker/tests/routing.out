@@ -1,0 +1,22 @@
+tcp got sensors/k1/temp 21.5 1
+tcp got sensors/k2/temp 22.25 1
+nothing else: nil
+#: home/kitchen/light on 1 tcp-pub
+#: home/kitchen/light/state office
+# does not see $SYS: nil
++: home/kitchen/light nil
+multi: [home/kitchen/light, home/kitchen/light/state, office]
+retained: status/door closed true status/window open true 1
+b.retained: [status/door=closed, status/window=open]
+after clear: [status/window]
+inline retained: status/window nil
+binary: buffer 00ff01 3
+binary over tcp: str 3
+utf8 buffer: str héllo héllo
+json: {a: 1, b: [true]}
+qos2: exactly once 2
+v5: ping text/plain rpc/resp 42 {app: test}
+v5 → inline: pong text/plain {k: v}
+v5 own message (rpc/#): rpc/resp
+noLocal: nil
+true false false true

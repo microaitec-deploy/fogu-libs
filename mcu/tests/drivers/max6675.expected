@@ -1,0 +1,36 @@
+# The word: D15 0, D14..D3 the temperature in 0.25 °C, D2 open thermocouple,
+# D1 0, D0 three-state (the simulated chip gives 1). The conversions of the
+# first chip give 103, 4095, 0 and 400 quarters of a degree.
+begin true
+# 103 * 0.25 = 25.75 °C
+read true 2575 false
+# 4095 * 0.25 = 1023.75 °C, the top of the range
+read true 102375
+# three reads, each 221 ms after the one before: 663 ms
+read true 0 at 663 ms
+# 300 ms later, without another wait: 400 * 0.25 = 100.00 °C
+read true 10000 at 963 ms
+# 0x7FF8 = 4095 quarters; 0x0008 = 1 quarter = 0.25 °C
+convert 102375 25 0
+open true false true 10000
+absent false false false
+stuck low true true 0
+done
+# begin(): the first conversion has not finished, the word is 0x0001
+[spi] PB2: 00 00 -> 00 01
+# 103 << 3 | 1 = 825 = 0x0339
+[spi] PB2: 00 00 -> 03 39
+# 4095 << 3 | 1 = 0x7FF9
+[spi] PB2: 00 00 -> 7F F9
+[spi] PB2: 00 00 -> 00 01
+# 400 << 3 | 1 = 3201 = 0x0C81
+[spi] PB2: 00 00 -> 0C 81
+# open: 80 << 3 | 4 | 1 = 645 = 0x0285, at begin() and at read()
+[spi] PB1: 00 00 -> 02 85
+[spi] PB1: 00 00 -> 02 85
+[spi] PC0: 00 00 -> FF FF
+[spi] PC0: 00 00 -> FF FF
+[spi] PB0: 00 00 -> 00 00
+[spi] PB0: 00 00 -> 00 00
+# only begin() of the first chip came before a conversion had finished
+[max6675] read 0 ms after the conversion started: it had not finished

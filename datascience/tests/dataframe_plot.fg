@@ -1,0 +1,47 @@
+import df from "../dataframe.fg"
+import plot from "fogu:plot"
+import fs from "fogu:fs"
+
+// ---------- data frames ----------
+const s = df.fromCsv("id,city,product,qty,price\n1,Lisboa,cafe,10,4.5\n2,Porto,pao,30,0.8\n3,Lisboa,pao,25,0.8\n4,Faro,cafe,5,4.5\n5,Porto,cafe,12,4.6\n6,Lisboa,bolo,3,12.0\n7,Faro,,8,1.0\n")?
+print(s.shape, s.columns)
+print(s.toString())
+print(s.filter("qty * price > 30 and city != 'Porto'").selectColumns("id", "city").toString())
+const t = s.withColumn("total", "round(qty * price, 2)")
+print(t.groupBy("city", { total: "sum", orders: ["id", "count"], avgPrice: ["price", "mean"] }).sort("total", { desc: true }).toString())
+print(s.groupBy(["city", "product"]).head(3).toRows())
+print(s.valueCounts("city").toRows())
+print(s.describe().toString())
+print(s.sum("qty"), s.mean("price"), s.max("city"), s.count("product"), s.median("qty"))
+print(s.filter("isNil(product)").col("id"), s.fillNil({ product: "?" }).row(6).product, s.dropNil().rows)
+print(s.filter("contains(lower(city), 'or') or in(id, 1, 2)").col("id"))
+print(s.withColumn("label", "if(qty >= 10, 'big', 'small')").col("label"))
+const cities = df.frame([{ city: "Lisboa", region: "Centro" }, { city: "Porto", region: "Norte" }, { city: "Madrid", region: "ES" }])
+print(s.join(cities, "city").selectColumns("id", "city", "region").head(3).toRows())
+print(s.join(cities, "city", { how: "left" }).filter("isNil(region)").col("id"))
+print(s.join(cities, "city", { how: "outer" }).rows, s.join(cities, "city", { how: "right" }).rows)
+print(s.sql("SELECT city, sum(qty * price) AS revenue FROM df GROUP BY city ORDER BY revenue DESC")?.toRows())
+print(s.sql("SELECT d.id, c.region FROM df d JOIN c ON c.city = d.city WHERE d.qty > 10 ORDER BY d.id", { c: cities })?.toRows())
+const [x, e] = s.sql("SELECT nope FROM df")
+print(e)
+print(df.frame({ a: [1, 2], b: ["x", "y"] }, { columns: ["b", "a"] }).columns, df.frame({ a: [1, 2] }).rename({ a: "A" }).toMap())
+print(df.concat([s.head(1), cities.head(1)]).shape)
+print(s.unique("city").col("city"), s.sort(["city", "qty"]).col("id"), s.tail(2).col("id"), s.slice(1, 3).col("id"))
+print(s.array("qty", "price").shape, s.toCsv().slice(0, 25))
+t.toCsv("sales.tmp.csv")?
+print(df.readCsv("sales.tmp.csv")?.col("total"))
+print(df.frame([[1, "a"], [2, "b"]], { columns: ["n", "s"] }).toRows())
+
+// ---------- charts ----------
+const fig = plot.figure({ title: "Sales & <more>", xlabel: "month", ylabel: "€", width: 400, height: 240 })
+fig.line([1, 2, 3], [10, 14, 9], { label: "2025", marker: true })
+fig.bar(["a", "b"], [1, 2])
+const svg = fig.svg()
+print(svg.starts_with("<svg"), svg.contains("Sales &amp; &lt;more&gt;"), svg.contains("2025"), fig)
+fig.save("chart.tmp.svg")?
+fig.save("chart.tmp.png")?
+print(fs.readText("chart.tmp.svg")? == svg, fs.stat("chart.tmp.png")?.size > 1000)
+print(fig.image()?.width, fig.image({ scale: 2 })?.height)
+print(plot.pie(["A", "B"], [3, 1], { donut: true }).svg().contains("75%"))
+print(plot.hist([1, 2, 2, 3, 3, 3], { bins: 3 }).series, plot.line(0..5).series)
+print(t.plot("bar", "id", ["qty", "total"], { title: "Orders" }).series, t.plot("pie", "city", "total").svg().contains("Lisboa"))

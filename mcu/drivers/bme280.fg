@@ -1,0 +1,404 @@
+// mcu/drivers/bme280 — Bosch BME280 (temperature, pressure, humidity) and
+// BMP280 (the same chip without humidity) over I2C.
+//
+//   import mcu from "mcu"
+//   import bme280 from "mcu/drivers/bme280"
+//
+//   const bus = mcu.i2c()
+//   if !bme280.begin(bus, 0x76) { print("no BME280") }      // 0x77 when SDO is high
+//   loop {
+//       if bme280.read() {
+//           print(bme280.temperature(), bme280.pressure(), bme280.humidity())
+//       }
+//       mcu.delay(2s)
+//   }
+//
+// Units: temperature in hundredths of a degree Celsius (2508 = 25.08 °C),
+// pressure in pascals (100653 = 1006.53 hPa), humidity in hundredths of a
+// percent (4512 = 45.12 %RH; always 0 on a BMP280).
+//
+// The compensation is the 32-bit integer one of the datasheets (BMP280
+// BST-BMP280-DS001 §3.11.3 / §8.2, BME280 BST-BME280-DS002 §4.2.3), with the
+// factory calibration read from the chip. Two things differ from Bosch's C
+// code, both so that no input can stop the program with an integer overflow:
+// products that the C code lets grow past 32 bits before shifting them down
+// are computed in two halves (bits.mulShr: the same result, bit for bit), and
+// t_fine is limited to the chip's range (-40..85 °C) before it is used for
+// pressure and humidity. A calibration the formulas cannot handle (which
+// Bosch's code could not either) makes begin() return false.
+//
+// One device at a time: the calibration lives in this module's variables.
+// For a second BME280 call begin() again with the other address before
+// reading it (that re-reads its calibration: two short I2C transfers).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x76
+export const ADDRESS_ALT = 0x77
+
+const REG_CALIB_TP = 0x88
+const REG_CALIB_H1 = 0xA1
+const REG_ID = 0xD0
+const REG_RESET = 0xE0
+const REG_CALIB_H2 = 0xE1
+const REG_CTRL_HUM = 0xF2
+const REG_STATUS = 0xF3
+const REG_CTRL_MEAS = 0xF4
+const REG_CONFIG = 0xF5
+const REG_DATA = 0xF7
+
+const ID_BME280 = 0x60
+const ID_BMP280 = 0x58
+
+// t_fine at -40 °C and at 85 °C (t_fine = °C * 5120)
+const TFINE_MIN = -204800
+const TFINE_MAX = 435200
+
+let bus: i2c = nil
+let addr: uint8 = 0x76
+let humid = false
+let ready = false
+// oversampling codes of ctrl_meas / ctrl_hum: 0 off, 1 = x1, 2 = x2, 3 = x4, 4 = x8, 5 = x16
+let osT: uint8 = 1
+let osP: uint8 = 1
+let osH: uint8 = 1
+
+let t1: uint16 = 0
+let t2: int16 = 0
+let t3: int16 = 0
+let p1: uint16 = 0
+let p2: int16 = 0
+let p3: int16 = 0
+let p4: int16 = 0
+let p5: int16 = 0
+let p6: int16 = 0
+let p7: int16 = 0
+let p8: int16 = 0
+let p9: int16 = 0
+let h1: uint8 = 0
+let h2: int16 = 0
+let h3: uint8 = 0
+let h4: int16 = 0
+let h5: int16 = 0
+let h6: int8 = 0
+
+let tFine = 0
+let outT = 0
+let outP = 0
+let outH = 0
+// cleared by the checked helpers below when a sum or a product does not fit
+let fits = true
+
+fn abs(v: int): int {
+    if v < 0 {
+        return -v
+    }
+    return v
+}
+
+// a + b; when it does not fit in an int: 0, and `fits` becomes false.
+fn add(a: int, b: int): int {
+    if (b > 0 && a > 2147483647 - b) || (b < 0 && a < -2147483648 - b) {
+        fits = false
+        return 0
+    }
+    return a + b
+}
+
+// a * b; when it does not fit in an int: 0, and `fits` becomes false.
+fn mul(a: int, b: int): int {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    if a == -2147483648 || b == -2147483648 || abs(a) > 2147483647 / abs(b) {
+        fits = false
+        return 0
+    }
+    return a * b
+}
+
+// The 24 calibration bytes from register 0x88 (dig_T1..T3, dig_P1..P9, low
+// byte first), dig_H1 from 0xA1 and the 7 bytes from 0xE1 (dig_H2..H6; pass
+// an empty `h` for a BMP280). Returns false when the pressure coefficients
+// are outside what the 32-bit formulas can handle. begin() calls this; it is
+// exported so that the conversion can be checked without a chip.
+export fn loadCalibration(tp: bytes, hum1: int, h: bytes): bool {
+    ready = false
+    if tp.len() < 24 {
+        return false
+    }
+    t1 = bits.u16(tp[1], tp[0])
+    t2 = bits.s16(tp[3], tp[2])
+    t3 = bits.s16(tp[5], tp[4])
+    p1 = bits.u16(tp[7], tp[6])
+    p2 = bits.s16(tp[9], tp[8])
+    p3 = bits.s16(tp[11], tp[10])
+    p4 = bits.s16(tp[13], tp[12])
+    p5 = bits.s16(tp[15], tp[14])
+    p6 = bits.s16(tp[17], tp[16])
+    p7 = bits.s16(tp[19], tp[18])
+    p8 = bits.s16(tp[21], tp[20])
+    p9 = bits.s16(tp[23], tp[22])
+    humid = h.len() >= 7
+    if humid {
+        h1 = hum1
+        h2 = bits.s16(h[1], h[0])
+        h3 = h[2]
+        // 12 bits each: H4 = E4[7:0] E5[3:0], H5 = E6[7:0] E5[7:4]
+        h4 = bits.signed((h[3] << 4) | (h[4] & 0x0F), 12)
+        h5 = bits.signed((h[5] << 4) | (h[4] >> 4), 12)
+        h6 = int8(h[6])
+    }
+    // the limits within which no step of pressure() can overflow at any
+    // temperature of the chip's range (each at least as wide as the limit of
+    // Bosch's own 32-bit code)
+    ready = p1 >= 1 && abs(p2) <= 20000 && abs(p3) <= 16000 && abs(p5) <= 6452 && abs(p6) <= 2541
+    return ready
+}
+
+// Temperature in 0.01 °C from the 20-bit raw value; sets t_fine for the others.
+fn compT(adcT: int): int {
+    const v1 = bits.mulShr((adcT >> 3) - (t1 << 1), t2, 11)
+    const d = (adcT >> 4) - t1
+    const v2 = bits.mulShr(bits.mulShr(d, d, 12), t3, 14)
+    tFine = v1 + v2
+    return (tFine * 5 + 128) >> 8
+}
+
+// Pressure in Pa from the 20-bit raw value (0 when it cannot be computed).
+fn compP(adcP: int): int {
+    const v = (bits.clamp(tFine, TFINE_MIN, TFINE_MAX) >> 1) - 64000
+    const q = v >> 2
+    let var2 = ((q * q) >> 11) * p6
+    var2 = add(var2, (v * p5) << 1)
+    var2 = add(var2 >> 2, p4 << 16)
+    let var1 = (bits.mulShr((q * q) >> 13, p3, 3) + bits.mulShr(v, p2, 1)) >> 18
+    var1 = bits.mulShr(32768 + var1, p1, 15)
+    if var1 <= 0 || !fits {
+        return 0
+    }
+    const x = 1048576 - adcP - (var2 >> 12)
+    if x <= 0 || x / var1 > 40 {
+        return 0
+    }
+    // Bosch: p = x * 3125 (unsigned); below 2^31, p = (p << 1) / var1, else
+    // p = (p / var1) * 2. The same two results, without the 32-bit product:
+    let p = 0
+    if x < 687195 {
+        p = (x / var1) * 6250 + ((x % var1) * 6250) / var1
+    } else {
+        p = ((x / var1) * 3125 + ((x % var1) * 3125) / var1) * 2
+    }
+    const a = bits.mulShr(((p >> 3) * (p >> 3)) >> 13, p9, 12)
+    const b = bits.mulShr(p >> 2, p8, 13)
+    return p + ((a + b + p7) >> 4)
+}
+
+// Relative humidity in 0.01 % from the 16-bit raw value.
+fn compH(adcH: int): int {
+    const x = bits.clamp(tFine, TFINE_MIN, TFINE_MAX) - 76800
+    // ((adc << 14) - (H4 << 20) - H5 * x + 16384) >> 15
+    let a = add(adcH << 14, -(h4 << 19))
+    a = add(a, -(h4 << 19))
+    a = add(a, -(h5 * x))
+    a = add(a, 16384) >> 15
+    // (((((x * H6) >> 10) * (((x * H3) >> 11) + 32768)) >> 10) + 2097152) * H2 + 8192) >> 14
+    const c = bits.mulShr((x * h6) >> 10, ((x * h3) >> 11) + 32768, 10) + 2097152
+    const e = (c >> 14) * h2 + (((c & 16383) * h2 + 8192) >> 14)
+    let v = mul(a, e)
+    if !fits || v < -1500000000 {
+        return 0
+    }
+    if v > 1500000000 {
+        // past the 100 % limit whatever dig_H1 is (the square below would not fit)
+        return 10000
+    }
+    const s = v >> 15
+    v = v - bits.mulShr((s * s) >> 7, h1, 4)
+    v = bits.clamp(v, 0, 419430400)
+    // v >> 12 is %RH * 1024
+    return ((v >> 12) * 100) >> 10
+}
+
+// The three raw values (20, 20 and 16 bits, as the chip's registers give
+// them) → temperature(), pressure() and humidity(). Returns false when the
+// calibration is missing or the numbers cannot be a measurement. read()
+// calls this; it is exported so that the conversion can be checked without a chip.
+export fn compensate(adcT: int, adcP: int, adcH: int): bool {
+    if !ready {
+        return false
+    }
+    fits = true
+    outT = compT(adcT & 0xFFFFF)
+    outP = compP(adcP & 0xFFFFF)
+    outH = 0
+    if humid {
+        outH = compH(adcH & 0xFFFF)
+    }
+    return fits && outP > 0
+}
+
+// Finds the chip (id 0x60 BME280, 0x58 BMP280) on `i2cBus` at `address`,
+// resets it and reads its calibration. False when nothing answers, the id is
+// another chip's, or the calibration is not usable.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    ready = false
+    const id = bus.writeRead(addr, [REG_ID], 1)
+    if id.len() < 1 || (id[0] != ID_BME280 && id[0] != ID_BMP280) {
+        return false
+    }
+    if !bus.write(addr, [REG_RESET, 0xB6]) {
+        return false
+    }
+    mcu.delay(5ms)
+    const tp = bus.writeRead(addr, [REG_CALIB_TP], 24)
+    if tp.len() < 24 {
+        return false
+    }
+    if id[0] == ID_BME280 {
+        const a1 = bus.writeRead(addr, [REG_CALIB_H1], 1)
+        const hh = bus.writeRead(addr, [REG_CALIB_H2], 7)
+        if a1.len() < 1 || hh.len() < 7 {
+            return false
+        }
+        return loadCalibration(tp, a1[0], hh)
+    }
+    return loadCalibration(tp, 0, [])
+}
+
+// True for a BME280 (humidity is measured), false for a BMP280.
+export fn hasHumidity(): bool {
+    return humid
+}
+
+// Oversampling of temperature, pressure and humidity, as the chip's codes:
+// 1 = x1 (the default), 2 = x2, 3 = x4, 4 = x8, 5 = x16. More oversampling
+// is less noise and a longer read() (about 2.3 ms per sample).
+export fn oversampling(temperature: int, pressure: int, humidity: int) {
+    osT = bits.clamp(temperature, 1, 5)
+    osP = bits.clamp(pressure, 1, 5)
+    osH = bits.clamp(humidity, 1, 5)
+}
+
+// Measures once (forced mode: the chip sleeps between reads) and converts.
+// Takes about 10 ms at x1 oversampling. False when the chip does not answer,
+// is still converting 40 ms after the longest time the datasheet gives, or
+// begin() did not succeed; the last good values stay.
+export fn read(): bool {
+    if !ready {
+        return false
+    }
+    if humid {
+        // ctrl_hum takes effect at the next write of ctrl_meas
+        if !bus.write(addr, [REG_CTRL_HUM, osH]) {
+            return false
+        }
+    }
+    if !bus.write(addr, [REG_CTRL_MEAS, (osT << 5) | (osP << 2) | 1]) {
+        return false
+    }
+    // the datasheet's maximum: 1.25 + 2.3 * T + (2.3 * P + 0.575) + (2.3 * H + 0.575) ms
+    let us = 1250 + 2300 * (1 << (osT - 1)) + 2300 * (1 << (osP - 1)) + 575
+    if humid {
+        us += 2300 * (1 << (osH - 1)) + 575
+    }
+    mcu.delayMs(us / 1000 + 1)
+    // bit 3 of status: a conversion is running
+    let busy = true
+    for i in 0..20 {
+        const st = bus.writeRead(addr, [REG_STATUS], 1)
+        if st.len() < 1 {
+            return false
+        }
+        if (st[0] & 0x08) == 0 {
+            busy = false
+            break
+        }
+        mcu.delayMs(2)
+    }
+    if busy {
+        return false
+    }
+    let n = 6
+    if humid {
+        n = 8
+    }
+    const d = bus.writeRead(addr, [REG_DATA], n)
+    if d.len() < n {
+        return false
+    }
+    let adcH = 0
+    if humid {
+        adcH = (d[6] << 8) | d[7]
+    }
+    return compensate((d[3] << 12) | (d[4] << 4) | (d[5] >> 4), (d[0] << 12) | (d[1] << 4) | (d[2] >> 4), adcH)
+}
+
+// Temperature of the last read(), in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// Pressure of the last read(), in Pa.
+export fn pressure(): int {
+    return outP
+}
+
+// Relative humidity of the last read(), in 0.01 % (0 on a BMP280).
+export fn humidity(): int {
+    return outH
+}
+
+// The international barometric formula, 44330 m * (1 - (p / p0)^(1 / 5.255)),
+// as a table: the altitude in decimetres + 10000 at p / p0 = 16/64, 17/64, …
+// 68/64 (3 bytes each, high first). Between two entries the curve is taken
+// as a straight line, which reads up to 0.4 m high below 3000 m and up to
+// 1 m high at 9000 m. (tests/drivers/reference.py prints this table.)
+const ALTITUDE = mcu.table([
+    0x01, 0xB8, 0x97, 0x01, 0xA9, 0x28, 0x01, 0x9A, 0x71, 0x01, 0x8C, 0x5F,
+    0x01, 0x7E, 0xE4, 0x01, 0x71, 0xF2, 0x01, 0x65, 0x7E, 0x01, 0x59, 0x7D,
+    0x01, 0x4D, 0xE6, 0x01, 0x42, 0xB1, 0x01, 0x37, 0xD8, 0x01, 0x2D, 0x54,
+    0x01, 0x23, 0x20, 0x01, 0x19, 0x36, 0x01, 0x0F, 0x92, 0x01, 0x06, 0x30,
+    0x00, 0xFD, 0x0C, 0x00, 0xF4, 0x22, 0x00, 0xEB, 0x70, 0x00, 0xE2, 0xF2,
+    0x00, 0xDA, 0xA6, 0x00, 0xD2, 0x89, 0x00, 0xCA, 0x99, 0x00, 0xC2, 0xD3,
+    0x00, 0xBB, 0x37, 0x00, 0xB3, 0xC2, 0x00, 0xAC, 0x72, 0x00, 0xA5, 0x46,
+    0x00, 0x9E, 0x3C, 0x00, 0x97, 0x53, 0x00, 0x90, 0x89, 0x00, 0x89, 0xDE,
+    0x00, 0x83, 0x50, 0x00, 0x7C, 0xDE, 0x00, 0x76, 0x87, 0x00, 0x70, 0x4A,
+    0x00, 0x6A, 0x26, 0x00, 0x64, 0x1B, 0x00, 0x5E, 0x27, 0x00, 0x58, 0x4A,
+    0x00, 0x52, 0x82, 0x00, 0x4C, 0xD0, 0x00, 0x47, 0x33, 0x00, 0x41, 0xA9,
+    0x00, 0x3C, 0x33, 0x00, 0x36, 0xD0, 0x00, 0x31, 0x7E, 0x00, 0x2C, 0x3F,
+    0x00, 0x27, 0x10, 0x00, 0x21, 0xF2, 0x00, 0x1C, 0xE5, 0x00, 0x17, 0xE7,
+    0x00, 0x12, 0xF8,
+])
+
+fn altitudeEntry(k: int): int {
+    return ((ALTITUDE[k * 3] << 16) | (ALTITUDE[k * 3 + 1] << 8) | ALTITUDE[k * 3 + 2]) - 10000
+}
+
+// Altitude in decimetres (10 = 1 m) of a place where the pressure is
+// `pressurePa` while it is `seaLevelPa` at sea level (101325 for the standard
+// atmosphere; the weather service's "QNH" for today's). Valid for pressure
+// ratios from 0.25 to 1.06 (about 10 km up to 500 m below sea level); 0 outside.
+export fn altitudeOf(pressurePa: int, seaLevelPa: int): int {
+    if pressurePa <= 0 || seaLevelPa < 30000 || seaLevelPa > 120000 || pressurePa > 130000 {
+        return 0
+    }
+    // r = p / p0 in 1/4194304 (22 bits), in two steps of exact division
+    const n = (pressurePa % seaLevelPa) * 16384
+    const r = ((pressurePa / seaLevelPa) * 16384 + n / seaLevelPa) * 256 + ((n % seaLevelPa) * 256) / seaLevelPa
+    const k = (r >> 16) - 16
+    if k < 0 || k > 51 {
+        return 0
+    }
+    const h0 = altitudeEntry(k)
+    const h1 = altitudeEntry(k + 1)
+    return h0 - (((h0 - h1) * (r & 0xFFFF)) >> 16)
+}
+
+// Altitude in decimetres from the pressure of the last read().
+export fn altitude(seaLevelPa: int): int {
+    return altitudeOf(outP, seaLevelPa)
+}

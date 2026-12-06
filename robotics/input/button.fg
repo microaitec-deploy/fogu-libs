@@ -1,0 +1,146 @@
+// robotics/input/button — one push button, many gestures: click, double click,
+// multi click and long press, with the state machine of the OneButton
+// library.
+//
+// Call `tick(pressed, nowMs)` often (every few ms). It fires the callbacks
+// and also returns the event name, or nil: "click", "double", "multi",
+// "longStart", "long" (while held), "longStop".
+//
+//   import { Button } from "robotics/input/button"
+//   let b = new Button()
+//   b.onClick = () => print("click")
+//   b.onDouble = () => print("double click")
+//   b.onLongStart = () => print("held")
+//   while true {
+//       b.tick(pin.read()? == 0, millis())       // pull-up wiring: low = pressed
+//       delayMs(5)
+//   }
+//
+// Like OneButton, a single click is reported at once when nothing else is
+// expected (no `onDouble`/`onMulti` and `maxClicks` left at 0); otherwise it
+// is reported `clickMs` after the release. The input is debounced first, so
+// events lag the contact by `debounceMs`.
+
+export const IDLE = 0
+export const DOWN = 1
+export const COUNT = 2
+export const PRESS = 3
+
+export struct Button {
+    debounceMs = 20       // shorter level changes are ignored
+    clickMs = 400         // window for the next click of a multi click
+    pressMs = 800         // holding longer than this is a long press
+    maxClicks = 0         // 0 = from the callbacks: 1, 2 with onDouble, 100 with onMulti
+    onClick = nil         // ()
+    onDouble = nil        // ()
+    onMulti = nil         // (clicks)
+    onLongStart = nil     // ()
+    onLong = nil          // (heldMs), on every tick while held
+    onLongStop = nil      // (heldMs)
+    state = 0
+    clicks = 0            // clicks counted in the gesture in progress / last one
+    startMs = 0
+    pressStartMs = 0
+    raw = false           // last raw level and when it changed
+    rawSinceMs = 0
+    stable = false        // debounced level
+
+    new(debounceMs: int = 20, clickMs: int = 400, pressMs: int = 800) {
+        this.debounceMs = debounceMs
+        this.clickMs = clickMs
+        this.pressMs = pressMs
+    }
+
+    limit(): int {
+        if this.maxClicks > 0 { return this.maxClicks }
+        if this.onMulti != nil { return 100 }
+        if this.onDouble != nil { return 2 }
+        return 1
+    }
+
+    reset() {
+        this.state = IDLE
+        this.clicks = 0
+    }
+
+    isIdle(): bool { return this.state == IDLE }
+    isLongPressed(): bool { return this.state == PRESS }
+
+    // How long the button has been held in the current long press.
+    heldMs(nowMs: int): int {
+        if this.state == PRESS { return nowMs - this.pressStartMs }
+        return 0
+    }
+
+    // Advances the state machine. `pressed`: the button is down right now.
+    // The raw level is debounced first: a change counts once it has been
+    // stable for `debounceMs`, so every event is reported that much later.
+    tick(pressed: bool, nowMs: int) {
+        if pressed != this.raw {
+            this.raw = pressed
+            this.rawSinceMs = nowMs
+        } else if nowMs - this.rawSinceMs >= this.debounceMs {
+            this.stable = pressed
+        }
+        const active = this.stable
+        const wait = nowMs - this.startMs
+        if this.state == IDLE {
+            if active {
+                this.state = DOWN
+                this.startMs = nowMs
+                this.pressStartMs = nowMs
+                this.clicks = 0
+            }
+            return nil
+        }
+        if this.state == DOWN {
+            if !active {
+                this.clicks += 1
+                this.state = COUNT
+                this.startMs = nowMs
+                if this.clicks >= this.limit() { return this.report() }
+            } else if wait > this.pressMs {
+                this.state = PRESS
+                this.pressStartMs = this.startMs
+                if this.onLongStart != nil { this.onLongStart() }
+                return "longStart"
+            }
+            return nil
+        }
+        if this.state == COUNT {
+            if active {
+                this.state = DOWN
+                this.startMs = nowMs
+                return nil
+            }
+            if wait >= this.clickMs { return this.report() }
+            return nil
+        }
+        // PRESS
+        if !active {
+            const held = nowMs - this.pressStartMs
+            this.state = IDLE
+            this.clicks = 0
+            if this.onLongStop != nil { this.onLongStop(held) }
+            return "longStop"
+        }
+        if this.onLong != nil { this.onLong(nowMs - this.pressStartMs) }
+        return "long"
+    }
+
+    // Ends a click gesture and fires its callback.
+    report() {
+        const n = this.clicks
+        this.state = IDLE
+        if n == 1 {
+            if this.onClick != nil { this.onClick() }
+            return "click"
+        }
+        if n == 2 {
+            if this.onDouble != nil { this.onDouble() }
+            return "double"
+        }
+        if this.onMulti != nil { this.onMulti(n) }
+        return "multi"
+    }
+}

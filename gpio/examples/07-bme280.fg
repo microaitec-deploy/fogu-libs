@@ -1,0 +1,61 @@
+// 07 — Read the temperature of a BME280 / BMP280 sensor over I2C.
+//
+// Wiring: VIN → 3.3 V (pin 1), GND → GND (pin 6), SDA → GPIO2 (pin 3),
+// SCL → GPIO3 (pin 5). Address 0x76 (SDO to GND) or 0x77 (SDO to VCC).
+// Enable I2C first: `sudo raspi-config nonint do_i2c 0`.
+//
+//   fogu examples/07-bme280.fg [address]         on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/07-bme280.fg  simulated sensor (the
+//                                                 datasheet's example: 25.08 °C)
+import gpio from "gpio"
+import time from "fogu:time"
+
+const ADDR = 0x76
+
+if gpio.isMock() {
+    // the calibration and raw values of the datasheet's worked example
+    let regs = bytes(256)
+    regs[0xd0] = 0x60                                   // chip id: BME280
+    regs.writeU16(0x88, 27504)                          // dig_T1
+    regs.writeI16(0x8a, 26435)                          // dig_T2
+    regs.writeI16(0x8c, -1000)                          // dig_T3
+    regs[0xfa] = 0x7e                                   // adc_T = 519888
+    regs[0xfb] = 0xed
+    regs[0xfc] = 0x00
+    gpio.mockI2c(1, ADDR, regs)
+}
+
+const bus = gpio.i2c(1)?
+const sensor = bus.device(ADDR)
+const id = sensor.readReg(0xd0)?
+if id == 0x60 {
+    print("BME280 found")
+} else if id == 0x58 {
+    print("BMP280 found")
+} else {
+    print(`unexpected chip id ${gpio.bits.hex(id)} at ${gpio.bits.hex(ADDR)}`)
+    Fogu.exit(1)
+}
+
+// calibration (little-endian)
+const cal = sensor.readRegs(0x88, 6)?
+const t1 = float(cal.readU16(0))
+const t2 = float(cal.readI16(2))
+const t3 = float(cal.readI16(4))
+
+if !gpio.isMock() {
+    sensor.writeReg(0xf4, 0x27)?    // temperature and pressure x1, normal mode
+    time.delay(50ms)
+}
+
+for i in 0..3 {
+    const raw = sensor.readRegs(0xfa, 3)?
+    const adc = float(raw[0] * 4096 + raw[1] * 16 + raw[2] / 16)
+    // the datasheet's floating-point compensation
+    const var1 = (adc / 16384.0 - t1 / 1024.0) * t2
+    const d = adc / 131072.0 - t1 / 8192.0
+    const var2 = d * d * t3
+    const celsius = (var1 + var2) / 5120.0
+    print(`temperature: ${float(int(celsius * 100.0 + 0.5)) / 100.0} °C`)
+    time.delay(500ms)
+}

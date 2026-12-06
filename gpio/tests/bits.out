@@ -1,0 +1,8 @@
+get: 0 1 1
+set/clear/toggle: 128 254 7 8
+and/or/xor: 8 14 6 3840
+not: 240 65535
+shl/shr: 1024 18
+field: 5 160
+update: 0xf5
+hex/bin: 0x48 0x1234 00000101 101

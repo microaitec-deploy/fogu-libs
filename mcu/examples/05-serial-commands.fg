@@ -1,0 +1,36 @@
+// 5. Control the board from the serial console: send '1' to turn the LED on,
+// '0' to turn it off, 't' to toggle it, '?' for the state. mcu.serial.read()
+// returns the received byte as an int (here: its ASCII code), or -1.
+//
+//   fogu mcu run examples/05-serial-commands.fg --board uno --port /dev/ttyUSB0
+//   (then type into a terminal on that port at 115200 8N1)
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+let on = false
+
+fn show(state: bool) {
+    print(`led ${state}`)
+}
+
+print("commands: 1 = on, 0 = off, t = toggle, ? = state")
+loop {
+    if mcu.serial.available() {
+        const c = mcu.serial.read()
+        if c == 49 {            // '1'
+            on = true
+        } else if c == 48 {     // '0'
+            on = false
+        } else if c == 116 {    // 't'
+            on = !on
+        } else if c == 63 {     // '?'
+            show(on)
+            continue
+        } else {
+            continue            // ignore CR, LF and anything else
+        }
+        led.write(on)
+        show(on)
+    }
+}

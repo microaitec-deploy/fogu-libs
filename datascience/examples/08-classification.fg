@@ -1,0 +1,36 @@
+// Classify iris flowers: split, train a random forest, measure it,
+// then save the model to a file and load it back.
+import df from "datascience/dataframe"
+import ml from "datascience/ml"
+import fs from "fogu:fs"
+
+const iris = df.readCsv("examples/data/iris.csv")?
+const X = iris.array("sepal_length", "sepal_width", "petal_length", "petal_width")
+const y = iris.col("species")
+print("classes:", iris.valueCounts("species").toRows())
+
+const sp = ml.split(X, y, { test: 0.3, seed: 3 })
+const model = ml.train("forest", sp.xTrain, sp.yTrain, { trees: 30, seed: 1 })?
+const pred = model.predict(sp.xTest)?
+print("truth:     ", sp.yTest)
+print("predicted: ", pred)
+print("accuracy:", ml.accuracy(sp.yTest, pred))
+print(ml.report(sp.yTest, pred))
+
+// compare a few model kinds on the same split
+for kind in ["logistic", "knn", "tree", "naiveBayes"] {
+    const m = ml.train(kind, sp.xTrain, sp.yTrain, { k: 3, seed: 1 })?
+    print(kind, m.score(sp.xTest, sp.yTest)?)
+}
+
+// where does k-nearest-neighbors go wrong? (rows: truth, columns: predicted)
+const knn = ml.train("knn", sp.xTrain, sp.yTrain, { k: 3 })?
+const knnPred = knn.predict(sp.xTest)?
+print(ml.confusion(sp.yTest, knnPred))
+
+// models are saved as JSON and loaded back with ml.load
+fs.mkdir("examples/out")?
+model.save("examples/out/iris-forest.json")?
+const loaded = ml.load("examples/out/iris-forest.json")?
+const flower = loaded.predict([6.1, 2.9, 4.7, 1.4])?
+print(loaded.toString(), "→", flower)

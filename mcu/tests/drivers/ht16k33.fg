@@ -1,0 +1,37 @@
+// Driver test: HT16K33 on a simulated chip (ht16k33.json) that keeps the
+// display memory and the settings, and starts as the chip does: oscillator
+// and display off, unknown memory content.
+// The simulated HT16K33 exists only in the host simulator.
+// boards: host
+import mcu from "mcu"
+import ht16k33 from "mcu/drivers/ht16k33"
+
+const bus = mcu.i2c()
+print("begin", ht16k33.begin(bus, 0x70))
+
+// 4-digit 7-segment backpack: digits on COM0, COM1, COM3, COM4, the colon on COM2
+const n1 = ht16k33.number(1234)
+ht16k33.colon(true)
+print("1234", n1, ht16k33.show(), ht16k33.row(0), ht16k33.row(1), ht16k33.row(2), ht16k33.row(3), ht16k33.row(4))
+const n2 = ht16k33.number(-42)
+ht16k33.colon(false)
+print("-42", n2, ht16k33.show())
+print("0", ht16k33.number(0), ht16k33.show())
+print("-999", ht16k33.number(-999), ht16k33.show())
+// numbers that do not fit change nothing
+print("too long", ht16k33.number(10000), ht16k33.number(-1000), ht16k33.row(0), ht16k33.row(4))
+print("digits", ht16k33.digit(0, 10, true), ht16k33.digit(3, 15, false), ht16k33.segments(2, 0x49), ht16k33.show())
+print("bad digits", ht16k33.digit(4, 1, false), ht16k33.digit(-1, 1, false), ht16k33.digit(0, 16, false), ht16k33.digit(0, -1, false), ht16k33.segments(1, 0x100), ht16k33.segments(1, -1), ht16k33.segments(4, 0))
+
+// a matrix: LED ROWx of line COMy
+ht16k33.clear()
+print("pixels", ht16k33.pixel(0, 0, true), ht16k33.pixel(7, 0, true), ht16k33.pixel(8, 0, true), ht16k33.pixel(15, 7, true), ht16k33.row(0), ht16k33.row(7))
+print("pixel off", ht16k33.pixel(7, 0, false), ht16k33.pixel(3, 2, false), ht16k33.row(0), ht16k33.row(2))
+print("row", ht16k33.setRow(3, 0xA55A), ht16k33.row(3), ht16k33.show())
+print("bad pixels", ht16k33.pixel(16, 0, true), ht16k33.pixel(0, 8, true), ht16k33.pixel(-1, 0, true), ht16k33.pixel(0, -1, true), ht16k33.setRow(8, 0), ht16k33.setRow(-1, 0), ht16k33.setRow(0, 0x10000), ht16k33.setRow(0, -1), ht16k33.row(8), ht16k33.row(-1))
+
+print("brightness", ht16k33.brightness(0), ht16k33.brightness(8), ht16k33.brightness(16), ht16k33.brightness(-1))
+// display(true) after display(false) keeps the blinking
+print("blink", ht16k33.blink(1), ht16k33.blink(2), ht16k33.blink(3), ht16k33.display(false), ht16k33.display(true), ht16k33.blink(0), ht16k33.blink(4), ht16k33.blink(-1))
+print("standby", ht16k33.standby(true), ht16k33.standby(false))
+print("done")

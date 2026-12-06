@@ -1,0 +1,38 @@
+# The first bit shifted in ends up furthest along: with the most significant
+# bit first, bit 7 of a byte is on QH and bit 0 on QA, and of two cascaded
+# chips the first byte sent is in the second chip when the latch rises.
+bad count false false
+begin true 16
+write true true true true false
+# 0b10100101 = 165; the second chip still has QH high: 0x80 = 128
+byte true 165 128
+together true true true
+fill true
+refused false false false false false false -1
+pins true 8
+write true true
+byte true
+refused false false
+done
+# each line: the byte of the second chip, then the byte of the first
+[spi] PB2: 00 00 -> 00 00
+# output 0 = QA of the first chip: its byte 0x01
+[spi] PB2: 00 01 -> 00 00
+# output 15 = QH of the second chip: its byte 0x80
+[spi] PB2: 80 01 -> 00 00
+[spi] PB2: 80 A5 -> 00 00
+# output 8 on and 15 off: the second chip 0x01
+[spi] PB2: 01 A5 -> 00 00
+[spi] PB2: FF FF -> 00 00
+# the outputs after each latch, the first chip first, each QH..QA
+[hc595] QH..QA: 00000000 00000000
+[hc595] QH..QA: 00000001 00000000
+[hc595] QH..QA: 00000001 10000000
+[hc595] QH..QA: 10100101 10000000
+[hc595] QH..QA: 10100101 00000001
+[hc595] QH..QA: 11111111 11111111
+# on plain pins: all low, output 7 (QH), output 0 (QA), then 0x5A = 01011010
+[hc595 pins] QH..QA: 00000000
+[hc595 pins] QH..QA: 10000000
+[hc595 pins] QH..QA: 10000001
+[hc595 pins] QH..QA: 01011010

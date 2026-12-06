@@ -1,0 +1,8 @@
+# begin, read (its first command), userRegister, heater: one refused address each
+begin false read false 0 0
+user register -1 heater false
+done
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40

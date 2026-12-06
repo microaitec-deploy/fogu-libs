@@ -1,0 +1,46 @@
+// 09 — Measure a distance with an HC-SR04 ultrasonic sensor, timing the echo
+// pulse with the kernel timestamps of the edge events.
+//
+// Wiring: VCC → 5 V (pin 2), GND → GND (pin 6), TRIG → GPIO23 (pin 16),
+// ECHO → a voltage divider (1 kΩ from ECHO, 2 kΩ to GND) → GPIO24 (pin 18).
+// ECHO is a 5 V signal: never connect it to a GPIO directly (3.3 V logic).
+//
+//   fogu examples/09-ultrasonic.fg               on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/09-ultrasonic.fg  simulated echo (~3 ms → ~50 cm)
+import gpio from "gpio"
+import time from "fogu:time"
+
+const trig = gpio.output(23)?
+const echo = gpio.input(24, { pull: "down" })?
+const w = echo.watch("both")?
+
+fn measure() {
+    w.drain()                       // forget stale edges
+    trig.pulse(10us)?               // a ≥10 µs trigger pulse
+    if gpio.isMock() {
+        gpio.mockSet(24, 1)         // the simulated echo
+        time.delay(3ms)
+        gpio.mockSet(24, 0)
+    }
+    const rise = w.next(100ms)?
+    if rise == nil || !rise.rising {
+        return nil, error("no echo")
+    }
+    const fall = w.next(100ms)?
+    if fall == nil {
+        return nil, error("echo too long (out of range)")
+    }
+    const seconds = float(fall.ns - rise.ns) / 1000000000.0
+    return seconds * 34300.0 / 2.0  // speed of sound: 343 m/s, there and back
+}
+
+for i in 0..5 {
+    const [cm, err] = measure()
+    if err != nil {
+        print("measurement failed:", err.message)
+    } else {
+        print(`distance: ${int(cm)} cm`)
+    }
+    time.delay(100ms)
+}
+gpio.closeAll()

@@ -1,0 +1,20 @@
+// 43 - SSD1306 OLED (128 x 64, I2C): text, large digits and a bar graph.
+// Wiring: VCC to 3.3 V, GND, SDA, SCL; most modules are at 0x3C.
+import mcu from "mcu"
+import ssd1306 from "mcu/drivers/ssd1306"
+
+const bus = mcu.i2c({ freq: 400000 })
+if !ssd1306.begin(bus, 0x3C, 64) {
+    print("no display at 0x3C")
+}
+ssd1306.text(0, 0, "Fogu on the chip")
+ssd1306.text(0, 7, "uptime, seconds:")
+
+let n = 0
+loop {
+    n += 1
+    // a number at double size; the spaces erase what a shorter number leaves
+    ssd1306.bigText(0, 2, `${mcu.millis() / 1000}   `)
+    ssd1306.bar(5, 0, 128, n % 101)
+    mcu.delay(100ms)
+}

@@ -1,0 +1,581 @@
+// _objects.fg — the wrapper structs (Broker, InlineClient, Subscription,
+// Message), the JSON encoding of arguments and the decoding of results.
+// Every method sends one request to the native library (see _native.fg).
+//
+// Nothing here blocks the cooperative scheduler: the broker runs on the
+// library's threads, and messages and events wait in native queues that the
+// Fogu side drains in batches, sleeping with time.delay (1 → 5 ms) while
+// they are empty, so other `fg` tasks keep running.
+
+import json from "fogu:json"
+import time from "fogu:time"
+import native from "./_native.fg"
+
+// back-off while a queue is empty
+const IDLE = [1ms, 1ms, 2ms, 2ms, 3ms, 5ms]
+const BATCH = 1000
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+const INF = float("inf")
+
+fn encFloat(x) {
+    if x != x || x == INF || x == -INF {
+        return "null"
+    }
+    return str(x)
+}
+
+fn special(x) {
+    const t = typeof(x)
+    return t == "struct" || t == "buffer" || t == "duration" || t == "float" || t == "list" || t == "map"
+}
+
+// Handles travel as {"$h": id}, buffers as {"$b": hex}, durations as {"$d": ns}.
+export fn enc(v) {
+    const t = typeof(v)
+    if t == "struct" {
+        return `{"$h":${v._h}}`
+    }
+    if t == "buffer" {
+        return `{"$b":"${v.hex()}"}`
+    }
+    if t == "duration" {
+        return `{"$d":${v.ns}}`
+    }
+    if t == "float" {
+        return encFloat(v)
+    }
+    if t == "fn" {
+        return "null"
+    }
+    if t == "list" {
+        if v.any(special) {
+            return "[" + v.map(enc).join(",") + "]"
+        }
+        return json.stringify(v)
+    }
+    if t == "map" {
+        let parts = []
+        for k, x in v {
+            parts.push(json.stringify(k) + ":" + enc(x))
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    return json.stringify(v)
+}
+
+// {"$b": hex} → buffer (only walked when the response says "s": 1)
+fn restore(v) {
+    const t = typeof(v)
+    if t == "list" {
+        return v.map(restore)
+    }
+    if t == "map" {
+        if len(v) == 1 && v.has("$b") {
+            return bytes(v["$b"], "hex")
+        }
+        let out = {}
+        for k, x in v {
+            out[k] = restore(x)
+        }
+        return out
+    }
+    return v
+}
+
+// invoke(op, args) → value · error — one native operation (never blocks).
+// Operational failures come back as `error` values; programming errors
+// (wrong argument types, bad options…) stop the program.
+export fn invoke(op, args) {
+    const text = native.request(`{"op":"${op}","args":[${args.map(enc).join(",")}]}`)
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("err") {
+        return nil, error(r.err)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return r.ok
+}
+
+// tryInvoke(op, args) → value · nil (on an error value). For list results:
+// `const [a, b] = list` would destructure the list itself.
+fn tryInvoke(op, args) {
+    const text = native.request(`{"op":"${op}","args":[${args.map(enc).join(",")}]}`)
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return r.ok
+}
+
+// A timeout (duration or int ms) → seconds, or nil.
+fn seconds(t) {
+    if t == nil {
+        return nil
+    }
+    if typeof(t) == "duration" {
+        return float(t.ns) / 1000000000.0
+    }
+    return float(t) / 1000.0
+}
+
+// ---------- messages ----------
+
+// One message: `payload` is a str when the bytes are valid UTF-8 (else the
+// buffer itself), `bytes` always the buffer. `data` is `payload` (the name
+// fogu:mqtt uses). `clientId` is the publisher ("$inline" for the inline
+// client). `props`: MQTT 5 properties (contentType, responseTopic,
+// correlationData, messageExpiry, userProperties) or nil.
+export struct Message {
+    topic = ""
+    payload = nil
+    data = nil
+    bytes = nil
+    qos = 0
+    retain = false
+    clientId = ""
+    props = nil
+    new(a) {
+        this.topic = a[0]
+        const p = a[1]
+        this.payload = p
+        this.data = p
+        if typeof(p) == "buffer" {
+            this.bytes = p
+        } else {
+            this.bytes = bytes(p)
+        }
+        this.qos = a[2]
+        this.retain = a[3]
+        this.clientId = a[4]
+        this.props = a[5]
+    }
+    // the payload as text (binary payloads are decoded as UTF-8 with replacements)
+    fn text() {
+        if typeof(this.payload) == "str" {
+            return this.payload
+        }
+        return this.bytes.text()
+    }
+    // json() → value · error — the payload parsed as JSON
+    fn json() {
+        return json.parse(this.text())
+    }
+    // matches(filter) → bool
+    fn matches(filter) {
+        return invoke("matches", [filter, this.topic])
+    }
+    fn toString() {
+        return `<Message ${this.topic} ${this.text()}>`
+    }
+}
+
+// ---------- inline subscriptions ----------
+
+// A queue of the messages matching some filters, filled by the broker's
+// threads and drained here. Nothing is lost while nobody reads, up to the
+// queue size (option `queue`, default 10000): then the oldest are dropped
+// (see dropped()).
+export struct Subscription {
+    _h = 0
+    id = ""
+    filters = []
+    _buf = []
+    _i = 0
+    new(m) {
+        this._h = m["$h"]
+        this.id = m.id
+        this.filters = m.filters
+    }
+    // Moves up to BATCH queued messages into the local buffer: count · error (closed).
+    fn _fill() {
+        if this._h == 0 {
+            return nil, error("subscription closed")
+        }
+        const items = invoke("sub.poll", [this, BATCH])?
+        this._buf = items
+        this._i = 0
+        return len(items)
+    }
+    // tryNext() → Message · nil (nothing queued) · error (closed)
+    fn tryNext() {
+        if this._i >= len(this._buf) {
+            const n = this._fill()?
+            if n == 0 {
+                return nil
+            }
+        }
+        let m = new Message(this._buf[this._i])
+        this._i += 1
+        return m
+    }
+    // next(timeout?) → Message · nil (timeout) · error (closed). Waits
+    // cooperatively: other `fg` tasks run while it waits.
+    fn next(timeout = nil) {
+        const limit = seconds(timeout)
+        let deadline = nil
+        if limit != nil {
+            deadline = clock() + limit
+        }
+        let idle = 0
+        loop {
+            const m = this.tryNext()?
+            if m != nil {
+                return m
+            }
+            if deadline != nil && clock() >= deadline {
+                return nil
+            }
+            time.delay(IDLE[idle])
+            if idle < len(IDLE) - 1 {
+                idle += 1
+            }
+        }
+    }
+    // drain(max = 1000) → [Message] — what is queued now (maybe nothing)
+    fn drain(max = 1000) {
+        let out = []
+        while len(out) < max {
+            const [m, err] = this.tryNext()
+            if err != nil || m == nil {
+                break
+            }
+            out.push(m)
+        }
+        return out
+    }
+    // each(f): calls f(msg) for every message in an `fg` task, until the
+    // subscription or the broker closes.
+    fn each(f) {
+        const self = this
+        fg fn() {
+            loop {
+                const [m, err] = self.next()
+                if err != nil {
+                    break
+                }
+                if m != nil {
+                    f(m)
+                }
+            }
+        }()
+        return this
+    }
+    // channel(size = 256) → chan — the messages as a channel (`for msg in sub.channel()`),
+    // closed when the subscription or the broker closes.
+    fn channel(size = 256) {
+        const ch = chan(size)
+        const self = this
+        fg fn() {
+            loop {
+                const [m, err] = self.next()
+                if err != nil {
+                    break
+                }
+                if m != nil {
+                    ch <- m
+                }
+            }
+            close(ch)
+        }()
+        return ch
+    }
+    // queued() → int — messages waiting (native queue + local batch)
+    fn queued() {
+        return invoke("sub.info", [this]).queued + len(this._buf) - this._i
+    }
+    // dropped() → int — messages lost because the queue was full
+    fn dropped() {
+        return invoke("sub.info", [this]).dropped
+    }
+    fn isClosed() {
+        return this._h == 0 || invoke("sub.info", [this]).closed
+    }
+    // close(): ends the subscription (next() then returns an error)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    // unsubscribe(): same as close()
+    fn unsubscribe() {
+        return this.close()
+    }
+    fn toString() {
+        return `<Subscription ${this.filters.join(", ")}>`
+    }
+    fn handle() {
+        return this._h
+    }
+}
+
+// ---------- the inline client ----------
+
+// Publishes and subscribes straight inside the broker (no socket, no
+// MQTT encoding). It bypasses authentication, the ACL and intercept hooks.
+export struct InlineClient {
+    _h = 0
+    clientId = "$inline"
+    new(b, opts) {
+        this._h = b._h
+        if opts != nil && opts.clientId != nil {
+            this.clientId = opts.clientId
+        }
+    }
+    // publish(topic, payload, { qos, retain, contentType, responseTopic,
+    // correlationData, messageExpiry, userProperties }) → int (deliveries) · error.
+    // payload: str, buffer, or any other value (sent as its JSON text).
+    fn publish(topic, payload, opts = nil) {
+        let o = {}
+        if opts != nil {
+            for k, v in opts {
+                o[k] = v
+            }
+        }
+        o.clientId = this.clientId
+        return invoke("inline.publish", [this, topic, payload, o])
+    }
+    // publishMany([[topic, payload], …], { qos, retain }) → int · error — one native call
+    fn publishMany(items, opts = nil) {
+        return invoke("inline.publishMany", [this, items, opts ?? {}])
+    }
+    // subscribe(filter | [filters], { qos = 2, queue, retainHandling, retainAsPublished }) → Subscription · error
+    fn subscribe(filters, opts = nil) {
+        const m = invoke("inline.subscribe", [this, filters, opts ?? {}])?
+        return new Subscription(m)
+    }
+    // on(filter, f, opts?) → Subscription — subscribe + each(f)
+    fn on(filters, f, opts = nil) {
+        const s = this.subscribe(filters, opts)?
+        return s.each(f)
+    }
+    // retained(filter = "#") → [Message]
+    fn retained(filter = "#") {
+        const items = invoke("broker.retained", [this, filter])?
+        return items.map((a) => new Message(a))
+    }
+    fn toString() {
+        return `<InlineClient ${this.clientId}>`
+    }
+}
+
+// ---------- the broker ----------
+
+const EVENTS = ["connect", "disconnect", "publish", "subscribe", "unsubscribe"]
+
+// A running broker. Fields: tcp tls ws wss (the bound "host:port", or nil),
+// port (TCP port), url ("mqtt://host:port").
+export struct Broker {
+    _h = 0
+    tcp = nil
+    tls = nil
+    ws = nil
+    wss = nil
+    port = 0
+    url = nil
+    _handlers = {}
+    _auth = nil
+    _intercept = nil
+    _pump = false
+    _inline = nil
+    new(m) {
+        this._h = m["$h"]
+        this.tcp = m.tcp
+        this.tls = m.tls
+        this.ws = m.ws
+        this.wss = m.wss
+        if this.tcp != nil {
+            const parts = this.tcp.split(":")
+            this.port = int(parts[len(parts) - 1])
+            let host = this.tcp.slice(0, len(this.tcp) - len(parts[len(parts) - 1]) - 1)
+            if host == "0.0.0.0" || host == "[::]" {
+                host = "127.0.0.1"
+            }
+            this.url = `mqtt://${host}:${this.port}`
+        }
+        this._handlers = {}
+    }
+    // inline({ clientId }) → InlineClient — publish/subscribe without a socket
+    fn inline(opts = nil) {
+        if opts == nil && this._inline != nil {
+            return this._inline
+        }
+        let c = new InlineClient(this, opts)
+        if opts == nil {
+            this._inline = c
+        }
+        return c
+    }
+    // shorthands for the default inline client
+    fn publish(topic, payload, opts = nil) {
+        return this.inline().publish(topic, payload, opts)
+    }
+    fn subscribe(filters, opts = nil) {
+        return this.inline().subscribe(filters, opts)
+    }
+    // on(event, f): calls f(e) for each event — "connect", "disconnect",
+    // "publish", "subscribe", "unsubscribe" or "*" (all of them). Observe-only:
+    // the broker does not wait for f. Events of network clients only.
+    fn on(event, f) {
+        if event != "*" && !EVENTS.contains(event) {
+            panic(`mqttd: unknown event '${event}' (${EVENTS.join(", ")} or *)`)
+        }
+        if this._handlers[event] == nil {
+            this._handlers[event] = []
+        }
+        this._handlers[event].push(f)
+        return this._hooks()
+    }
+    // authorize(f): f({ clientId, username, password, address }) → true to
+    // accept a client (users of the `users` option are checked first). The
+    // connecting client waits for the answer (up to `hookTimeout`, then it is refused).
+    fn authorize(f) {
+        this._auth = f
+        return this._hooks()
+    }
+    // intercept(f): f({ clientId, username, topic, payload, qos, retain }) for
+    // each PUBLISH of a network client, before it is routed: return true (or
+    // nil) to pass it, false to drop it (MQTT 5 clients get "not authorized"),
+    // or a map { topic?, payload? } to change it. That client's next packets
+    // wait for the answer (up to `hookTimeout`, then it passes).
+    fn intercept(f) {
+        this._intercept = f
+        return this._hooks()
+    }
+    fn _hooks() {
+        let names = []
+        if this._handlers["*"] != nil {
+            names = EVENTS.slice(0, len(EVENTS))
+        } else {
+            for k, _v in this._handlers {
+                names.push(k)
+            }
+        }
+        if this._auth != nil {
+            names.push("auth")
+        }
+        if this._intercept != nil {
+            names.push("intercept")
+        }
+        invoke("broker.hooks", [this, names])?
+        this._startPump()
+        return nil
+    }
+    fn _startPump() {
+        if this._pump {
+            return nil
+        }
+        this._pump = true
+        let self = this
+        fg fn() {
+            let idle = 0
+            loop {
+                if self._h == 0 {
+                    break
+                }
+                const evs = tryInvoke("broker.events", [self, 500])
+                if evs == nil {
+                    break
+                }
+                if len(evs) == 0 {
+                    time.delay(IDLE[idle])
+                    if idle < len(IDLE) - 1 {
+                        idle += 1
+                    }
+                    continue
+                }
+                idle = 0
+                for e in evs {
+                    self._dispatch(e)
+                }
+            }
+            self._pump = false
+        }()
+        return nil
+    }
+    fn _dispatch(e) {
+        const kind = e.type
+        if kind == "auth" {
+            let ok = false
+            if this._auth != nil {
+                ok = this._auth(e) == true
+            }
+            invoke("broker.reply", [this, e.id, ok])
+            return nil
+        }
+        if kind == "intercept" {
+            let answer = true
+            if this._intercept != nil {
+                const r = this._intercept(e)
+                if r == false {
+                    answer = false
+                } else if typeof(r) == "map" {
+                    answer = r
+                }
+            }
+            invoke("broker.reply", [this, e.id, answer])
+            return nil
+        }
+        for k in [kind, "*"] {
+            const hs = this._handlers[k]
+            if hs != nil {
+                for h in hs {
+                    h(e)
+                }
+            }
+        }
+        return nil
+    }
+    // stats() → { clients, sessions, subscriptions, inlineSubscriptions, retained,
+    // queued, messagesIn, messagesOut, bytesIn, bytesOut, dropped, connections,
+    // rejected, eventsDropped, uptime }
+    fn stats() {
+        return invoke("broker.stats", [this])
+    }
+    // clients() → [{ clientId, username, address, transport, version, connected,
+    // subscriptions, queued, since }] (persistent sessions of absent clients too)
+    fn clients() {
+        return invoke("broker.clients", [this])
+    }
+    // kick(clientId) → bool — disconnects a client (its will is published)
+    fn kick(clientId) {
+        return invoke("broker.kick", [this, clientId])
+    }
+    // retained(filter = "#") → [Message]
+    fn retained(filter = "#") {
+        const items = invoke("broker.retained", [this, filter])?
+        return items.map((a) => new Message(a))
+    }
+    fn isClosed() {
+        return this._h == 0
+    }
+    // close(): stops the listeners, disconnects every client (MQTT 5 clients
+    // get "server shutting down") and closes the inline subscriptions. The
+    // ports are free when it returns.
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn toString() {
+        let ls = []
+        for k in ["tcp", "tls", "ws", "wss"] {
+            const parts = { tcp: this.tcp, tls: this.tls, ws: this.ws, wss: this.wss }
+            if parts[k] != nil {
+                ls.push(`${k}://${parts[k]}`)
+            }
+        }
+        return `<MqttBroker ${ls.join(" ")}>`
+    }
+    fn handle() {
+        return this._h
+    }
+}

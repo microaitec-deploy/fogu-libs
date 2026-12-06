@@ -1,0 +1,62 @@
+import { test, expect } from "fogu:test"
+import { Axis, Joystick } from "../input/joystick.fg"
+
+test("axis: normalisation with asymmetric travel", () => {
+    let a = new Axis(100, 500, 1000)
+    a.deadzone = 0.0
+    expect(a.normalize(500)).toBeCloseTo(0.0)
+    expect(a.normalize(1000)).toBeCloseTo(1.0)
+    expect(a.normalize(100)).toBeCloseTo(-1.0)
+    expect(a.normalize(750)).toBeCloseTo(0.5)
+    expect(a.normalize(300)).toBeCloseTo(-0.5)
+    expect(a.normalize(5000)).toBeCloseTo(1.0)
+    a.inverted = true
+    expect(a.normalize(750)).toBeCloseTo(-0.5)
+})
+
+test("axis: dead zone and expo", () => {
+    let a = new Axis(0, 500, 1000)
+    a.deadzone = 0.1
+    expect(a.normalize(540)).toBe(0.0)
+    expect(a.normalize(460)).toBe(0.0)
+    expect(a.normalize(775)).toBeCloseTo(0.5)        // (0.55 - 0.1) / 0.9
+    expect(a.normalize(1000)).toBeCloseTo(1.0)
+    a.deadzone = 0.0
+    a.expo = 1.0
+    expect(a.normalize(750)).toBeCloseTo(0.125)
+    a.expo = 0.5
+    expect(a.normalize(750)).toBeCloseTo(0.3125)
+    expect(a.normalize(250)).toBeCloseTo(-0.3125)
+})
+
+test("axis: calibration", () => {
+    let a = new Axis(400, 512, 600)
+    a.calibrateCenter([520, 522, 518, 520])
+    expect(a.center).toBeCloseTo(520.0)
+    a.calibrateRange(30)
+    a.calibrateRange(990)
+    a.calibrateRange(500)
+    expect(a.min).toBe(30)
+    expect(a.max).toBe(990)
+})
+
+test("joystick: polar form and arcade mixing", () => {
+    let j = new Joystick(new Axis(0, 500, 1000), new Axis(0, 500, 1000))
+    j.x.deadzone = 0.0
+    j.y.deadzone = 0.0
+    const up = j.read(500, 1000)
+    expect(up.magnitude).toBeCloseTo(1.0)
+    expect(up.angle).toBeCloseTo(90.0)
+    const corner = j.read(1000, 0)
+    expect(corner.magnitude).toBeCloseTo(1.0)        // limited
+    expect(corner.angle).toBeCloseTo(-45.0)
+    expect(j.read(250, 500).angle).toBeCloseTo(180.0)
+
+    expect(j.arcade(500, 1000)).toEqual([1.0, 1.0])
+    expect(j.arcade(1000, 500)).toEqual([1.0, -1.0])
+    const mix = j.arcade(750, 1000)                  // throttle 1, turn 0.5 -> 1.5 / 0.5, scaled
+    expect(mix[0]).toBeCloseTo(1.0)
+    expect(mix[1]).toBeCloseTo(1.0 / 3)
+    let def = new Joystick()
+    expect(def.read(512, 512).magnitude).toBe(0.0)
+})

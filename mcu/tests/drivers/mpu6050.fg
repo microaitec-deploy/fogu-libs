@@ -1,0 +1,24 @@
+// Driver test: MPU-6050 (and an MPU-6500, and a chip that is neither) on
+// simulated register maps (mpu6050.json).
+import mcu from "mcu"
+import mpu6050 from "mcu/drivers/mpu6050"
+
+const bus = mcu.i2c()
+print("begin", mpu6050.begin(bus, 0x68))
+print("read", mpu6050.read(), mpu6050.ax(), mpu6050.ay(), mpu6050.az(), mpu6050.gx(), mpu6050.gy(), mpu6050.gz(), mpu6050.temperature())
+// the same raw values at ±8 g and ±1000 °/s
+print("range", mpu6050.range(8, 1000), mpu6050.read(), mpu6050.ax(), mpu6050.ay(), mpu6050.az(), mpu6050.gx(), mpu6050.gy(), mpu6050.gz())
+print("bad range", mpu6050.range(3, 250), mpu6050.range(2, 300))
+// an MPU-6500 has another temperature formula
+print("mpu6500", mpu6050.begin(bus, 0x69), mpu6050.read(), mpu6050.az(), mpu6050.gz(), mpu6050.temperature())
+// the conversion alone: -2 g, -250 °/s at full scale
+print("decode", mpu6050.decode([0x80, 0, 0x7F, 0xFF, 0, 1, 0, 0, 0x80, 0, 0, 1, 0xFF, 0xFF]), mpu6050.ax(), mpu6050.ay(), mpu6050.az(), mpu6050.gx(), mpu6050.gy(), mpu6050.gz())
+// ±4 g (8192 counts/g) and ±500 °/s (65.5 counts per °/s)
+print("4 g", mpu6050.range(4, 500), mpu6050.decode([0x20, 0, 0xE0, 0, 0, 1, 0, 0, 0, 131, 0xFF, 0x7D, 0, 0]), mpu6050.ax(), mpu6050.ay(), mpu6050.gx(), mpu6050.gy())
+// ±16 g (2048 counts/g) and ±2000 °/s (16.4 counts per °/s), a temperature below 21 °C (still the MPU-6500)
+print("16 g", mpu6050.range(16, 2000), mpu6050.decode([0x08, 0, 0xF8, 0, 0xFF, 0xFF, 0xF2, 0xF5, 0, 131, 0xFF, 0x7D, 0x80, 0]), mpu6050.ax(), mpu6050.ay(), mpu6050.az(), mpu6050.gx(), mpu6050.gy(), mpu6050.gz(), mpu6050.temperature())
+print("short", mpu6050.decode([1, 2, 3]), mpu6050.ax())
+// the MPU-6050 formula at the lowest raw temperature
+print("mpu6050 again", mpu6050.begin(bus, 0x68), mpu6050.decode([0, 0, 0, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0]), mpu6050.temperature())
+print("other chip", mpu6050.begin(bus, 0x6A), "absent", mpu6050.begin(bus, 0x6B), mpu6050.read(), mpu6050.range(2, 250))
+print("done")

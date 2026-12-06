@@ -1,0 +1,1028 @@
+// tests/host/sim_spi — simulated SPI devices. Scenario:
+//   "spi": [ { "kind": "stream", "cs": 10, "replies": { "9F": [239, 64, 24] } },
+//            { "kind": "sink", "cs": 9, "log": false } ]
+// "cs" is the number of the chip-select pin the program gives mcu.spi (a
+// device without "cs" answers every mcu.spi that names no other device).
+//
+// Kinds:
+//   sink    takes every byte and answers 0 (a write-only chip).
+//   stream  answers 0 while the command arrives; after the bytes of a key of
+//           "replies" (hex, from the start of the chip-select period) it
+//           sends that entry, then its "fill" (0 by default).
+//   max7219 a chain of "modules" (1 by default) MAX7219 / MAX7221: the 16-bit
+//           shift registers, the registers behind them, and at the end of
+//           the log the state of each chip and what its LEDs show
+//           ("view": "matrix", 8 rows of 8, or "digits", 7-segment digits
+//           DIG7..DIG0 drawn in three lines).
+//   hc595   "chips" (1 by default) cascaded 74HC595, with the storage clock
+//           (RCLK) on the chip select — or, with "data" / "clock" / "latch"
+//           pin numbers instead of "cs", on plain pins. Every latch is a
+//           line at the end of the log: the outputs QH..QA of each chip.
+//   mcp3008 an MCP3004 / MCP3008 ("bits": 10) or MCP3204 / MCP3208
+//           ("bits": 12) ADC, bit by bit: start bit, SGL/DIFF and three
+//           channel bits, one sample clock, a null bit, the result MSB
+//           first. "channels": the code each input would give on its own.
+//   max6675 a MAX6675: "quarters" lists the results (in 0.25 °C) of its
+//           conversions, "open": true an open thermocouple. A conversion
+//           takes 220 ms and a read restarts it, as on the chip.
+//   max31855 a MAX31855: "tc" (0.25 °C, signed), "internal" (0.0625 °C,
+//           signed), "fault": "open" / "gnd" / "vcc".
+//   nrf24   an nRF24L01+ radio at register level, with its CE pin ("ce"),
+//           the radios in range ("peers": each { "address": "314E6F6465",
+//           "channel": 76, "rate": 1000, "size": 8, "lose": [0, 3] } — the
+//           hex bytes in the order they are written to the chip; "lose": how
+//           many attempts of each packet sent to it are lost before one is
+//           acknowledged, the last number for all later packets) and the
+//           packets that arrive ("packets": each { "at": ms, "to": address,
+//           "data": [...], "channel": 76, "rate": 1000 }). It keeps its own
+//           log (give it "log": false): every chip-select period except
+//           repeated status polls, and what happened on the air.
+//
+// A device is a struct with `cs`, begin() (chip select low), xfer(byte) → byte,
+// end() (chip select high) and
+// dump() → the lines it adds at the end of the log. To add a kind: write the
+// struct and name it in make(). (`select` is a keyword of Fogu, so the
+// methods are not called select / deselect.)
+//
+// With "log": true in the scenario every chip-select period is one line,
+// what went out and what came back:   [spi] D10: 9F 00 00 00 -> 00 EF 40 18
+import core from "./sim_core.fg"
+
+struct Sink {
+    cs = -1
+    kind = "sink"
+
+    new(spec) {
+        if spec.cs != nil {
+            this.cs = core.pinNumber(spec.cs)
+        }
+    }
+
+    fn begin() {
+    }
+
+    fn xfer(b) {
+        return 0
+    }
+
+    fn end() {
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+struct Stream {
+    cs = -1
+    kind = "stream"
+    replies = nil
+    fill = 0
+    got = nil
+    out = nil
+    pos = 0
+
+    new(spec) {
+        if spec.cs != nil {
+            this.cs = core.pinNumber(spec.cs)
+        }
+        this.replies = {}
+        for k, v in (spec.replies ?? {}) {
+            this.replies[k.upper()] = v.map((x) => core.num(x))
+        }
+        this.fill = core.num(spec.fill ?? 0)
+        this.got = []
+    }
+
+    fn begin() {
+        this.got = []
+        this.out = nil
+        this.pos = 0
+    }
+
+    fn xfer(b) {
+        if this.out != nil {
+            let v = this.fill
+            if this.pos < this.out.len() {
+                v = this.out[this.pos]
+            }
+            this.pos += 1
+            return v
+        }
+        this.got.push(b)
+        this.out = this.replies[core.hexKey(this.got)]
+        return 0
+    }
+
+    fn end() {
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+fn csOf(spec) {
+    if spec.cs != nil {
+        return core.pinNumber(spec.cs)
+    }
+    return -1
+}
+
+// MAX7219 / MAX7221 (datasheet 19-4452): DIN shifts through a 16-bit register
+// to DOUT whatever LOAD/CS does, and the rising edge of LOAD/CS makes each
+// chip take the 16 bits it holds then: D11..D8 the register, D7..D0 the data.
+// After power-up every register is 0: shutdown, scan limit 0, no decode.
+const CODE_B = [0x7E, 0x30, 0x6D, 0x79, 0x33, 0x5B, 0x5F, 0x70, 0x7F, 0x7B, 0x01, 0x4F, 0x37, 0x0E, 0x67, 0x00]
+
+struct Max7219 {
+    cs = -1
+    kind = "max7219"
+    n = 1
+    view = "matrix"
+    chain = nil       // the shift registers as bytes, the newest first
+    regs = nil        // per chip: 16 registers
+    clocked = 0
+
+    new(spec) {
+        this.cs = csOf(spec)
+        this.n = core.num(spec.modules ?? 1)
+        this.view = spec.view ?? "matrix"
+        this.chain = []
+        this.regs = []
+        for i in 0..this.n {
+            this.chain.push(0)
+            this.chain.push(0)
+            const r = []
+            for k in 0..16 {
+                r.push(0)
+            }
+            this.regs.push(r)
+        }
+    }
+
+    fn begin() {
+        this.clocked = 0
+    }
+
+    fn xfer(b) {
+        this.chain.insert(0, b)
+        this.chain.pop()
+        this.clocked += 1
+        return 0
+    }
+
+    fn end() {
+        if this.clocked == 0 {
+            return
+        }
+        for k in 0..this.n {
+            const reg = this.chain[2 * k + 1] & 0x0F
+            const data = this.chain[2 * k]
+            if reg >= 1 && reg <= 9 {
+                this.regs[k][reg] = data
+            } else if reg == 0x0A {
+                this.regs[k][reg] = data & 0x0F
+            } else if reg == 0x0B {
+                this.regs[k][reg] = data & 0x07
+            } else if reg == 0x0C || reg == 0x0F {
+                this.regs[k][reg] = data & 0x01
+            }
+        }
+    }
+
+    // The segments (DP A B C D E F G) digit `d` of chip `k` lights.
+    fn lit(k, d) {
+        const r = this.regs[k]
+        if r[0x0F] == 1 {
+            return 0xFF
+        }
+        if r[0x0C] == 0 || d > r[0x0B] {
+            return 0
+        }
+        const v = r[1 + d]
+        if ((r[0x09] >> d) & 1) != 0 {
+            return CODE_B[v & 0x0F] | (v & 0x80)
+        }
+        return v
+    }
+
+    fn dump() {
+        let out = []
+        for k in 0..this.n {
+            const r = this.regs[k]
+            let state = "shutdown"
+            if r[0x0C] == 1 {
+                state = "on"
+            }
+            let test = "off"
+            if r[0x0F] == 1 {
+                test = "on"
+            }
+            out.push(`[max7219 #${k}] ${state}, test ${test}, intensity ${r[0x0A]}, scan limit ${r[0x0B]}, decode ${core.hex2(r[0x09])}, digits 0..7:${core.hexList(r.slice(1, 9))}`)
+            if this.view == "digits" {
+                let a = ""
+                let b = ""
+                let c = ""
+                let d = 7
+                while d >= 0 {
+                    const s = this.lit(k, d)
+                    const on = (bit, ch) => {
+                        if (s & bit) != 0 {
+                            return ch
+                        }
+                        return " "
+                    }
+                    a = a + " " + on(0x40, "_") + "  "
+                    b = b + on(0x02, "|") + on(0x01, "_") + on(0x20, "|") + " "
+                    c = c + on(0x04, "|") + on(0x08, "_") + on(0x10, "|") + on(0x80, ".")
+                    d -= 1
+                }
+                out.push(`[max7219 #${k}] |${a}|`)
+                out.push(`[max7219 #${k}] |${b}|`)
+                out.push(`[max7219 #${k}] |${c}|`)
+            } else {
+                for y in 0..8 {
+                    const s = this.lit(k, y)
+                    let line = ""
+                    for x in 0..8 {
+                        if ((s << x) & 0x80) != 0 {
+                            line = line + "#"
+                        } else {
+                            line = line + "."
+                        }
+                    }
+                    out.push(`[max7219 #${k}] ${line}`)
+                }
+            }
+        }
+        return out
+    }
+}
+
+// 74HC595: SER is shifted in at each rising edge of SRCLK (into QA, towards
+// QH and on to the next chip through QH'), and a rising edge of RCLK copies
+// the shift register to the outputs. On SPI the chip select is RCLK, so the
+// outputs change when it goes high; on plain pins the model watches the
+// three pins. q[0] is QA of the chip wired to the microcontroller.
+struct Hc595 {
+    cs = -1
+    kind = "hc595"
+    n = 1
+    q = nil
+    label = "hc595"
+
+    new(spec) {
+        this.cs = csOf(spec)
+        this.n = core.num(spec.chips ?? 1)
+        this.q = []
+        for i in 0..(8 * this.n) {
+            this.q.push(0)
+        }
+        if spec.data != nil {
+            this.cs = -2
+            this.label = "hc595 pins"
+            const data = core.pinNumber(spec.data)
+            const clock = core.pinNumber(spec.clock)
+            const latch = core.pinNumber(spec.latch)
+            core.onChange(clock, () => {
+                if core.level(clock) == true {
+                    let bit = 0
+                    if core.level(data) == true {
+                        bit = 1
+                    }
+                    this.shift(bit)
+                }
+            })
+            core.onChange(latch, () => {
+                if core.level(latch) == true {
+                    this.latch()
+                }
+            })
+        }
+    }
+
+    fn shift(bit) {
+        this.q.insert(0, bit)
+        this.q.pop()
+    }
+
+    fn latch() {
+        let line = ""
+        for k in 0..this.n {
+            line = line + " "
+            let i = 7
+            while i >= 0 {
+                line = line + str(this.q[8 * k + i])
+                i -= 1
+            }
+        }
+        core.logDevice(`[${this.label}] QH..QA:${line}`)
+    }
+
+    fn begin() {
+    }
+
+    fn xfer(b) {
+        for i in 0..8 {
+            this.shift((b >> (7 - i)) & 1)
+        }
+        return 0
+    }
+
+    fn end() {
+        this.latch()
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+// MCP3004 / MCP3008 (10 bits, DS21295) and MCP3204 / MCP3208 (12 bits,
+// DS21298), bit by bit as in the datasheets' serial communication section:
+// after chip select falls the first 1 on DIN is the start bit; then SGL/DIFF,
+// D2, D1, D0; the input is sampled during the next clock; then DOUT gives a
+// low null bit and the result, MSB first, and after the LSB the same bits
+// backwards (LSB first), then zeros. DOUT is high impedance before the null
+// bit: the model gives 1 there (a pull-up), so a driver must mask those bits.
+// In differential mode the model gives IN+ minus IN- (0 when negative) for
+// any inputs; the real chips want IN- within 100 mV of VSS.
+struct Mcp3008 {
+    cs = -1
+    kind = "mcp3008"
+    bits = 10
+    channels = nil
+    started = false
+    config = nil
+    queue = nil
+    conversions = nil
+
+    new(spec) {
+        this.cs = csOf(spec)
+        this.bits = core.num(spec.bits ?? 10)
+        this.channels = (spec.channels ?? []).map((x) => core.num(x))
+        this.conversions = []
+    }
+
+    fn begin() {
+        this.started = false
+        this.config = []
+        this.queue = nil
+    }
+
+    fn convert() {
+        const c = this.config
+        let sel = (c[1] << 2) | (c[2] << 1) | c[3]
+        if this.channels.len() <= 4 {
+            sel = sel & 3           // MCP3004 / MCP3204: D2 is a don't-care bit
+        }
+        const top = (1 << this.bits) - 1
+        let v = 0
+        if c[0] == 1 {
+            v = this.channels[sel]
+            this.conversions.push(`CH${sel}`)
+        } else {
+            const minus = sel ^ 1
+            v = this.channels[sel] - this.channels[minus]
+            if v < 0 {
+                v = 0
+            }
+            this.conversions.push(`CH${sel}-CH${minus}`)
+        }
+        if v > top {
+            v = top
+        }
+        let q = [1, 0]
+        let i = this.bits - 1
+        while i >= 0 {
+            q.push((v >> i) & 1)
+            i -= 1
+        }
+        for k in 1..this.bits {
+            q.push((v >> k) & 1)
+        }
+        this.queue = q
+    }
+
+    fn clock(din) {
+        if this.queue != nil {
+            if this.queue.len() > 0 {
+                return this.queue.shift()
+            }
+            return 0
+        }
+        if !this.started {
+            if din == 1 {
+                this.started = true
+            }
+            return 1
+        }
+        this.config.push(din)
+        if this.config.len() == 4 {
+            this.convert()
+        }
+        return 1
+    }
+
+    fn xfer(b) {
+        let r = 0
+        for i in 0..8 {
+            r = (r << 1) | this.clock((b >> (7 - i)) & 1)
+        }
+        return r
+    }
+
+    fn end() {
+    }
+
+    fn dump() {
+        return [`[mcp3008] conversions: ${this.conversions.join(" ")}`]
+    }
+}
+
+// MAX6675 (datasheet 19-2235): chip select low stops the conversion and the
+// 16 bits come out MSB first: D15 0, D14..D3 the temperature in 0.25 °C,
+// D2 high when the thermocouple is open, D1 0 (device ID), D0 three-state
+// (1 here). Chip select high starts a conversion, which takes up to 220 ms.
+// The datasheet does not say what a read before it has finished returns; the
+// model gives the result of the one before again and notes it in the log.
+struct Max6675 {
+    cs = -1
+    kind = "max6675"
+    values = nil
+    open = false
+    idx = -1          // the conversion whose result is in the output register
+    started = 0       // when the conversion in progress started
+    word = 0
+    pos = 0
+
+    new(spec) {
+        this.cs = csOf(spec)
+        this.values = (spec.quarters ?? [0]).map((x) => core.num(x))
+        this.open = spec.open == true
+    }
+
+    fn begin() {
+        if core.now() - this.started >= 220000 {
+            if this.idx < this.values.len() - 1 {
+                this.idx += 1
+            }
+        } else {
+            core.logDevice(`[max6675] read ${(core.now() - this.started) / 1000} ms after the conversion started: it had not finished`)
+        }
+        let v = 0
+        if this.idx >= 0 {
+            v = this.values[this.idx]
+        }
+        this.word = ((v & 0xFFF) << 3) | 1
+        if this.open {
+            this.word = this.word | 4
+        }
+        this.pos = 0
+    }
+
+    fn xfer(b) {
+        let r = 0
+        if this.pos == 0 {
+            r = (this.word >> 8) & 0xFF
+        } else if this.pos == 1 {
+            r = this.word & 0xFF
+        }
+        this.pos += 1
+        return r
+    }
+
+    fn end() {
+        this.started = core.now()
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+// MAX31855 (datasheet 19-5793): 32 bits, MSB first: D31..D18 the thermocouple
+// temperature (signed, 0.25 °C), D17 0, D16 fault, D15..D4 the internal
+// temperature (signed, 0.0625 °C), D3 0, D2 short to VCC, D1 short to GND,
+// D0 open circuit.
+struct Max31855 {
+    cs = -1
+    kind = "max31855"
+    word = 0
+    pos = 0
+
+    new(spec) {
+        this.cs = csOf(spec)
+        const tc = core.num(spec.tc ?? 0)
+        const internal = core.num(spec.internal ?? 0)
+        let w = ((tc & 0x3FFF) << 18) | ((internal & 0xFFF) << 4)
+        if spec.fault == "open" {
+            w = w | 0x10001
+        } else if spec.fault == "gnd" {
+            w = w | 0x10002
+        } else if spec.fault == "vcc" {
+            w = w | 0x10004
+        }
+        this.word = w
+    }
+
+    fn begin() {
+        this.pos = 0
+    }
+
+    fn xfer(b) {
+        let r = 0
+        if this.pos < 4 {
+            r = (this.word >> (24 - 8 * this.pos)) & 0xFF
+        }
+        this.pos += 1
+        return r
+    }
+
+    fn end() {
+    }
+
+    fn dump() {
+        return []
+    }
+}
+
+// nRF24L01+ (Nordic product specification 1.0), at register level.
+// SPI (§8.3): the first byte after CSN falls is a command and the chip
+// answers it with STATUS: R_REGISTER 000A AAAA, W_REGISTER 001A AAAA,
+// R_RX_PAYLOAD 0x61 (the payload leaves the FIFO when it has been read),
+// W_TX_PAYLOAD 0xA0, FLUSH_TX 0xE1, FLUSH_RX 0xE2, NOP 0xFF. Multi-byte
+// registers go least significant byte first.
+// Registers (§9.1) with their reset values and writable bits; STATUS bits
+// RX_DR / TX_DS / MAX_RT are cleared by writing 1; OBSERVE_TX, RPD and
+// FIFO_STATUS are read-only; bit 0 of RF_SETUP is obsolete and not kept.
+// Timing (§6.1.7, §5.2): no answer during the 100 ms power-on reset; 1.5 ms
+// from PWR_UP to standby; 130 µs from CE high to receiving; a CE pulse of at
+// least 10 µs sends the oldest packet of the TX FIFO.
+// Enhanced ShockBurst (§7): the packet is acknowledged when a peer has the
+// TX address, channel, data rate and payload size, the CRC is 2 bytes, the
+// addresses 5 bytes, and pipe 0 is enabled with the TX address (where the
+// acknowledgement arrives). Then TX_DS is set and the packet leaves the FIFO;
+// otherwise, after ARC retransmissions ARD apart, MAX_RT is set and the
+// packet stays, and nothing is sent while MAX_RT is set. ARC_CNT counts the
+// retransmissions of the last packet, PLOS_CNT the packets given up (up to
+// 15; a write to RF_CH resets it).
+// Not modelled: pipes 2..5, dynamic payloads, acknowledgement payloads,
+// REUSE_TX_PL, a transmission with CE held high, the IRQ pin, RPD (reads 0).
+// The times on the air are approximate: one attempt is the packet's bits at
+// the data rate; an acknowledgement is taken to arrive 250 µs after it.
+const NRF_RESET = [0x08, 0x3F, 0x03, 0x03, 0x03, 0x02, 0x0E, 0x0E, 0, 0, 0, 0, 0xC3, 0xC4, 0xC5, 0xC6, 0, 0, 0, 0, 0, 0, 0, 0x11, 0, 0, 0, 0, 0, 0]
+const NRF_MASK = [0x7F, 0x3F, 0x3F, 0x03, 0xFF, 0x7F, 0xBE, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0, 0, 0, 0, 0, 0x3F, 0x07]
+
+struct Nrf24 {
+    cs = -1
+    kind = "nrf24"
+    ce = -1
+    reg = nil
+    p0 = nil          // RX_ADDR_P0, RX_ADDR_P1 and TX_ADDR: 5 bytes, the least significant first
+    p1 = nil
+    txAddr = nil
+    txFifo = nil      // of payloads (lists of bytes), the oldest first
+    rxFifo = nil      // of { pipe, data }
+    plos = 0
+    arc = 0
+    ceHigh = false
+    ceUp = 0
+    pwrUpAt = -1      // when PWR_UP was set, -1 in power-down
+    rxFrom = -1       // from when the chip receives, -1 when it does not
+    busy = false      // a transmission is going on
+    peers = nil
+    lines = nil
+    sent = nil
+    got = nil
+    payload = nil
+    lastNop = -1
+    inReset = false
+    toldReset = false
+
+    new(spec) {
+        this.cs = csOf(spec)
+        this.reg = NRF_RESET.map((x) => x)
+        this.p0 = [0xE7, 0xE7, 0xE7, 0xE7, 0xE7]
+        this.p1 = [0xC2, 0xC2, 0xC2, 0xC2, 0xC2]
+        this.txAddr = [0xE7, 0xE7, 0xE7, 0xE7, 0xE7]
+        this.txFifo = []
+        this.rxFifo = []
+        this.lines = []
+        this.peers = []
+        for p in (spec.peers ?? []) {
+            this.peers.push({
+                address: p.address.upper(),
+                channel: core.num(p.channel ?? 76),
+                rate: core.num(p.rate ?? 1000),
+                size: core.num(p.size ?? 32),
+                lose: (p.lose ?? [0]).map((x) => core.num(x)),
+                count: 0,
+            })
+        }
+        for p in (spec.packets ?? []) {
+            core.at(core.num(p.at) * 1000, () => {
+                this.arrive(p)
+            })
+        }
+        if spec.ce != nil {
+            const ce = core.pinNumber(spec.ce)
+            this.ce = ce
+            core.onChange(ce, () => {
+                const high = core.level(ce) == true
+                if high == this.ceHigh {
+                    return
+                }
+                this.ceHigh = high
+                if high {
+                    this.ceUp = core.now()
+                    this.modes()
+                } else {
+                    this.modes()
+                    if (this.reg[0] & 0x03) == 0x02 {
+                        this.pulse()
+                    }
+                }
+            })
+        }
+    }
+
+    fn note(text) {
+        this.lines.push(`[nrf24] ${text}`)
+    }
+
+    // The data rate in kbit/s from RF_DR_LOW (bit 5) and RF_DR_HIGH (bit 3).
+    fn rate() {
+        if (this.reg[6] & 0x20) != 0 {
+            return 250
+        }
+        if (this.reg[6] & 0x08) != 0 {
+            return 2000
+        }
+        return 1000
+    }
+
+    // After a change of CONFIG or CE: power-up time and receive mode.
+    fn modes() {
+        const up = (this.reg[0] & 0x02) != 0
+        if !up {
+            this.pwrUpAt = -1
+        } else if this.pwrUpAt < 0 {
+            this.pwrUpAt = core.now()
+        }
+        if up && (this.reg[0] & 0x01) != 0 && this.ceHigh {
+            if this.rxFrom < 0 {
+                let start = core.now()
+                if this.pwrUpAt + 1500 > start {
+                    start = this.pwrUpAt + 1500
+                }
+                this.rxFrom = start + 130
+            }
+        } else {
+            this.rxFrom = -1
+        }
+    }
+
+    fn statusByte() {
+        let s = this.reg[7] & 0x70
+        if this.rxFifo.len() > 0 {
+            s = s | (this.rxFifo[0].pipe << 1)
+        } else {
+            s = s | 0x0E
+        }
+        if this.txFifo.len() >= 3 {
+            s = s | 0x01
+        }
+        return s
+    }
+
+    fn fifoStatus() {
+        let f = 0
+        if this.txFifo.len() >= 3 {
+            f = f | 0x20
+        }
+        if this.txFifo.len() == 0 {
+            f = f | 0x10
+        }
+        if this.rxFifo.len() >= 3 {
+            f = f | 0x02
+        }
+        if this.rxFifo.len() == 0 {
+            f = f | 0x01
+        }
+        return f
+    }
+
+    // Byte `i` of register `r`.
+    fn readReg(r, i) {
+        if r == 0x0A || r == 0x0B || r == 0x10 {
+            let a = this.txAddr
+            if r == 0x0A {
+                a = this.p0
+            } else if r == 0x0B {
+                a = this.p1
+            }
+            if i < 5 {
+                return a[i]
+            }
+            return 0
+        }
+        if i > 0 || r > 0x1D {
+            return 0
+        }
+        if r == 0x07 {
+            return this.statusByte()
+        }
+        if r == 0x08 {
+            return (this.plos << 4) | this.arc
+        }
+        if r == 0x17 {
+            return this.fifoStatus()
+        }
+        return this.reg[r]
+    }
+
+    fn writeReg(r, i, b) {
+        if i == 0 && r != 0x07 && (this.rxFrom >= 0 || this.busy) {
+            this.note(`W_REGISTER ${core.hex2(r)} while receiving or transmitting: only allowed in power-down and standby`)
+        }
+        if r == 0x0A || r == 0x0B || r == 0x10 {
+            let a = this.txAddr
+            if r == 0x0A {
+                a = this.p0
+            } else if r == 0x0B {
+                a = this.p1
+            }
+            if i < 5 {
+                a[i] = b
+            }
+            return
+        }
+        if i > 0 || r > 0x1D {
+            return
+        }
+        if r == 0x07 {
+            this.reg[7] = this.reg[7] & ~(b & 0x70)
+            return
+        }
+        if NRF_MASK[r] == 0 {
+            return
+        }
+        this.reg[r] = b & NRF_MASK[r]
+        if r == 0x05 {
+            this.plos = 0
+        }
+        if r == 0x00 {
+            this.modes()
+        }
+    }
+
+    // The peer that would acknowledge `data` sent now, or nil.
+    fn peerFor(data) {
+        const to = core.hexKey(this.txAddr)
+        const crc2 = (this.reg[0] & 0x04) != 0
+        const hearsAck = (this.reg[2] & 0x01) != 0 && core.hexKey(this.p0) == to
+        if !crc2 || this.reg[3] != 0x03 || !hearsAck {
+            return nil
+        }
+        return this.peers.find((p) => p.address == to && p.channel == this.reg[5] && p.rate == this.rate() && p.size == data.len())
+    }
+
+    // CE went low after a pulse, in standby as a transmitter.
+    fn pulse() {
+        const width = core.now() - this.ceUp
+        if width < 10 {
+            this.note(`CE pulse of ${width} us: too short to send (10 us)`)
+            return
+        }
+        if this.ceUp - this.pwrUpAt < 1500 {
+            this.note(`CE pulse ${this.ceUp - this.pwrUpAt} us after PWR_UP: not in standby yet (1.5 ms)`)
+            return
+        }
+        if (this.reg[7] & 0x10) != 0 {
+            this.note("CE pulse while MAX_RT is set: nothing is sent")
+            return
+        }
+        if this.txFifo.len() == 0 || this.busy {
+            this.note("CE pulse with nothing to send")
+            return
+        }
+        const data = this.txFifo[0]
+        const what = `sent to${core.hexList(this.txAddr)} on channel ${this.reg[5]} at ${this.rate()} kbit/s:${core.hexList(data)}`
+        // preamble, address, 9 control bits, payload, 2 CRC bytes
+        const air = ((1 + 5 + data.len() + 2) * 8 + 9) * 1000 / this.rate()
+        const start = this.ceUp + 130
+        this.arc = 0
+        this.busy = true
+        if (this.reg[1] & 0x01) == 0 {
+            core.at(start + air, () => {
+                this.busy = false
+                this.txFifo.shift()
+                this.reg[7] = this.reg[7] | 0x20
+                this.note(`${what} (no acknowledgement asked)`)
+            })
+            return
+        }
+        const tries = this.reg[4] & 0x0F
+        const gap = 250 * ((this.reg[4] >> 4) + 1)
+        let peer = this.peerFor(data)
+        let lost = tries + 1
+        if peer != nil {
+            let k = peer.count
+            if k >= peer.lose.len() {
+                k = peer.lose.len() - 1
+            }
+            lost = peer.lose[k]
+            peer.count += 1
+        }
+        if lost <= tries {
+            core.at(start + lost * (air + gap) + air + 250, () => {
+                this.busy = false
+                this.arc = lost
+                this.txFifo.shift()
+                this.reg[7] = this.reg[7] | 0x20
+                this.note(`${what} - acknowledged after ${lost} retransmissions`)
+            })
+        } else {
+            core.at(start + tries * (air + gap) + air + gap, () => {
+                this.busy = false
+                this.arc = tries
+                if this.plos < 15 {
+                    this.plos += 1
+                }
+                this.reg[7] = this.reg[7] | 0x10
+                this.note(`${what} - not acknowledged, ${tries} retransmissions`)
+            })
+        }
+    }
+
+    // A packet of the scenario is on the air now.
+    fn arrive(p) {
+        const to = p.to.upper()
+        const data = p.data.map((x) => core.num(x))
+        const what = `packet to ${to}:${core.hexList(data)}`
+        if this.rxFrom < 0 || core.now() < this.rxFrom {
+            this.note(`${what} - lost, the chip is not receiving`)
+            return
+        }
+        if core.num(p.channel ?? 76) != this.reg[5] || core.num(p.rate ?? 1000) != this.rate() {
+            this.note(`${what} - lost, another channel or data rate`)
+            return
+        }
+        let pipe = -1
+        if (this.reg[2] & 0x01) != 0 && core.hexKey(this.p0) == to {
+            pipe = 0
+        } else if (this.reg[2] & 0x02) != 0 && core.hexKey(this.p1) == to {
+            pipe = 1
+        }
+        if pipe < 0 || this.reg[3] != 0x03 {
+            this.note(`${what} - lost, no enabled pipe has that address`)
+            return
+        }
+        if data.len() != this.reg[0x11 + pipe] {
+            this.note(`${what} - lost, pipe ${pipe} takes ${this.reg[0x11 + pipe]} bytes`)
+            return
+        }
+        if this.rxFifo.len() >= 3 {
+            this.note(`${what} - lost, the RX FIFO is full`)
+            return
+        }
+        this.rxFifo.push({ pipe: pipe, data: data })
+        this.reg[7] = this.reg[7] | 0x40
+        this.note(`${what} - received on pipe ${pipe}`)
+    }
+
+    fn begin() {
+        this.sent = []
+        this.got = []
+        this.payload = []
+        this.inReset = core.now() < 100000
+    }
+
+    fn xfer(b) {
+        this.sent.push(b)
+        let r = 0
+        if !this.inReset {
+            const cmd = this.sent[0]
+            const i = this.sent.len() - 2
+            if i < 0 {
+                r = this.statusByte()
+            } else if cmd < 0x20 {
+                r = this.readReg(cmd, i)
+            } else if cmd < 0x40 {
+                this.writeReg(cmd & 0x1F, i, b)
+            } else if cmd == 0x61 {
+                if this.rxFifo.len() > 0 && i < this.rxFifo[0].data.len() {
+                    r = this.rxFifo[0].data[i]
+                }
+            } else if cmd == 0xA0 {
+                if i < 32 {
+                    this.payload.push(b)
+                }
+            }
+        }
+        this.got.push(r)
+        return r
+    }
+
+    fn end() {
+        if this.sent.len() == 0 {
+            return
+        }
+        if this.inReset {
+            if !this.toldReset {
+                this.toldReset = true
+                this.note(`command ${core.now() / 1000} ms after power-on: the chip is still in reset (100 ms)`)
+            }
+            return
+        }
+        const cmd = this.sent[0]
+        if cmd == 0x61 && this.sent.len() > 1 && this.rxFifo.len() > 0 {
+            this.rxFifo.shift()
+        } else if cmd == 0xA0 && this.payload.len() > 0 {
+            if this.txFifo.len() < 3 {
+                this.txFifo.push(this.payload)
+            } else {
+                this.note("W_TX_PAYLOAD with a full TX FIFO: dropped")
+            }
+        } else if cmd == 0xE1 {
+            this.txFifo = []
+        } else if cmd == 0xE2 {
+            this.rxFifo = []
+        }
+        if cmd == 0xFF && this.sent.len() == 1 {
+            if this.got[0] == this.lastNop {
+                return
+            }
+            this.lastNop = this.got[0]
+        } else {
+            this.lastNop = -1
+        }
+        this.lines.push(`[nrf24]${core.hexList(this.sent)} ->${core.hexList(this.got)}`)
+    }
+
+    fn dump() {
+        return this.lines
+    }
+}
+
+fn make(spec) {
+    if spec.kind == "nrf24" {
+        return new Nrf24(spec)
+    }
+    if spec.kind == "max7219" {
+        return new Max7219(spec)
+    }
+    if spec.kind == "hc595" {
+        return new Hc595(spec)
+    }
+    if spec.kind == "mcp3008" {
+        return new Mcp3008(spec)
+    }
+    if spec.kind == "max6675" {
+        return new Max6675(spec)
+    }
+    if spec.kind == "max31855" {
+        return new Max31855(spec)
+    }
+    if spec.kind == "stream" {
+        return new Stream(spec)
+    }
+    if spec.kind == "sink" {
+        return new Sink(spec)
+    }
+    panic(`unknown spi device '${spec.kind}'`)
+}
+
+let devices = []
+let quiet = []
+
+export fn load(scenario) {
+    for spec in (scenario.spi ?? []) {
+        const d = make(spec)
+        devices.push(d)
+        if spec.log == false {
+            quiet.push(d.cs)
+        }
+    }
+}
+
+// The device on chip select `cs` (-1: the one without a chip select), or nil.
+export fn device(cs) {
+    return devices.find((d) => d.cs == cs)
+}
+
+export fn logs(cs) {
+    return !quiet.contains(cs)
+}
+
+export fn pictures() {
+    let out = []
+    for d in devices {
+        for line in d.dump() {
+            out.push(line)
+        }
+    }
+    return out
+}

@@ -1,0 +1,28 @@
+// 52 - MCP4725 12-bit DAC: a voltage that rises in 16 steps and starts again.
+// Wiring: VDD to 3.3 V or 5 V (it is also the reference: the output is value / 4096 of it),
+// GND, SDA, SCL; the voltage is on OUT. Address 0x62 on Adafruit's board (0x63 with A0
+// high), 0x60 / 0x61 on others: example 13 shows what is on the bus.
+import mcu from "mcu"
+import mcp4725 from "mcu/drivers/mcp4725"
+
+const bus = mcu.i2c()
+if !mcp4725.begin(bus, 0x62) {
+    print("no MCP4725 at 0x62")
+}
+// the value the output has right after power-up, before any program runs
+// (to change it: mcp4725.writeEeprom(0), once - the EEPROM wears out)
+print("power-up value:", mcp4725.readEeprom())
+
+let value: u16 = 0                        // 0..4095 (4368 just before the wrap): two bytes of RAM
+loop {
+    if !mcp4725.write(value) {
+        print("write failed")
+    }
+    // with VDD = 3.3 V: value * 3300 / 4096 mV (4095 * 3300 fits an int)
+    print(value, "of 4095, about", value * 3300 / 4096, "mV")
+    value += 273                              // 15 steps of 273 reach 4095
+    if value > 4095 {
+        value = 0
+    }
+    mcu.delay(500ms)
+}

@@ -1,0 +1,22 @@
+// 05 — find out what a file is before converting it.
+//
+//   fogu examples/05-detect-format.fg
+//
+// supported()/formatOf() look only at the name (no I/O); detect() reads the
+// content, so it catches files with the wrong extension.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+for name in ["report.docx", "Slides.PPTM", "budget.xls", "notes.txt", "README.md"] {
+    print(name, "->", anydoc.formatOf(name), anydoc.supported(name))
+}
+
+// a .docx renamed to .bin is still recognized from its content
+const tmp = path.join(fs.tempDir(), "anydoc-05.bin")
+fs.copy("examples/data/report.docx", tmp)?
+print("by name:", anydoc.formatOf(tmp), "by content:", anydoc.detect(tmp)?)
+print(anydoc.convert(tmp)?.lines()[0])
+fs.remove(tmp)?
+
+print(len(anydoc.formats()), "extensions:", anydoc.formats().join(" "))

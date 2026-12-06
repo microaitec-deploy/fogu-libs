@@ -1,0 +1,22 @@
+// 10. Fade the LED with the chip's PWM timer: no toggling by hand, the main
+// loop only changes the duty cycle. The LED pin must have a timer output
+// (NUCLEO PA5, Pico GP25, ESP32 boards); on a Blue Pill (PC13) or an Uno (D13)
+// the build stops and lists the PWM pins, so wire an LED to one of those and
+// write its name instead of mcu.led().
+//
+//   fogu mcu run examples/10-hardware-pwm.fg --board pico
+
+import mcu from "mcu"
+
+const led = mcu.pwm(mcu.led(), { freq: 1000 })     // 1 kHz, duty 0
+
+loop {
+    for level in 0..101 {
+        led.duty(level)                            // percent
+        mcu.delayMs(10)
+    }
+    for level in 0..101 {
+        led.duty(100 - level)
+        mcu.delayMs(10)
+    }
+}

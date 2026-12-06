@@ -1,0 +1,73 @@
+import { test, expect } from "fogu:test"
+import {
+    band, bor, bxor, bnot, shl, shr, u8, u16, u32, toSigned, toUnsigned, bit, setBit, clearBit,
+    writeBit, toggleBit, field, setField, lowByte, highByte, word, reverseBits, popcount, rotl,
+    rotr, bcdToDec, decToBcd, hex, bin, pow2
+} from "../core/bits.fg"
+
+test("and / or / xor", () => {
+    expect(band(0xF0, 0x3C)).toBe(0x30)
+    expect(bor(0xF0, 0x3C)).toBe(0xFC)
+    expect(bxor(0xF0, 0x3C)).toBe(0xCC)
+    expect(band(0xDEADBEEF, 0xFFFF0000)).toBe(0xDEAD0000)
+    expect(bxor(0xFFFFFFFF, 0x12345678)).toBe(0xEDCBA987)
+    expect(bor(0, 0)).toBe(0)
+    expect(band(255, 0)).toBe(0)
+})
+
+test("shifts, masks and complement", () => {
+    expect(shl(1, 7)).toBe(128)
+    expect(shr(0x1234, 8)).toBe(0x12)
+    expect(u8(0x1FF)).toBe(0xFF)
+    expect(u8(-1)).toBe(255)
+    expect(u16(-2)).toBe(0xFFFE)
+    expect(u32(0x1FFFFFFFF)).toBe(0xFFFFFFFF)
+    expect(bnot(0x0F)).toBe(0xF0)
+    expect(bnot(0, 16)).toBe(0xFFFF)
+    expect(pow2(10)).toBe(1024)
+})
+
+test("two's complement", () => {
+    expect(toSigned(0xFF, 8)).toBe(-1)
+    expect(toSigned(0x7F, 8)).toBe(127)
+    expect(toSigned(0x8000, 16)).toBe(-32768)
+    expect(toUnsigned(-1, 16)).toBe(0xFFFF)
+    expect(toSigned(toUnsigned(-1234, 16), 16)).toBe(-1234)
+})
+
+test("single bits and fields", () => {
+    expect(bit(0x80, 7)).toBe(true)
+    expect(bit(0x80, 6)).toBe(false)
+    expect(setBit(0, 3)).toBe(8)
+    expect(setBit(8, 3)).toBe(8)
+    expect(clearBit(0xFF, 0)).toBe(0xFE)
+    expect(writeBit(0, 1, true)).toBe(2)
+    expect(writeBit(2, 1, false)).toBe(0)
+    expect(toggleBit(5, 0)).toBe(4)
+    expect(field(0xB4, 2, 3)).toBe(5)
+    expect(setField(0xFF, 2, 3, 0)).toBe(0xE3)
+    expect(setField(0x00, 4, 4, 0xA)).toBe(0xA0)
+})
+
+test("bytes, words, rotations", () => {
+    expect(lowByte(0x1234)).toBe(0x34)
+    expect(highByte(0x1234)).toBe(0x12)
+    expect(word(0x12, 0x34)).toBe(0x1234)
+    expect(reverseBits(0x01)).toBe(0x80)
+    expect(reverseBits(0x1, 16)).toBe(0x8000)
+    expect(popcount(0xFF)).toBe(8)
+    expect(popcount(0x101)).toBe(2)
+    expect(rotl(0x81, 1)).toBe(0x03)
+    expect(rotr(0x03, 1)).toBe(0x81)
+})
+
+test("bcd and text", () => {
+    expect(bcdToDec(0x59)).toBe(59)
+    expect(decToBcd(59)).toBe(0x59)
+    expect(hex(255)).toBe("ff")
+    expect(hex(5)).toBe("05")
+    expect(hex(0x1234, 4)).toBe("1234")
+    expect(hex(0)).toBe("00")
+    expect(bin(5)).toBe("00000101")
+    expect(bin(5, 3)).toBe("101")
+})

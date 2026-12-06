@@ -1,0 +1,55 @@
+## sample.csv (csv)
+| name | qty | price |
+| --- | --- | --- |
+| Apples | 3 | 1.25 |
+| Pears | 10 | 0.80 |
+
+## sample.docx (docx)
+# Quarterly report
+
+Sales grew **12%** this quarter.
+
+| Region | Total |
+| --- | --- |
+| North | 120 |
+
+green dot
+
+## sample.epub (epub)
+# Sample book
+
+# Chapter one
+
+It was a *dark* and stormy night.
+
+## sample.odt (odt)
+# Hello from ODT
+
+An OpenDocument paragraph.
+
+- first item
+- second item
+
+## sample.pdf (pdf)
+Hello PDF A second line of text.
+
+## sample.pptx (pptx)
+## Slide one
+
+The first point
+
+## Slide two
+
+The second point
+
+## sample.rtf (rtf)
+Plain text and **bold** and *italic*.
+
+Second paragraph.
+
+## sample.xlsx (excel)
+| Fruit | Count |
+| --- | --- |
+| Apples | 3 |
+| Pears | 10 |
+

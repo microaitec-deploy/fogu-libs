@@ -1,0 +1,102 @@
+
+// 22. Hardware timers, as a self-test: a 1 ms timer whose handler runs inside
+// the interrupt (`immediate: true`) measures its own jitter with micros() while
+// the main program waits and then spins; a one-shot timer; cancel and restart;
+// a normal timer (its handler runs at delay / poll points, never inside a
+// busy loop); mcu.delayMicros and mcu.elapsed. Prints `ok …` / `FAIL …` lines,
+// the measured numbers, and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/22-timers.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+// 1. a 1 ms timer inside the interrupt: count and jitter
+let ticks = 0
+let last = 0
+let minGap = 1000000
+let maxGap = 0
+const fast = mcu.timer(1ms, () => {
+    const now = mcu.micros()
+    if last != 0 {
+        const gap = now - last
+        if gap < minGap { minGap = gap }
+        if gap > maxGap { maxGap = gap }
+    }
+    last = now
+    ticks += 1
+}, { immediate: true })
+
+mcu.delay(500ms)                        // the main program waits (idle)
+const afterWait = ticks
+const spinStart = mcu.millis()
+let spins = 0
+while mcu.millis() - spinStart < 500 {   // the main program is busy (no poll)
+    spins += 1
+}
+fast.cancel()
+print(`1 ms timer: ${ticks} ticks in 1 s (${afterWait} while waiting, ${ticks - afterWait} while spinning), gaps ${minGap}..${maxGap} us`)
+check(`1 ms timer: ${ticks} ticks in 1 s`, ticks >= 950 && ticks <= 1050)
+check(`jitter ${minGap}..${maxGap} us`, maxGap - 1000 <= 250 && 1000 - minGap <= 250)
+check(`ran while busy: ${ticks - afterWait}`, ticks - afterWait >= 450)
+
+// 2. cancel holds it, restart resumes it
+const held = ticks
+mcu.delay(100ms)
+check(`cancel holds at ${held}`, ticks == held)
+fast.restart()
+mcu.delay(100ms)
+fast.cancel()
+check(`restart: ${ticks - held} in 100 ms`, ticks - held >= 90 && ticks - held <= 110)
+
+// 3. a one-shot timer fires once, on time
+let shotAt = 0
+const t0 = mcu.micros()
+const shot = mcu.timer(50ms, () => { shotAt = mcu.micros() }, { oneShot: true, immediate: true })
+mcu.delay(200ms)
+check(`one-shot fired ${shot.count()}x`, shot.count() == 1)
+check(`one-shot at ${(shotAt - t0) / 1000} ms`, shotAt - t0 >= 49000 && shotAt - t0 <= 52000)
+check("one-shot stopped", !shot.running())
+
+// 4. a normal timer runs at poll points: inside every wait (delay, delayMicros),
+//    at each turn of a loop (so a spinning `while` still lets it run) and
+//    after the top-level code has finished; never inside a long computation
+let slow = 0
+const normal = mcu.timer(10ms, () => { slow += 1 })
+mcu.delay(105ms)
+const slowAfterWait = slow
+const busy = mcu.millis()
+while mcu.millis() - busy < 300 { }
+const slowAfterLoop = slow
+mcu.delayMicros(300000)
+const slowAfterLong = slow
+mcu.delay(1ms)
+const slowAfterPoll = slow
+normal.cancel()
+print(`10 ms normal timer: ${slowAfterWait} in 105 ms waiting, ${slowAfterLoop - slowAfterWait} during a 300 ms while loop, ${slowAfterLong - slowAfterLoop} during delayMicros(300000), ${slowAfterPoll - slowAfterLong} at the next poll`)
+check(`normal: ${slowAfterWait} in 105 ms`, slowAfterWait >= 9 && slowAfterWait <= 11)
+check(`normal in loop: ${slowAfterLoop - slowAfterWait}`, slowAfterLoop - slowAfterWait >= 25)
+check(`normal in delayMicros: ${slowAfterLong - slowAfterLoop}`, slowAfterLong - slowAfterLoop >= 25)
+check(`no burst: ${slowAfterPoll - slowAfterLong}`, slowAfterPoll - slowAfterLong <= 2)
+
+// 5. microsecond waits and elapsed
+const u0 = mcu.micros()
+mcu.delayMicros(500)
+const dt = mcu.micros() - u0
+check(`delayMicros 500: ${dt} us`, dt >= 480 && dt <= 700)
+const m0 = mcu.millis()
+mcu.delay(20ms)
+check(`elapsed ${mcu.elapsed(m0)} ms`, mcu.elapsed(m0) >= 19 && mcu.elapsed(m0) <= 22)
+
+print(`done: ${passed} ok, ${failed} failed`)

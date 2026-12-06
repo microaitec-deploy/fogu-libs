@@ -1,0 +1,177 @@
+// robotics/filters/ema — first-order recursive filters: exponential moving
+// average, RC low-pass and high-pass with a cutoff frequency, and the small
+// signal conditioners that go with them (slew limiter, hysteresis, derivative).
+//
+//   import { LowPass, Ema } from "robotics/filters/ema"
+//   let lp = new LowPass(5.0)                  // 5 Hz cutoff
+//   const y = lp.update(sample, 0.01)            // dt in seconds
+
+import { PI } from "../math/trig.fg"
+
+// y += alpha * (x - y), 0 < alpha <= 1 (1 = no filtering).
+export struct Ema {
+    alpha = 0.1
+    y = 0.0
+    primed = false
+
+    new(alpha: float = 0.1) {
+        if alpha <= 0.0 || alpha > 1.0 { panic("Ema: alpha must be in (0, 1]") }
+        this.alpha = alpha
+    }
+
+    update(x): float {
+        if !this.primed {
+            this.y = float(x)
+            this.primed = true
+            return this.y
+        }
+        this.y += this.alpha * (x - this.y)
+        return this.y
+    }
+
+    value(): float { return this.y }
+
+    reset() {
+        this.primed = false
+        this.y = 0.0
+    }
+}
+
+// The EMA alpha of an RC filter with cutoff `hz` sampled every `dt` seconds.
+export fn alphaFor(hz: float, dt: float): float {
+    const rc = 1.0 / (2.0 * PI * hz)
+    return dt / (rc + dt)
+}
+
+// First-order (RC) low-pass with a cutoff frequency; `dt` may vary per sample.
+export struct LowPass {
+    cutoff = 1.0
+    y = 0.0
+    primed = false
+
+    new(cutoffHz: float) {
+        this.cutoff = cutoffHz
+    }
+
+    update(x, dt: float): float {
+        if !this.primed {
+            this.y = float(x)
+            this.primed = true
+            return this.y
+        }
+        this.y += alphaFor(this.cutoff, dt) * (x - this.y)
+        return this.y
+    }
+
+    value(): float { return this.y }
+
+    reset() {
+        this.primed = false
+    }
+}
+
+// First-order (RC) high-pass: removes DC and slow drift.
+export struct HighPass {
+    cutoff = 1.0
+    y = 0.0
+    lastX = 0.0
+    primed = false
+
+    new(cutoffHz: float) {
+        this.cutoff = cutoffHz
+    }
+
+    update(x, dt: float): float {
+        const v = float(x)
+        if !this.primed {
+            this.lastX = v
+            this.y = 0.0
+            this.primed = true
+            return 0.0
+        }
+        const rc = 1.0 / (2.0 * PI * this.cutoff)
+        const a = rc / (rc + dt)
+        this.y = a * (this.y + v - this.lastX)
+        this.lastX = v
+        return this.y
+    }
+
+    value(): float { return this.y }
+
+    reset() {
+        this.primed = false
+    }
+}
+
+// Limits how fast a value may change (units per second).
+export struct SlewLimiter {
+    rate = 1.0
+    y = 0.0
+    primed = false
+
+    new(ratePerSecond: float, initial = nil) {
+        this.rate = ratePerSecond
+        if initial != nil {
+            this.y = float(initial)
+            this.primed = true
+        }
+    }
+
+    update(target, dt: float): float {
+        if !this.primed {
+            this.y = float(target)
+            this.primed = true
+            return this.y
+        }
+        const step = this.rate * dt
+        const d = target - this.y
+        if d > step {
+            this.y += step
+        } else if d < -step {
+            this.y -= step
+        } else {
+            this.y = float(target)
+        }
+        return this.y
+    }
+}
+
+// Schmitt trigger: on above `high`, off below `low`.
+export struct Hysteresis {
+    low = 0.0
+    high = 1.0
+    state = false
+
+    new(low: float, high: float, initial: bool = false) {
+        this.low = low
+        this.high = high
+        this.state = initial
+    }
+
+    update(x): bool {
+        if x >= this.high {
+            this.state = true
+        } else if x <= this.low {
+            this.state = false
+        }
+        return this.state
+    }
+}
+
+// Rate of change per second between consecutive samples.
+export struct Derivative {
+    last = 0.0
+    primed = false
+
+    update(x, dt: float): float {
+        const v = float(x)
+        if !this.primed {
+            this.last = v
+            this.primed = true
+            return 0.0
+        }
+        const d = (v - this.last) / dt
+        this.last = v
+        return d
+    }
+}

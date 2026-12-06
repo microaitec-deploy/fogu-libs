@@ -1,0 +1,79 @@
+import { test, expect } from "fogu:test"
+import fs from "fogu:fs"
+import {
+    W1Bus, decodeScratchpad, validRom, romToId, conversionTimeMs, configByte, FAMILY_DS18S20
+} from "../sensors/ds18b20.fg"
+
+// Scratchpads: temperature words from table 1 of the DS18B20 datasheet,
+// CRC bytes computed independently (Dallas CRC-8).
+test("scratchpad decoding", (): error => {
+    const a = decodeScratchpad([0x91, 0x01, 0x4B, 0x46, 0x7F, 0xFF, 0x0F, 0x10, 0x25])?
+    expect(a.temperature).toBeCloseTo(25.0625)
+    expect([a.resolution, a.th, a.tl]).toEqual([12, 75, 70])
+    const b = decodeScratchpad([0x5E, 0xFF, 0x4B, 0x46, 0x7F, 0xFF, 0x02, 0x10, 0xB6])?
+    expect(b.temperature).toBeCloseTo(-10.125)
+    const c = decodeScratchpad(bytes([0x50, 0x05, 0x4B, 0x46, 0x7F, 0xFF, 0x0C, 0x10, 0x1C]))?
+    expect(c.temperature).toBeCloseTo(85.0)
+    return nil
+})
+
+test("lower resolutions ignore the undefined bits", (): error => {
+    // raw 0x0197 = 25.4375 C at 12 bits; config 0x1F = 9 bits -> 25.0 C
+    const m = decodeScratchpad([0x97, 0x01, 0x4B, 0x46, 0x1F, 0xFF, 0x09, 0x10, 0x8C])?
+    expect(m.resolution).toBe(9)
+    expect(m.temperature).toBeCloseTo(25.0)
+    return nil
+})
+
+test("DS18S20 layout", (): error => {
+    // raw 0x0032 (25.0 C in 0.5 C steps), COUNT_REMAIN 12, COUNT_PER_C 16
+    const m = decodeScratchpad([0x32, 0x00, 0x4B, 0x46, 0xFF, 0xFF, 0x0C, 0x10, 0x6B], FAMILY_DS18S20)?
+    expect(m.temperature).toBeCloseTo(25.0)
+    expect(m.resolution).toBe(9)
+    return nil
+})
+
+test("CRC and helpers", () => {
+    const [_, err] = decodeScratchpad([0x91, 0x01, 0x4B, 0x46, 0x7F, 0xFF, 0x0F, 0x10, 0x00])
+    expect(err.message).toBe("ds18b20: scratchpad CRC mismatch")
+    const [_2, err2] = decodeScratchpad([1, 2])
+    expect(err2).toBeError()
+    // ROM code of Maxim application note 27
+    expect(validRom([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xA2])).toBe(true)
+    expect(validRom([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xA3])).toBe(false)
+    expect(romToId([0x28, 0xFF, 0x64, 0x1E, 0x0F, 0x8D, 0x02, 0x2E])).toBe("28-028d0f1e64ff")
+    expect(conversionTimeMs(9)).toBe(94)
+    expect(conversionTimeMs(12)).toBe(750)
+    expect(configByte(9)).toBe(0x1F)
+    expect(configByte(12)).toBe(0x7F)
+})
+
+test("W1Bus reads the kernel's w1_slave files", (): error => {
+    const root = fs.tempDir() + "/robotics-w1.tmp.d"
+    fs.removeAll(root)
+    fs.mkdir(root + "/28-0000075a2c11")?
+    fs.mkdir(root + "/28-0000075b9f02")?
+    fs.mkdir(root + "/28-00000badc0de")?
+    fs.mkdir(root + "/w1_bus_master1")?
+    fs.writeText(root + "/28-0000075a2c11/w1_slave", "72 01 4b 46 7f ff 0e 10 57 : crc=57 YES\n72 01 4b 46 7f ff 0e 10 57 t=23125\n")?
+    fs.writeText(root + "/28-0000075b9f02/w1_slave", "5e ff 4b 46 7f ff 02 10 b6 : crc=b6 YES\n5e ff 4b 46 7f ff 02 10 b6 t=-10125\n")?
+    fs.writeText(root + "/28-00000badc0de/w1_slave", "ff ff ff ff ff ff ff ff ff : crc=c9 NO\nff ff ff ff ff ff ff ff ff t=-62\n")?
+
+    let w1 = new W1Bus(root)
+    expect(w1.list()?).toEqual(["28-0000075a2c11", "28-0000075b9f02", "28-00000badc0de"])
+    expect(w1.read("28-0000075a2c11")?).toBeCloseTo(23.125)
+    expect(w1.read("28-0000075b9f02")?).toBeCloseTo(-10.125)
+    const [_, err] = w1.read("28-00000badc0de")
+    expect(err.message).toBe("ds18b20: CRC check failed for 28-00000badc0de")
+    const [_2, missing] = w1.read("28-ffffffffffff")
+    expect(missing).toBeError()
+    // the scratchpad bytes of the file decode to the same temperature
+    const pad = w1.scratchpad("28-0000075a2c11")?
+    const m = decodeScratchpad(pad)?
+    expect(m.temperature).toBeCloseTo(23.125)
+    expect(w1.readAll()?).toEqual({ "28-0000075a2c11": 23.125, "28-0000075b9f02": -10.125 })
+    fs.removeAll(root)?
+    const [_3, gone] = new W1Bus(root).list()
+    expect(gone).toBeError()
+    return nil
+})

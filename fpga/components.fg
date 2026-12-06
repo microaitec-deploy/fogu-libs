@@ -1,0 +1,823 @@
+// fpga/components — ready-made modules built with hdl.fg.
+//
+//   import { uartTx, counter } from "fpga/components"
+//
+//   const tx = uartTx({ clkHz: 12000000, baud: 115200 })
+//   top.instance(tx, "u_tx", { clk: clk, rst: rst, data: byte, valid: send, ready: ready, tx: txPin })
+//
+// Every function returns a new Module. Options are a map; a wrong option is
+// recorded in the module and reported by check(), emit() and simulate().
+// The default module name includes the options that change the hardware, so
+// two different configurations can live in one design; `name` overrides it.
+// All resets are synchronous and active high. All modules use the rising
+// edge of `clk`.
+
+import { Module, mux, cat, lit, clog2, bitsFor } from "./hdl.fg"
+
+fn options(m, opts, defaults) {
+    const o = opts ?? {}
+    if typeof(o) != "map" {
+        m.errors.push("the options must be a map")
+        return defaults
+    }
+    for key in o.keys() {
+        if key != "name" && defaults[key] == nil { m.errors.push(`unknown option '${key}'`) }
+    }
+    return defaults.merge(o)
+}
+
+fn named(opts, fallback) {
+    if typeof(opts) == "map" && typeof(opts["name"]) == "str" { return opts["name"] }
+    return fallback
+}
+
+fn wantInt(m, o, key, lo, hi) {
+    const v = o[key]
+    if typeof(v) != "int" || v < lo || v > hi {
+        m.errors.push(`option ${key} = ${v} must be an int in ${lo}..${hi}`)
+        return lo
+    }
+    return v
+}
+
+// Up counter. Counts 0..max while `en` is 1; `wrap` is 1 in the cycle the
+// count is at `max` and enabled (the next value is 0).
+//   options: width (8), max (2^width - 1)
+//   ports:   clk rst en -> count[width] wrap
+export fn counter(opts = nil) {
+    const width0 = match typeof(opts) == "map" && typeof(opts["width"]) == "int" { true => opts["width"], false => 8 }
+    const max0 = match typeof(opts) == "map" && opts["max"] != nil { true => opts["max"], false => -1 }
+    let m = new Module(named(opts, match max0 == -1 { true => `counter_w${width0}`, false => `counter_w${width0}_max${max0}` }))
+    const o = options(m, opts, { width: 8, max: -1 })
+    const width = wantInt(m, o, "width", 1, 32)
+    const max = match o.max == -1 { true => (1 << width) - 1, false => wantInt(m, o, "max", 1, (1 << width) - 1) }
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const en = m.input("en")
+    const count = m.outputReg("count", width)
+    const wrap = m.output("wrap")
+    const atMax = count.eq(max)
+    m.assign(wrap, en.and(atMax))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(en, fn(c) {
+            c.set(count, mux(atMax, lit(0, width), count.add(1)))
+        })
+    })
+    return m
+}
+
+// Shift register with parallel load. MSB first by default: each enabled
+// cycle `q` moves left, `din` enters at bit 0 and `dout` is the top bit.
+// With lsbFirst it moves right, `din` enters at the top and `dout` is bit 0.
+// `load` has priority over `en`.
+//   options: width (8), lsbFirst (false)
+//   ports:   clk rst en din load data[width] -> q[width] dout
+export fn shiftRegister(opts = nil) {
+    const width0 = match typeof(opts) == "map" && typeof(opts["width"]) == "int" { true => opts["width"], false => 8 }
+    const lsb0 = typeof(opts) == "map" && opts["lsbFirst"] == true
+    let m = new Module(named(opts, match lsb0 { true => `shift_register_w${width0}_lsb`, false => `shift_register_w${width0}` }))
+    const o = options(m, opts, { width: 8, lsbFirst: false })
+    const width = wantInt(m, o, "width", 2, 32)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const en = m.input("en")
+    const din = m.input("din")
+    const load = m.input("load")
+    const data = m.input("data", width)
+    const q = m.outputReg("q", width)
+    const dout = m.output("dout")
+    if o.lsbFirst == true {
+        m.assign(dout, q.bit(0))
+    } else {
+        m.assign(dout, q.bit(width - 1))
+    }
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(load, fn(c) {
+            c.set(q, data)
+        }).elif(en, fn(c) {
+            if o.lsbFirst == true {
+                c.set(q, cat(din, q.slice(width - 1, 1)))
+            } else {
+                c.set(q, cat(q.slice(width - 2, 0), din))
+            }
+        })
+    })
+    return m
+}
+
+// Brings an asynchronous signal into the clock domain through a chain of
+// flip-flops. `dout` is `din` delayed by `stages` clock edges.
+//   options: width (1), stages (2)
+//   ports:   clk din[width] -> dout[width]
+export fn synchronizer(opts = nil) {
+    const width0 = match typeof(opts) == "map" && typeof(opts["width"]) == "int" { true => opts["width"], false => 1 }
+    const stages0 = match typeof(opts) == "map" && typeof(opts["stages"]) == "int" { true => opts["stages"], false => 2 }
+    let m = new Module(named(opts, `synchronizer_w${width0}_s${stages0}`))
+    const o = options(m, opts, { width: 1, stages: 2 })
+    const width = wantInt(m, o, "width", 1, 32)
+    const stages = wantInt(m, o, "stages", 2, 8)
+    const clk = m.input("clk")
+    const din = m.input("din", width)
+    const dout = m.output("dout", width)
+    let ffs = []
+    for i in 0..stages { ffs.push(m.reg(`stage${i}`, width)) }
+    m.assign(dout, ffs[stages - 1])
+    m.sync(clk, fn(b) {
+        b.set(ffs[0], din)
+        for i in 1..stages { b.set(ffs[i], ffs[i - 1]) }
+    })
+    return m
+}
+
+// One-cycle pulses on the edges of a signal that is already synchronous.
+//   ports: clk rst din -> rise fall change
+export fn edgeDetector(opts = nil) {
+    let m = new Module(named(opts, "edge_detector"))
+    options(m, opts, {})
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const din = m.input("din")
+    const rise = m.output("rise")
+    const fall = m.output("fall")
+    const change = m.output("change")
+    const prev = m.reg("prev")
+    m.assign(rise, din.and(prev.not()))
+    m.assign(fall, din.not().and(prev))
+    m.assign(change, din.xor(prev))
+    m.sync(clk, { reset: rst }, fn(b) { b.set(prev, din) })
+    return m
+}
+
+// Debounces a button or switch. `din` goes through two flip-flops; `dout`
+// follows it once it has held the new level for `ticks` clock cycles.
+//   options: ticks (16)
+//   ports:   clk rst din -> dout
+export fn debouncer(opts = nil) {
+    const ticks0 = match typeof(opts) == "map" && typeof(opts["ticks"]) == "int" { true => opts["ticks"], false => 16 }
+    let m = new Module(named(opts, `debouncer_t${ticks0}`))
+    const o = options(m, opts, { ticks: 16 })
+    const ticks = wantInt(m, o, "ticks", 2, 1 << 30)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const din = m.input("din")
+    const dout = m.outputReg("dout")
+    const meta = m.reg("meta")
+    const level = m.reg("level")
+    const width = bitsFor(ticks - 1)
+    const count = m.reg("count", width)
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(meta, din)
+        b.set(level, meta)
+        b.when(level.eq(dout), fn(c) {
+            c.set(count, 0)
+        }).elif(count.eq(ticks - 1), fn(c) {
+            c.set(dout, level)
+            c.set(count, 0)
+        }).otherwise(fn(c) {
+            c.set(count, count.add(1))
+        })
+    })
+    return m
+}
+
+// Pulse width modulation. A free-running counter of `width` bits; `out` is
+// 1 while the counter is below `duty`, so duty 0 is always off and the
+// largest duty is on for all but one count of the period.
+//   options: width (8)
+//   ports:   clk rst duty[width] -> out
+export fn pwm(opts = nil) {
+    const width0 = match typeof(opts) == "map" && typeof(opts["width"]) == "int" { true => opts["width"], false => 8 }
+    let m = new Module(named(opts, `pwm_w${width0}`))
+    const o = options(m, opts, { width: 8 })
+    const width = wantInt(m, o, "width", 1, 32)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const duty = m.input("duty", width)
+    const out = m.output("out")
+    const count = m.reg("count", width)
+    m.assign(out, count.lt(duty))
+    m.sync(clk, { reset: rst }, fn(b) { b.set(count, count.add(1)) })
+    return m
+}
+
+// Divides the clock by `div`. `tick` is 1 for one cycle in every `div`: use
+// it as a clock enable, which keeps the design in one clock domain.
+// `clk_out` is a slower square wave from a register (low for the first
+// div/2 cycles of each period).
+//   options: div (2)
+//   ports:   clk rst -> tick clk_out
+export fn clockDivider(opts = nil) {
+    const div0 = match typeof(opts) == "map" && typeof(opts["div"]) == "int" { true => opts["div"], false => 2 }
+    let m = new Module(named(opts, `clock_divider_d${div0}`))
+    const o = options(m, opts, { div: 2 })
+    const div = wantInt(m, o, "div", 2, 1 << 30)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const tick = m.output("tick")
+    const out = m.outputReg("clk_out")
+    const count = m.reg("count", bitsFor(div - 1))
+    m.assign(tick, count.eq(div - 1))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(count.eq(div - 1), fn(c) {
+            c.set(count, 0)
+            c.set(out, 0)
+        }).otherwise(fn(c) {
+            c.set(count, count.add(1))
+            c.when(count.eq(div / 2 - 1), fn(d) { d.set(out, 1) })
+        })
+    })
+    return m
+}
+
+fn uartDivisor(m, o) {
+    const clkHz = o["clkHz"]
+    const baud = o["baud"]
+    if typeof(clkHz) != "int" || typeof(baud) != "int" || baud < 1 || clkHz < baud * 4 {
+        m.errors.push(`clkHz = ${clkHz} and baud = ${baud} must be ints with clkHz at least 4 times baud`)
+        return 4
+    }
+    return (clkHz + baud / 2) / baud
+}
+
+fn uartName(opts, base) {
+    if typeof(opts) == "map" && typeof(opts["clkHz"]) == "int" && typeof(opts["baud"]) == "int" {
+        return named(opts, `${base}_${opts["clkHz"]}_${opts["baud"]}`)
+    }
+    return named(opts, base)
+}
+
+// UART transmitter, 8 data bits, no parity, 1 stop bit, LSB first. Put a
+// byte on `data` and hold `valid` at 1 while `ready` is 1; the byte is taken
+// in that cycle. Each bit lasts round(clkHz / baud) clock cycles.
+//   options: clkHz (12000000), baud (115200)
+//   ports:   clk rst data[8] valid -> ready tx
+export fn uartTx(opts = nil) {
+    let m = new Module(uartName(opts, "uart_tx"))
+    const o = options(m, opts, { clkHz: 12000000, baud: 115200 })
+    const div = uartDivisor(m, o)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const data = m.input("data", 8)
+    const valid = m.input("valid")
+    const ready = m.output("ready")
+    const tx = m.outputReg("tx", 1, { init: 1 })
+    const st = m.fsm("state", ["IDLE", "START", "DATA", "STOP"])
+    const count = m.reg("count", bitsFor(div - 1))
+    const shift = m.reg("shift", 8)
+    const index = m.reg("index", 3)
+    const bitEnd = count.eq(div - 1)
+    m.assign(ready, st.is("IDLE"))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(count, mux(bitEnd, lit(0, count.width), count.add(1)))
+        st.cases(b, {
+            IDLE: fn(c) {
+                c.set(count, 0)
+                c.when(valid, fn(d) {
+                    d.set(shift, data)
+                    d.set(tx, 0)
+                    st.goto(d, "START")
+                })
+            },
+            START: fn(c) {
+                c.when(bitEnd, fn(d) {
+                    d.set(tx, shift.bit(0))
+                    d.set(shift, shift.shr(1))
+                    d.set(index, 0)
+                    st.goto(d, "DATA")
+                })
+            },
+            DATA: fn(c) {
+                c.when(bitEnd, fn(d) {
+                    d.when(index.eq(7), fn(e) {
+                        e.set(tx, 1)
+                        st.goto(e, "STOP")
+                    }).otherwise(fn(e) {
+                        e.set(tx, shift.bit(0))
+                        e.set(shift, shift.shr(1))
+                        e.set(index, index.add(1))
+                    })
+                })
+            },
+            STOP: fn(c) {
+                c.when(bitEnd, fn(d) { st.goto(d, "IDLE") })
+            },
+        })
+    })
+    return m
+}
+
+// UART receiver, 8N1. `rx` goes through two flip-flops, the start bit is
+// checked at its middle and every bit is sampled at its middle. `valid` is 1
+// for one cycle when `data` holds a new byte; `frame_error` is 1 for one
+// cycle when the stop bit was 0 (the byte is dropped).
+//   options: clkHz (12000000), baud (115200)
+//   ports:   clk rst rx -> data[8] valid frame_error
+export fn uartRx(opts = nil) {
+    let m = new Module(uartName(opts, "uart_rx"))
+    const o = options(m, opts, { clkHz: 12000000, baud: 115200 })
+    const div = uartDivisor(m, o)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const rx = m.input("rx")
+    const data = m.outputReg("data", 8)
+    const valid = m.outputReg("valid")
+    const frameError = m.outputReg("frame_error")
+    const meta = m.reg("meta", 1, { init: 1 })
+    const line = m.reg("line", 1, { init: 1 })
+    const st = m.fsm("state", ["IDLE", "START", "DATA", "STOP"])
+    const count = m.reg("count", bitsFor(div - 1))
+    const shift = m.reg("shift", 8)
+    const index = m.reg("index", 3)
+    const bitEnd = count.eq(div - 1)
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(meta, rx)
+        b.set(line, meta)
+        b.set(valid, 0)
+        b.set(frameError, 0)
+        b.set(count, mux(bitEnd, lit(0, count.width), count.add(1)))
+        st.cases(b, {
+            IDLE: fn(c) {
+                c.set(count, 0)
+                c.when(line.not(), fn(d) { st.goto(d, "START") })
+            },
+            START: fn(c) {
+                c.when(count.eq(div / 2 - 1), fn(d) {
+                    d.set(count, 0)
+                    d.set(index, 0)
+                    d.when(line, fn(e) {
+                        st.goto(e, "IDLE")
+                    }).otherwise(fn(e) {
+                        st.goto(e, "DATA")
+                    })
+                })
+            },
+            DATA: fn(c) {
+                c.when(bitEnd, fn(d) {
+                    d.set(shift, cat(line, shift.slice(7, 1)))
+                    d.set(index, index.add(1))
+                    d.when(index.eq(7), fn(e) { st.goto(e, "STOP") })
+                })
+            },
+            STOP: fn(c) {
+                c.when(bitEnd, fn(d) {
+                    d.when(line, fn(e) {
+                        e.set(data, shift)
+                        e.set(valid, 1)
+                    }).otherwise(fn(e) {
+                        e.set(frameError, 1)
+                    })
+                    st.goto(d, "IDLE")
+                })
+            },
+        })
+    })
+    return m
+}
+
+// SPI master, MSB first. A 1 on `start` while `busy` is 0 sends `tx` and
+// receives into `rx`; `done` is 1 for one cycle when `rx` is valid. `cs_n`
+// is low for the whole transfer. Half an SCLK period lasts `div` clock
+// cycles, so SCLK = clk / (2 * div).
+//   mode 0: SCLK idles low,  sample on the rising edge
+//   mode 1: SCLK idles low,  sample on the falling edge
+//   mode 2: SCLK idles high, sample on the falling edge
+//   mode 3: SCLK idles high, sample on the rising edge
+//   options: width (8), div (2), mode (0)
+//   ports:   clk rst start tx[width] miso -> mosi sclk cs_n busy done rx[width]
+export fn spiMaster(opts = nil) {
+    const pick = fn(key, def) {
+        if typeof(opts) == "map" && typeof(opts[key]) == "int" { return opts[key] }
+        return def
+    }
+    let m = new Module(named(opts, `spi_master_w${pick("width", 8)}_d${pick("div", 2)}_m${pick("mode", 0)}`))
+    const o = options(m, opts, { width: 8, div: 2, mode: 0 })
+    const width = wantInt(m, o, "width", 2, 32)
+    const div = wantInt(m, o, "div", 1, 1 << 24)
+    const mode = wantInt(m, o, "mode", 0, 3)
+    const cpol = mode >> 1
+    const cpha = mode & 1
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const start = m.input("start")
+    const tx = m.input("tx", width)
+    const miso = m.input("miso")
+    const mosi = m.outputReg("mosi")
+    const sclk = m.outputReg("sclk", 1, { init: cpol })
+    const csn = m.outputReg("cs_n", 1, { init: 1 })
+    const busy = m.output("busy")
+    const done = m.outputReg("done")
+    const rx = m.outputReg("rx", width)
+    const st = m.fsm("state", ["IDLE", "RUN", "FINISH"])
+    const count = m.reg("count", bitsFor(div))
+    const edges = m.reg("edges", bitsFor(2 * width - 1))
+    const shiftOut = m.reg("shift_out", width)
+    const shiftIn = m.reg("shift_in", width)
+    const halfEnd = count.eq(div - 1)
+    const leading = edges.bit(0).not()
+    const sampleNow = match cpha == 0 { true => leading, false => leading.not() }
+    m.assign(busy, st.is("IDLE").not())
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(done, 0)
+        b.set(count, mux(halfEnd, lit(0, count.width), count.add(1)))
+        st.cases(b, {
+            IDLE: fn(c) {
+                c.set(count, 0)
+                c.when(start, fn(d) {
+                    d.set(csn, 0)
+                    d.set(edges, 0)
+                    d.set(shiftOut, tx)
+                    if cpha == 0 { d.set(mosi, tx.bit(width - 1)) }
+                    st.goto(d, "RUN")
+                })
+            },
+            RUN: fn(c) {
+                c.when(halfEnd, fn(d) {
+                    d.set(sclk, sclk.not())
+                    d.set(edges, edges.add(1))
+                    d.when(sampleNow, fn(e) {
+                        e.set(shiftIn, cat(shiftIn.slice(width - 2, 0), miso))
+                    }).otherwise(fn(e) {
+                        if cpha == 0 {
+                            e.set(mosi, shiftOut.bit(width - 2))
+                        } else {
+                            e.set(mosi, shiftOut.bit(width - 1))
+                        }
+                        e.set(shiftOut, shiftOut.shl(1))
+                    })
+                    d.when(edges.eq(2 * width - 1), fn(e) { st.goto(e, "FINISH") })
+                })
+            },
+            FINISH: fn(c) {
+                c.when(halfEnd, fn(d) {
+                    d.set(csn, 1)
+                    d.set(rx, shiftIn)
+                    d.set(done, 1)
+                    st.goto(d, "IDLE")
+                })
+            },
+        })
+    })
+    return m
+}
+
+// I2C master for a single-master bus, one byte per command. While `ready`
+// is 1, a 1 on `cmd_valid` runs: a START or repeated START (if `cmd_start`),
+// then one byte with its acknowledge bit, then a STOP (if `cmd_stop`).
+//   write (cmd_read 0): sends `din`; `ack` is 1 when the slave acknowledged
+//   read  (cmd_read 1): receives into `dout` and answers with an ACK when
+//                       `cmd_ack` is 1, a NACK otherwise (last byte)
+// `done` is 1 for one cycle when the command has finished. Without a STOP
+// the bus stays held (SCL low) for the next command.
+//
+// The pins are open drain: `scl_oe` and `sda_oe` are 1 to pull the line low
+// and 0 to release it; connect them with `top.tristate(pad, oe, 0)` and
+// read SDA back into `sda_i`. A quarter of an SCL period lasts `div` clock
+// cycles: SCL = clk / (4 * div).
+//
+// Not supported: clock stretching by the slave (SCL is not read back) and
+// multi-master arbitration.
+//   options: div (4)
+//   ports:   clk rst cmd_valid cmd_start cmd_stop cmd_read cmd_ack din[8] sda_i
+//            -> ready done ack dout[8] scl_oe sda_oe
+export fn i2cMaster(opts = nil) {
+    const div0 = match typeof(opts) == "map" && typeof(opts["div"]) == "int" { true => opts["div"], false => 4 }
+    let m = new Module(named(opts, `i2c_master_d${div0}`))
+    const o = options(m, opts, { div: 4 })
+    const div = wantInt(m, o, "div", 1, 1 << 24)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const cmdValid = m.input("cmd_valid")
+    const cmdStart = m.input("cmd_start")
+    const cmdStop = m.input("cmd_stop")
+    const cmdRead = m.input("cmd_read")
+    const cmdAck = m.input("cmd_ack")
+    const din = m.input("din", 8)
+    const sdaIn = m.input("sda_i")
+    const ready = m.output("ready")
+    const done = m.outputReg("done")
+    const ack = m.outputReg("ack")
+    const dout = m.outputReg("dout", 8)
+    const sclOe = m.outputReg("scl_oe")
+    const sdaOe = m.outputReg("sda_oe")
+    const st = m.fsm("state", ["IDLE", "START", "BITS", "STOP"])
+    const count = m.reg("count", bitsFor(div))
+    const phase = m.reg("phase", 2)
+    const index = m.reg("index", 4)
+    const shift = m.reg("shift", 8)
+    const reading = m.reg("reading")
+    const ackOut = m.reg("ack_out")
+    const stopAfter = m.reg("stop_after")
+    const quarterEnd = count.eq(div - 1)
+    m.assign(ready, st.is("IDLE"))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.set(done, 0)
+        b.set(count, mux(quarterEnd, lit(0, count.width), count.add(1)))
+        b.when(quarterEnd, fn(c) { c.set(phase, phase.add(1)) })
+        st.cases(b, {
+            IDLE: fn(c) {
+                c.set(count, 0)
+                c.set(phase, 0)
+                c.when(cmdValid, fn(d) {
+                    d.set(shift, din)
+                    d.set(reading, cmdRead)
+                    d.set(ackOut, cmdAck)
+                    d.set(stopAfter, cmdStop)
+                    d.set(index, 0)
+                    d.when(cmdStart, fn(e) {
+                        st.goto(e, "START")
+                    }).otherwise(fn(e) {
+                        st.goto(e, "BITS")
+                    })
+                })
+            },
+            // Release SDA, release SCL, pull SDA low (the START), pull SCL low.
+            START: fn(c) {
+                c.when(quarterEnd, fn(d) {
+                    d.switch(phase)
+                        .on(0, fn(e) { e.set(sdaOe, 0) })
+                        .on(1, fn(e) { e.set(sclOe, 0) })
+                        .on(2, fn(e) { e.set(sdaOe, 1) })
+                        .on(3, fn(e) {
+                            e.set(sclOe, 1)
+                            st.goto(e, "BITS")
+                        })
+                })
+            },
+            // Per bit: put SDA, raise SCL, sample SDA, lower SCL. Bit 8 is the
+            // acknowledge.
+            BITS: fn(c) {
+                c.when(quarterEnd, fn(d) {
+                    d.switch(phase)
+                        .on(0, fn(e) {
+                            e.when(index.eq(8), fn(f) {
+                                f.set(sdaOe, reading.and(ackOut))
+                            }).otherwise(fn(f) {
+                                f.set(sdaOe, reading.not().and(shift.bit(7).not()))
+                            })
+                        })
+                        .on(1, fn(e) { e.set(sclOe, 0) })
+                        .on(2, fn(e) {
+                            e.when(index.eq(8), fn(f) {
+                                f.set(ack, sdaIn.not())
+                            }).otherwise(fn(f) {
+                                f.set(shift, cat(shift.slice(6, 0), sdaIn))
+                            })
+                        })
+                        .on(3, fn(e) {
+                            e.set(sclOe, 1)
+                            e.set(index, index.add(1))
+                            e.when(index.eq(8), fn(f) {
+                                f.set(dout, shift)
+                                f.when(stopAfter, fn(g) {
+                                    st.goto(g, "STOP")
+                                }).otherwise(fn(g) {
+                                    g.set(done, 1)
+                                    st.goto(g, "IDLE")
+                                })
+                            })
+                        })
+                })
+            },
+            // Pull SDA low, release SCL, release SDA (the STOP), wait.
+            STOP: fn(c) {
+                c.when(quarterEnd, fn(d) {
+                    d.switch(phase)
+                        .on(0, fn(e) { e.set(sdaOe, 1) })
+                        .on(1, fn(e) { e.set(sclOe, 0) })
+                        .on(2, fn(e) { e.set(sdaOe, 0) })
+                        .on(3, fn(e) {
+                            e.set(done, 1)
+                            st.goto(e, "IDLE")
+                        })
+                })
+            },
+        })
+    })
+    return m
+}
+
+// Synchronous FIFO with first-word fall-through: `dout` shows the oldest
+// word whenever `empty` is 0, and `rd_en` removes it. A write when full and
+// a read when empty are ignored. The memory is read combinationally, which
+// synthesizes to LUT RAM or flip-flops, not block RAM.
+//   options: width (8), depth (16, a power of two)
+//   ports:   clk rst wr_en din[width] rd_en -> dout[width] full empty count
+export fn fifo(opts = nil) {
+    const pick = fn(key, def) {
+        if typeof(opts) == "map" && typeof(opts[key]) == "int" { return opts[key] }
+        return def
+    }
+    let m = new Module(named(opts, `fifo_w${pick("width", 8)}_d${pick("depth", 16)}`))
+    const o = options(m, opts, { width: 8, depth: 16 })
+    const width = wantInt(m, o, "width", 1, 32)
+    let depth = wantInt(m, o, "depth", 2, 32768)
+    if depth & (depth - 1) != 0 {
+        m.errors.push(`option depth = ${depth} must be a power of two`)
+        depth = 2
+    }
+    const aw = clog2(depth)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const wrEn = m.input("wr_en")
+    const din = m.input("din", width)
+    const rdEn = m.input("rd_en")
+    const dout = m.output("dout", width)
+    const full = m.output("full")
+    const empty = m.output("empty")
+    const count = m.outputReg("count", aw + 1)
+    const store = m.memory("store", width, depth)
+    const wptr = m.reg("wptr", aw)
+    const rptr = m.reg("rptr", aw)
+    const doWrite = m.wire("do_write")
+    const doRead = m.wire("do_read")
+    m.assign(full, count.eq(depth))
+    m.assign(empty, count.eq(0))
+    m.assign(doWrite, wrEn.and(full.not()))
+    m.assign(doRead, rdEn.and(empty.not()))
+    m.assign(dout, store.read(rptr))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(doWrite, fn(c) {
+            c.write(store, wptr, din)
+            c.set(wptr, wptr.add(1))
+        })
+        b.when(doRead, fn(c) { c.set(rptr, rptr.add(1)) })
+        b.when(doWrite.and(doRead.not()), fn(c) {
+            c.set(count, count.add(1))
+        }).elif(doRead.and(doWrite.not()), fn(c) {
+            c.set(count, count.sub(1))
+        })
+    })
+    return m
+}
+
+// Single-port RAM with synchronous read: `dout` shows the word at `addr`
+// one clock later. A write and a read of the same address in one cycle give
+// the old word. This is the form block RAMs are inferred from.
+//   options: width (8), depth (256), init (list of the first words)
+//   ports:   clk we addr din[width] -> dout[width]
+export fn ramSinglePort(opts = nil) {
+    const pick = fn(key, def) {
+        if typeof(opts) == "map" && typeof(opts[key]) == "int" { return opts[key] }
+        return def
+    }
+    let m = new Module(named(opts, `ram_sp_w${pick("width", 8)}_d${pick("depth", 256)}`))
+    const o = options(m, opts, { width: 8, depth: 256, init: [] })
+    const width = wantInt(m, o, "width", 1, 32)
+    const depth = wantInt(m, o, "depth", 2, 65536)
+    const clk = m.input("clk")
+    const we = m.input("we")
+    const addr = m.input("addr", clog2(depth))
+    const din = m.input("din", width)
+    const dout = m.outputReg("dout", width)
+    const store = m.memory("store", width, depth, { init: o.init })
+    m.sync(clk, fn(b) {
+        b.when(we, fn(c) { c.write(store, addr, din) })
+        b.set(dout, store.read(addr))
+    })
+    return m
+}
+
+// Simple dual-port RAM: one write port and one read port, each with its own
+// clock (they may be the same signal in the parent). The read is
+// synchronous to `rclk`.
+//   options: width (8), depth (256), init (list of the first words)
+//   ports:   wclk we waddr din[width] rclk raddr -> dout[width]
+export fn ramDualPort(opts = nil) {
+    const pick = fn(key, def) {
+        if typeof(opts) == "map" && typeof(opts[key]) == "int" { return opts[key] }
+        return def
+    }
+    let m = new Module(named(opts, `ram_dp_w${pick("width", 8)}_d${pick("depth", 256)}`))
+    const o = options(m, opts, { width: 8, depth: 256, init: [] })
+    const width = wantInt(m, o, "width", 1, 32)
+    const depth = wantInt(m, o, "depth", 2, 65536)
+    const wclk = m.input("wclk")
+    const we = m.input("we")
+    const waddr = m.input("waddr", clog2(depth))
+    const din = m.input("din", width)
+    const rclk = m.input("rclk")
+    const raddr = m.input("raddr", clog2(depth))
+    const dout = m.outputReg("dout", width)
+    const store = m.memory("store", width, depth, { init: o.init })
+    m.sync(wclk, fn(b) {
+        b.when(we, fn(c) { c.write(store, waddr, din) })
+    })
+    m.sync(rclk, fn(b) { b.set(dout, store.read(raddr)) })
+    return m
+}
+
+// Segment patterns for 0..F: bit 0 is segment a, bit 6 is segment g.
+export const SEGMENTS = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71]
+
+// Hex digit to seven segments, combinational. seg[0] is segment a ...
+// seg[6] is segment g; 1 lights a segment unless activeLow.
+//   options: activeLow (false)
+//   ports:   hex[4] -> seg[7]
+export fn sevenSegment(opts = nil) {
+    const low = typeof(opts) == "map" && opts["activeLow"] == true
+    let m = new Module(named(opts, match low { true => "seven_segment_n", false => "seven_segment" }))
+    options(m, opts, { activeLow: false })
+    const hex = m.input("hex", 4)
+    const seg = m.output("seg", 7)
+    m.comb(fn(b) {
+        b.set(seg, 0)
+        const table = b.switch(hex)
+        for i, pattern in SEGMENTS {
+            const value = match low { true => pattern ^ 0x7F, false => pattern }
+            table.on(i, fn(c) { c.set(seg, value) })
+        }
+    })
+    return m
+}
+
+// Multiplexed seven-segment display. Shows `value` (4 bits per digit, digit
+// 0 in the low bits) one digit at a time; each digit is lit for `refresh`
+// clock cycles. `an` selects the lit digit (one bit per digit).
+//   options: digits (4, up to 8), refresh (1024), activeLow (false: applies
+//            to both seg and an)
+//   ports:   clk rst value[4 * digits] -> seg[7] an[digits]
+export fn sevenSegmentMux(opts = nil) {
+    const pick = fn(key, def) {
+        if typeof(opts) == "map" && typeof(opts[key]) == "int" { return opts[key] }
+        return def
+    }
+    const low = typeof(opts) == "map" && opts["activeLow"] == true
+    const suffix = match low { true => "_n", false => "" }
+    let m = new Module(named(opts, `seven_segment_mux_${pick("digits", 4)}_r${pick("refresh", 1024)}${suffix}`))
+    const o = options(m, opts, { digits: 4, refresh: 1024, activeLow: false })
+    const digits = wantInt(m, o, "digits", 2, 8)
+    const refresh = wantInt(m, o, "refresh", 1, 1 << 30)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const value = m.input("value", 4 * digits)
+    const seg = m.output("seg", 7)
+    const an = m.output("an", digits)
+    const count = m.reg("count", bitsFor(refresh - 1))
+    const sw = clog2(digits)
+    const sel = m.reg("sel", sw)
+    const nibble = m.wire("nibble", 4)
+    // value >> (sel * 4), low four bits.
+    const amount = cat(sel, lit(0, 2))
+    m.assign(nibble, value.shr(amount).trunc(4))
+    const hot = lit(1, digits).shl(sel)
+    m.assign(an, match low { true => hot.not(), false => hot })
+    m.instance(sevenSegment({ activeLow: low }), "u_decode", { hex: nibble, seg: seg })
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(count.eq(refresh - 1), fn(c) {
+            c.set(count, 0)
+            c.set(sel, mux(sel.eq(digits - 1), lit(0, sw), sel.add(1)))
+        }).otherwise(fn(c) {
+            c.set(count, count.add(1))
+        })
+    })
+    return m
+}
+
+// VGA timing generator. `clk` is the pixel clock. `x` and `y` count the
+// whole line and frame; `active` is 1 inside the visible area, where they
+// are the pixel position. The defaults are 640x480 at 60 Hz (25.175 MHz
+// pixel clock, both sync pulses active low).
+//   options: hVisible hFront hSync hBack vVisible vFront vSync vBack,
+//            hsyncActiveLow (true), vsyncActiveLow (true)
+//   ports:   clk rst -> hsync vsync active x y frame
+// `frame` is 1 for one cycle at the last pixel of the frame.
+export fn vgaTiming(opts = nil) {
+    let m = new Module(named(opts, "vga_timing"))
+    const o = options(m, opts, {
+        hVisible: 640, hFront: 16, hSync: 96, hBack: 48,
+        vVisible: 480, vFront: 10, vSync: 2, vBack: 33,
+        hsyncActiveLow: true, vsyncActiveLow: true,
+    })
+    for key in ["hVisible", "hFront", "hSync", "hBack", "vVisible", "vFront", "vSync", "vBack"] {
+        wantInt(m, o, key, 1, 8192)
+    }
+    const hTotal = o.hVisible + o.hFront + o.hSync + o.hBack
+    const vTotal = o.vVisible + o.vFront + o.vSync + o.vBack
+    const xw = bitsFor(hTotal - 1)
+    const yw = bitsFor(vTotal - 1)
+    const clk = m.input("clk")
+    const rst = m.input("rst")
+    const hsync = m.output("hsync")
+    const vsync = m.output("vsync")
+    const active = m.output("active")
+    const x = m.outputReg("x", xw)
+    const y = m.outputReg("y", yw)
+    const frame = m.output("frame")
+    const lineEnd = x.eq(hTotal - 1)
+    const frameEnd = y.eq(vTotal - 1)
+    const hPulse = x.ge(o.hVisible + o.hFront).and(x.lt(o.hVisible + o.hFront + o.hSync))
+    const vPulse = y.ge(o.vVisible + o.vFront).and(y.lt(o.vVisible + o.vFront + o.vSync))
+    m.assign(hsync, match o.hsyncActiveLow == true { true => hPulse.not(), false => hPulse })
+    m.assign(vsync, match o.vsyncActiveLow == true { true => vPulse.not(), false => vPulse })
+    m.assign(active, x.lt(o.hVisible).and(y.lt(o.vVisible)))
+    m.assign(frame, lineEnd.and(frameEnd))
+    m.sync(clk, { reset: rst }, fn(b) {
+        b.when(lineEnd, fn(c) {
+            c.set(x, 0)
+            c.set(y, mux(frameEnd, lit(0, yw), y.add(1)))
+        }).otherwise(fn(c) {
+            c.set(x, x.add(1))
+        })
+    })
+    return m
+}

@@ -1,0 +1,62 @@
+import { test, expect } from "fogu:test"
+import { Interval, Stopwatch, RateLimiter, Watchdog } from "../util/timing.fg"
+
+test("interval: once per period, no drift", () => {
+    let i = new Interval(100)
+    expect(i.ready(1000)).toBe(false)
+    expect(i.remaining(1040)).toBe(60)
+    expect(i.ready(1099)).toBe(false)
+    expect(i.ready(1105)).toBe(true)
+    expect(i.ready(1150)).toBe(false)
+    expect(i.ready(1200)).toBe(true)       // measured from 1100, not 1105
+    expect(i.ready(1900)).toBe(true)       // long stall: one event, restart from now
+    expect(i.ready(1950)).toBe(false)
+    expect(i.ready(2000)).toBe(true)
+    i.reset(5000)
+    expect(i.ready(5099)).toBe(false)
+    expect(i.remaining(9999)).toBe(0)
+})
+
+test("stopwatch: pause, resume, laps", () => {
+    let sw = new Stopwatch()
+    sw.start(100)
+    expect(sw.elapsed(350)).toBe(250)
+    expect(sw.lap(400)).toBe(300)
+    sw.stop(500)
+    expect(sw.elapsed(9999)).toBe(400)
+    sw.start(1000)
+    expect(sw.lap(1050)).toBe(150)
+    expect(sw.elapsed(1100)).toBe(500)
+    expect(sw.laps).toEqual([300, 150])
+    sw.reset()
+    expect(sw.elapsed(2000)).toBe(0)
+})
+
+test("rate limiter: token bucket", () => {
+    let rl = new RateLimiter(2, 3)       // 2 per second, burst of 3
+    expect(rl.allow(0)).toBe(true)
+    expect(rl.allow(0)).toBe(true)
+    expect(rl.allow(0)).toBe(true)
+    expect(rl.allow(0)).toBe(false)
+    expect(rl.allow(400)).toBe(false)      // 0.8 tokens
+    expect(rl.allow(500)).toBe(true)       // 1.0
+    expect(rl.allow(10000)).toBe(true)     // refilled, capped at 3
+    expect(rl.allow(10000)).toBe(true)
+    expect(rl.allow(10000)).toBe(true)
+    expect(rl.allow(10000)).toBe(false)
+})
+
+test("watchdog", () => {
+    let fired = []
+    let dog = new Watchdog(200, (silent) => fired.push(silent))
+    expect(dog.check(0)).toBe(false)
+    dog.feed(100)
+    expect(dog.check(300)).toBe(false)
+    expect(dog.check(301)).toBe(true)
+    expect(dog.check(400)).toBe(true)
+    expect(fired).toEqual([201])           // once per expiry
+    dog.feed(450)
+    expect(dog.expired(500)).toBe(false)
+    expect(dog.check(700)).toBe(true)
+    expect(fired).toEqual([201, 250])
+})

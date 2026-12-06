@@ -1,0 +1,9 @@
+# begin asks for the identity, reset writes, the second read() writes its command;
+# the first read() does not touch the bus (no calibration)
+begin false read false reset false
+values 0 0
+loaded true false
+done
+[i2c] NACK 0x77
+[i2c] NACK 0x77
+[i2c] NACK 0x77

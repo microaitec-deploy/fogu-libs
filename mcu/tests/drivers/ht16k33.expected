@@ -1,0 +1,56 @@
+# Commands of the HT16K33 datasheet: 0x21 oscillator on, 0x00 + 16 bytes the display memory
+# from position 0, 0xE0 | level the brightness, 0x80 | blink << 1 | on the display.
+# Segments: a = 0x01, b = 0x02, c = 0x04, d = 0x08, e = 0x10, f = 0x20, g = 0x40, point = 0x80.
+begin true
+# 1 = b c = 0x06 = 6; 2 = a b d e g = 0x5B = 91; colon 0x02; 3 = a b c d g = 0x4F = 79;
+# 4 = b c f g = 0x66 = 102
+1234 true true 6 91 2 79 102
+-42 true true
+0 true true
+-999 true true
+# the display still shows -999: minus (g = 0x40 = 64) on COM0, 9 = a b c d f g = 0x6F = 111 on COM4
+too long false false 64 111
+digits true true true true
+bad digits false false false false false false false
+# ROW0, ROW7 and ROW8 of COM0: 0x0181 = 385; ROW15 of COM7: 0x8000 = 32768
+pixels true true true true 385 32768
+# ROW7 off: 0x0101 = 257; turning off an LED that is off changes nothing
+pixel off true true 257 0
+# 0xA55A = 42330
+row true 42330 true
+bad pixels false false false false false false false false -1 -1
+brightness true true false false
+blink true true true true true true false false
+standby true true
+done
+# begin: oscillator on, the memory cleared, brightness 15, display on without blinking
+[i2c] W 0x70: 21
+[i2c] W 0x70: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+[i2c] W 0x70: EF
+[i2c] W 0x70: 81
+# 1234 with the colon: memory bytes 0, 2, 4, 6, 8 (the low bytes of COM0..COM4)
+[i2c] W 0x70: 00 06 00 5B 00 02 00 4F 00 66 00 00 00 00 00 00 00
+# -42: blank, minus (0x40), 4 (0x66), 2 (0x5B), the colon off
+[i2c] W 0x70: 00 00 00 40 00 00 00 66 00 5B 00 00 00 00 00 00 00
+# 0: only the last digit, 0 = a b c d e f = 0x3F
+[i2c] W 0x70: 00 00 00 00 00 00 00 00 00 3F 00 00 00 00 00 00 00
+# -999
+[i2c] W 0x70: 00 40 00 6F 00 00 00 6F 00 6F 00 00 00 00 00 00 00
+# A with its point (a b c e f g = 0x77, | 0x80 = 0xF7), the 9 of before, 0x49, F = a e f g = 0x71
+[i2c] W 0x70: 00 F7 00 6F 00 00 00 49 00 71 00 00 00 00 00 00 00
+# the matrix: COM0 = 0x0101 (low byte first), COM3 = 0xA55A, COM7 = 0x8000
+[i2c] W 0x70: 00 01 01 00 00 00 00 5A A5 00 00 00 00 00 00 00 80
+[i2c] W 0x70: E0
+[i2c] W 0x70: E8
+# blink 2 Hz (0x81 | 1 << 1), 1 Hz, 0.5 Hz, display off, on again still at 0.5 Hz, steady
+[i2c] W 0x70: 83
+[i2c] W 0x70: 85
+[i2c] W 0x70: 87
+[i2c] W 0x70: 80
+[i2c] W 0x70: 87
+[i2c] W 0x70: 81
+[i2c] W 0x70: 20
+[i2c] W 0x70: 21
+# what the chip holds at the end
+[ht16k33] oscillator=true display=true blink=0 brightness=8
+[ht16k33] ram: 01 01 00 00 00 00 5A A5 00 00 00 00 00 00 00 80

@@ -1,0 +1,76 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { millis } from "../core/bus.fg"
+import { SCD4x, frame, convertTemperature, convertHumidity } from "../sensors/scd4x.fg"
+
+// Words and CRCs are the examples of the SCD4x datasheet (§3.5 - 3.9).
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        state.last = cmd
+        if cmd == [0xEC, 0x05] { return [0x01, 0xF4, 0x33, 0x66, 0x67, 0xA2, 0x5E, 0xB9, 0x3C] }
+        if cmd == [0xE4, 0xB8] {
+            if state.ready { return [0x80, 0x06, 0x04] }
+            return [0x80, 0x00, 0xA2]
+        }
+        if cmd == [0x36, 0x82] { return [0xF8, 0x96, 0x31, 0x9F, 0x07, 0xC2, 0x3B, 0xBE, 0x89] }
+        if cmd == [0x23, 0x18] { return [0x09, 0x12, 0x63] }
+        if cmd == [0x23, 0x22] { return [0x04, 0x4C, 0x42] }
+        if cmd == [0x23, 0x13] { return [0x00, 0x00, 0x81] }
+        if cmd == [0x36, 0x39] { return [0x00, 0x00, 0x81] }
+        if cmd.slice(0, 2) == [0x36, 0x2F] {
+            if state.frcFails { return [0xFF, 0xFF, 0xAC] }
+            return [0x7F, 0xCE, 0x7B]
+        }
+        return nil
+    })
+}
+
+test("conversions and frames (datasheet examples)", () => {
+    expect(convertTemperature(0x6667)).toBeCloseTo(25.001602172851562, 1.0e-9)
+    expect(convertHumidity(0x5EB9)).toBeCloseTo(37.00103759765625, 1.0e-9)
+    expect(frame(0x241D, [0x07E6])).toEqual([0x24, 0x1D, 0x07, 0xE6, 0x48])
+    expect(frame(0x362F, [0x01E0])).toEqual([0x36, 0x2F, 0x01, 0xE0, 0xB4])
+})
+
+test("begin, data ready, read", (): error => {
+    let bus = new MockI2C()
+    let state = { last: nil, ready: false, frcFails: false }
+    const dev = bus.attach(0x62, sim(state))
+    let s = new SCD4x(bus)
+    const t0 = millis()
+    expect(s.begin()?).toBe(0xF8969F073BBE)
+    expect(millis() - t0).toBe(502)              // 500 ms stop + 1 ms per command (virtual clock)
+    expect(dev.commands).toEqual([[0x3F, 0x86], [0x36, 0x82], [0x21, 0xB1]])
+    expect(s.dataReady()?).toBe(false)
+    state.ready = true
+    expect(s.dataReady()?).toBe(true)
+    const m = s.read()?
+    expect(m.co2).toBe(500)
+    expect(m.temperature).toBeCloseTo(25.001602172851562, 1.0e-9)
+    expect(m.humidity).toBeCloseTo(37.00103759765625, 1.0e-9)
+    return nil
+})
+
+test("configuration", (): error => {
+    let bus = new MockI2C()
+    let state = { last: nil, ready: false, frcFails: false }
+    bus.attach(0x62, sim(state))
+    let s = new SCD4x(bus)
+    s.setTemperatureOffset(5.4)?
+    expect(state.last).toEqual([0x24, 0x1D, 0x07, 0xE6, 0x48])
+    expect(s.temperatureOffset()?).toBeCloseTo(6.200408935546875, 1.0e-9)
+    s.setAltitude(1950)?
+    expect(state.last).toEqual([0x24, 0x27, 0x07, 0x9E, 0x09])
+    expect(s.altitude()?).toBe(1100)
+    s.setAmbientPressure(98700)?
+    expect(state.last).toEqual([0xE0, 0x00, 0x03, 0xDB, 0x42])
+    s.setAutoCalibration(true)?
+    expect(state.last).toEqual([0x24, 0x16, 0x00, 0x01, 0xB0])
+    expect(s.autoCalibration()?).toBe(false)
+    expect(s.forceRecalibration(480)?).toBe(-50)
+    expect(s.selfTest()?).toBe(true)
+    state.frcFails = true
+    const [_, err] = s.forceRecalibration(480)
+    expect(err.message).toBe("scd4x: forced recalibration failed")
+    return nil
+})

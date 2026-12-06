@@ -1,0 +1,108 @@
+// robotics/sensors/ads1115 — Texas Instruments ADS1115 16-bit ADC with PGA
+// (I2C 0x48..0x4B); also drives the 12-bit ADS1015 for single-shot reads
+// (its results are left-justified in the same register).
+//
+//   import { ADS1115 } from "robotics/sensors/ads1115"
+//   let adc = new ADS1115(bus)
+//   adc.setGain(4.096)?                     // full-scale range ±4.096 V
+//   print(adc.readVolts(0)?)                // AIN0 against GND
+//   print(adc.readDifferentialVolts(0, 1)?) // AIN0 - AIN1
+
+import { I2CDevice, delayMs } from "../core/bus.fg"
+
+export const REG_CONVERSION = 0x00
+export const REG_CONFIG = 0x01           // OS[15] MUX[14:12] PGA[11:9] MODE[8] DR[7:5] COMP[4:0]
+export const REG_LO_THRESH = 0x02
+export const REG_HI_THRESH = 0x03
+
+const FULL_SCALE = [6.144, 4.096, 2.048, 1.024, 0.512, 0.256]      // volts, PGA 0..5
+const RATES = [8, 16, 32, 64, 128, 250, 475, 860]                  // samples/s, DR 0..7
+// Differential pairs "pos-neg" -> MUX code.
+const DIFF_MUX = { "0-1": 0, "0-3": 1, "1-3": 2, "2-3": 3 }
+
+export struct ADS1115 {
+    dev = nil
+    pga = 2                 // ±2.048 V
+    dr = 4                  // 128 samples/s
+    fullScale = 2.048
+
+    new(bus, addr: int = 0x48) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Full-scale range in volts: 6.144, 4.096, 2.048, 1.024, 0.512 or 0.256.
+    // (Inputs must still stay within GND-0.3 V … VDD+0.3 V.)
+    setGain(fullScaleVolts) {
+        const i = FULL_SCALE.index_of(float(fullScaleVolts))
+        if i < 0 { return nil, error("ads1115: unsupported full-scale range") }
+        this.pga = i
+        this.fullScale = FULL_SCALE[i]
+        return nil
+    }
+
+    // 8, 16, 32, 64, 128, 250, 475 or 860 samples per second.
+    setRate(sps: int) {
+        const i = RATES.index_of(sps)
+        if i < 0 { return nil, error("ads1115: unsupported data rate") }
+        this.dr = i
+        return nil
+    }
+
+    // The configuration word for a multiplexer code (comparator disabled).
+    configWord(mux: int, singleShot: bool): int {
+        let w = mux * 4096 + this.pga * 512 + this.dr * 32 + 0x03
+        if singleShot { w += 0x8000 + 0x0100 }
+        return w
+    }
+
+    // One single-shot conversion with multiplexer code `mux` (0..7): starts
+    // it, waits one conversion period and polls the OS bit until it is done.
+    convert(mux: int) {
+        this.dev.writeU16BE(REG_CONFIG, this.configWord(mux, true))?
+        delayMs(1000 / RATES[this.dr] + 1)
+        let tries = 0
+        while true {
+            const cfg = this.dev.readU16BE(REG_CONFIG)?
+            if cfg >= 0x8000 { break }
+            tries += 1
+            if tries > 100 { return nil, error("ads1115: conversion timed out") }
+            delayMs(1)
+        }
+        return this.dev.readI16BE(REG_CONVERSION)
+    }
+
+    // Raw signed result of channel 0..3 against GND.
+    readSingle(channel: int) {
+        if channel < 0 || channel > 3 { return nil, error("ads1115: channel must be 0..3") }
+        return this.convert(4 + channel)
+    }
+
+    // Raw signed result of AINpos - AINneg; pairs 0-1, 0-3, 1-3, 2-3.
+    readDifferential(pos: int, neg: int) {
+        const mux = DIFF_MUX.get(str(pos) + "-" + str(neg))
+        if mux == nil { return nil, error("ads1115: differential pair must be 0-1, 0-3, 1-3 or 2-3") }
+        return this.convert(mux)
+    }
+
+    // Raw count -> volts at the current gain.
+    toVolts(raw: int): float { return raw * this.fullScale / 32768.0 }
+
+    readVolts(channel: int) {
+        const raw = this.readSingle(channel)?
+        return this.toVolts(raw), nil
+    }
+
+    readDifferentialVolts(pos: int, neg: int) {
+        const raw = this.readDifferential(pos, neg)?
+        return this.toVolts(raw), nil
+    }
+
+    // Continuous conversions on one channel; read them with `last()`.
+    startContinuous(channel: int) {
+        if channel < 0 || channel > 3 { return nil, error("ads1115: channel must be 0..3") }
+        return this.dev.writeU16BE(REG_CONFIG, this.configWord(4 + channel, false))
+    }
+
+    // The latest conversion result (raw).
+    last() { return this.dev.readI16BE(REG_CONVERSION) }
+}

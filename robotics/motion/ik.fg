@@ -1,0 +1,67 @@
+// robotics/motion/ik — inverse kinematics for robot arms and legs.
+//
+// Angles in radians, counter-clockwise positive. Unreachable targets are
+// error values.
+//
+//   import { inverse2, forward2, legInverse } from "robotics/motion/ik"
+//   const a = inverse2(0.10, 0.12, 0.15, 0.05)?        // { shoulder, elbow }
+//   const leg = legInverse(0.03, 0.06, 0.10, 0.09, 0.0, -0.08)?   // { coxa, femur, tibia }
+
+import math from "fogu:math"
+import { sin, cos, atan2, acos } from "../math/trig.fg"
+
+// Planar two-link arm: the wrist position for joint angles (`elbow` is
+// relative to the first link). Also returns the elbow position.
+export fn forward2(l1, l2, shoulder, elbow): map {
+    const ex = float(l1) * cos(shoulder)
+    const ey = float(l1) * sin(shoulder)
+    return {
+        x: ex + float(l2) * cos(float(shoulder) + elbow), y: ey + float(l2) * sin(float(shoulder) + elbow),
+        elbowX: ex, elbowY: ey
+    }
+}
+
+// Planar two-link arm: joint angles that put the wrist at (x, y). Two
+// solutions exist; `elbowUp` picks the one whose elbow lies to the left of
+// the line from the base to the target (above it when reaching along +x).
+export fn inverse2(l1, l2, x, y, elbowUp: bool = false) {
+    const a = float(l1)
+    const b = float(l2)
+    const d2 = float(x) * x + float(y) * y
+    const c = (d2 - a * a - b * b) / (2.0 * a * b)
+    if c > 1.0 + 1.0e-12 { return nil, error("ik: target is out of reach (too far)") }
+    if c < -1.0 - 1.0e-12 { return nil, error("ik: target is out of reach (too close)") }
+    let elbow = acos(c)
+    if elbowUp { elbow = -elbow }
+    const shoulder = atan2(y, x) - atan2(b * sin(elbow), a + b * cos(elbow))
+    return { shoulder: shoulder, elbow: elbow }, nil
+}
+
+// Three-joint leg (hexapods, quadrupeds): the foot position in the leg
+// frame — x outwards from the body, y sideways, z up — with the origin at
+// the coxa (hip yaw) joint. `femur` is the angle above the horizontal,
+// `tibia` is relative to the femur (negative folds the foot down).
+export fn legForward(coxaLen, femurLen, tibiaLen, coxa, femur, tibia): map {
+    const r = float(coxaLen) + float(femurLen) * cos(femur) + float(tibiaLen) * cos(float(femur) + tibia)
+    return {
+        x: r * cos(coxa), y: r * sin(coxa),
+        z: float(femurLen) * sin(femur) + float(tibiaLen) * sin(float(femur) + tibia)
+    }
+}
+
+// Joint angles `{ coxa, femur, tibia }` that put the foot at (x, y, z);
+// the knee points up (the usual stance).
+export fn legInverse(coxaLen, femurLen, tibiaLen, x, y, z) {
+    const f = float(femurLen)
+    const t = float(tibiaLen)
+    const coxa = atan2(y, x)
+    const r = math.sqrt(float(x) * x + float(y) * y) - float(coxaLen)
+    const d = math.sqrt(r * r + float(z) * z)
+    if d > f + t + 1.0e-12 { return nil, error("ik: foot target is out of reach (too far)") }
+    let low = f - t
+    if low < 0.0 { low = -low }
+    if d < low - 1.0e-12 || d == 0.0 { return nil, error("ik: foot target is out of reach (too close)") }
+    const femur = atan2(z, r) + acos((f * f + d * d - t * t) / (2.0 * f * d))
+    const knee = acos((f * f + t * t - d * d) / (2.0 * f * t))        // interior angle
+    return { coxa: coxa, femur: femur, tibia: knee - 3.141592653589793 }, nil
+}

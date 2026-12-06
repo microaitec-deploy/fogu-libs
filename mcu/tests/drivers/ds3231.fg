@@ -1,0 +1,35 @@
+// Driver test: DS3231 on a simulated register map (ds3231.json) that holds
+// 2026-11-16 12:34:56, the "oscillator stopped" flag and 25.25 °C.
+import mcu from "mcu"
+import ds3231 from "mcu/drivers/ds3231"
+
+const bus = mcu.i2c()
+print("begin", ds3231.begin(bus), "lost power", ds3231.lostPower())
+print("read", ds3231.read(), ds3231.year(), ds3231.month(), ds3231.day(), ds3231.hour(), ds3231.minute(), ds3231.second(), "weekday", ds3231.weekday(), "unix", ds3231.unixTime())
+print("temperature", ds3231.temperature())
+// below zero (the test writes the two temperature registers itself): -0.25, -10.5, and the ends -128 and 127.75 °C
+bus.write(0x68, [0x11, 0xFF, 0xC0])
+const t1 = ds3231.temperature()
+bus.write(0x68, [0x11, 0xF5, 0x80])
+const t2 = ds3231.temperature()
+bus.write(0x68, [0x11, 0x80, 0x00])
+const t3 = ds3231.temperature()
+bus.write(0x68, [0x11, 0x7F, 0xC0])
+print("temperatures", t1, t2, t3, ds3231.temperature())
+// setting the clock clears the flag; the chip then holds what was written
+print("set", ds3231.set(2024, 2, 29, 23, 59, 58), "lost power", ds3231.lostPower())
+print("read", ds3231.read(), ds3231.year(), ds3231.month(), ds3231.day(), ds3231.hour(), ds3231.minute(), ds3231.second(), "weekday", ds3231.weekday(), "unix", ds3231.unixTime())
+print("bad set", ds3231.set(1999, 12, 31, 0, 0, 0), ds3231.set(2024, 13, 1, 0, 0, 0), ds3231.set(2024, 1, 1, 24, 0, 0), ds3231.set(2100, 1, 1, 0, 0, 0), ds3231.set(2023, 2, 29, 0, 0, 0), ds3231.set(2024, 4, 31, 0, 0, 0), ds3231.set(2024, 1, 0, 0, 0, 0), ds3231.set(2024, 1, 1, 0, 60, 0), ds3231.set(2024, 1, 1, 0, 0, -1))
+// the conversion alone: 12-hour form (12 PM, 12 AM, 7 PM), a register that is not a time
+print("12h", ds3231.decode([0, 0, 0x72, 1, 1, 1, 0]), ds3231.hour(), ds3231.decode([0, 0, 0x52, 1, 1, 1, 0]), ds3231.hour(), ds3231.decode([0x59, 0x59, 0x67, 7, 0x31, 0x12, 0x99]), ds3231.hour(), ds3231.year(), ds3231.weekday())
+print("not a time", ds3231.decode([0x7F, 0, 0, 1, 1, 1, 0]), ds3231.decode([0, 0, 0, 1, 0, 1, 0]), ds3231.decode([0, 0, 0, 1, 1, 0x13, 0]))
+// seconds 60, minutes 0x5A (not a digit), hour 24, hour 0 and hour 13 in 12-hour form, February 30th,
+// February 29th of 2023, six bytes only (a short read); the values of the last good decode stay
+print("not a time", ds3231.decode([0x60, 0, 0, 1, 1, 1, 0]), ds3231.decode([0, 0x5A, 0, 1, 1, 1, 0]), ds3231.decode([0, 0, 0x24, 1, 1, 1, 0]), ds3231.decode([0, 0, 0x40, 1, 1, 1, 0]), ds3231.decode([0, 0, 0x53, 1, 1, 1, 0]), ds3231.decode([0, 0, 0, 1, 0x30, 0x02, 0x24]), ds3231.decode([0, 0, 0, 1, 0x29, 0x02, 0x23]), ds3231.decode([0, 0, 0, 1, 1, 1]), ds3231.year(), ds3231.month(), ds3231.day())
+// the century bit of the month register and the DS1307's bit 7 of the seconds are not part of the numbers
+print("masked", ds3231.decode([0x85, 0x30, 0x08, 2, 0x29, 0x82, 0x24]), ds3231.year(), ds3231.month(), ds3231.day(), ds3231.hour(), ds3231.minute(), ds3231.second())
+// the last second that fits an int is 2038-01-19 03:14:07; after it the driver answers 2147483647
+print("2038", ds3231.decode([0x59, 0x59, 0x23, 1, 0x18, 0x01, 0x38]), ds3231.unixTime(), ds3231.decode([0, 0, 0, 2, 0x19, 0x01, 0x38]), ds3231.unixTime(), ds3231.decode([0x59, 0x59, 0x23, 4, 0x31, 0x12, 0x99]), ds3231.unixTime(), ds3231.decode([0, 0, 0, 6, 1, 1, 0]), ds3231.unixTime())
+print("days", ds3231.daysSince1970(1970, 1, 1), ds3231.daysSince1970(2000, 1, 1), ds3231.daysSince1970(2000, 3, 1), ds3231.daysSince1970(2037, 12, 31), ds3231.weekdayOf(2000, 1, 1), ds3231.weekdayOf(2099, 12, 31))
+print("more days", ds3231.daysSince1970(1970, 12, 31), ds3231.daysSince1970(1972, 3, 1), ds3231.daysSince1970(2001, 3, 1), ds3231.daysSince1970(2100, 3, 1), ds3231.weekdayOf(2026, 11, 18), ds3231.weekdayOf(2024, 12, 29), ds3231.daysSince1970(1969, 12, 31), ds3231.daysSince1970(2000, 13, 1), ds3231.daysSince1970(2000, 0, 1), ds3231.weekdayOf(2000, 13, 1))
+print("done")

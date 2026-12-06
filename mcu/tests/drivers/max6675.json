@@ -1,0 +1,8 @@
+{
+  "spi": [
+    { "cs": "PB2", "kind": "max6675", "quarters": [103, 4095, 0, 400] },
+    { "cs": "PB1", "kind": "max6675", "quarters": [80], "open": true },
+    { "cs": "PB0", "kind": "sink" }
+  ],
+  "log": true
+}

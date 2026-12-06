@@ -1,0 +1,54 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { HTU21D, checksum, convertTemperature, convertHumidity } from "../sensors/htu21d.fg"
+
+test("CRC examples of the HTU21D datasheet", () => {
+    expect(checksum([0xDC])).toBe(0x79)
+    expect(checksum([0x68, 0x3A])).toBe(0x7C)
+    expect(checksum([0x4E, 0x85])).toBe(0x6B)
+})
+
+test("conversions", () => {
+    expect(convertTemperature(0x6838)).toBeCloseTo(24.686401367187493, 1.0e-9)
+    expect(convertHumidity(0x4E86)).toBeCloseTo(32.33770751953125, 1.0e-9)
+    expect(convertHumidity(0x7C80)).toBeCloseTo(54.791, 1.0e-3)       // datasheet: 54.8 % RH
+})
+
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        if cmd == [0xF3] { return [0x68, 0x38, 0x1E] }       // temperature word, status bits 00
+        if cmd == [0xF5] { return state.hum.slice(0) }                // humidity word, status bits 10
+        if cmd == [0xE7] { return [state.user] }
+        if cmd[0] == 0xE6 { state.user = cmd[1] }
+        return nil
+    })
+}
+
+test("measurements over the bus", (): error => {
+    let bus = new MockI2C()
+    const state = { user: 0x02, hum: [0x4E, 0x86, 0x38] }
+    const dev = bus.attach(0x40, sim(state))
+    let s = new HTU21D(bus)
+    expect(s.begin()?).toBe(0x02)
+    const m = s.read()?
+    expect(m.temperature).toBeCloseTo(24.686401367187493, 1.0e-9)
+    expect(m.humidity).toBeCloseTo(32.33770751953125, 1.0e-9)
+    expect(s.compensatedHumidity()?).toBeCloseTo(32.33770751953125 - (25.0 - 24.686401367187493) * 0.15, 1.0e-9)
+    s.setHeater(true)?
+    expect(state.user).toBe(0x06)
+    expect(s.batteryLow()?).toBe(false)
+    expect(dev.commands[0]).toEqual([0xFE])
+    return nil
+})
+
+test("bad CRC and wrong measurement type", () => {
+    let bus = new MockI2C()
+    let state = { user: 0x02, hum: [0x4E, 0x86, 0x00] }
+    bus.attach(0x40, sim(state))
+    let s = new HTU21D(bus)
+    const [_, e1] = s.humidity()
+    expect(e1.message).toBe("htu21d: CRC mismatch")
+    state.hum = [0x68, 0x38, 0x1E]
+    const [_2, e2] = s.humidity()
+    expect(e2.message).toBe("htu21d: unexpected measurement type")
+})

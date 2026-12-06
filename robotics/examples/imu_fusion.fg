@@ -1,0 +1,50 @@
+// Sensor fusion: an MPU-6050 (simulated register map) read by the real
+// driver, fused by the Madgwick filter and, for comparison, by a
+// complementary filter.
+//
+//   fogu examples/imu_fusion.fg
+
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { MPU6050 } from "../sensors/mpu6050.fg"
+import { Madgwick } from "../filters/ahrs.fg"
+import { Complementary, accelAngles } from "../filters/complementary.fg"
+import { sin, cos, DEG } from "../math/trig.fg"
+import { roundTo } from "../math/util.fg"
+
+let bus = new MockI2C()
+const chip = bus.attach(0x68, new RegisterDevice())
+chip.set(0x75, 0x68)
+
+// Puts a board rolled by `rollDeg` and rotating at `rateDps` about x into
+// the chip's output registers (±2 g: 16384 LSB/g, ±250 °/s: 131 LSB/(°/s)).
+fn pose(rollDeg: float, rateDps: float) {
+    chip.setI16BE(0x3B, 0)
+    chip.setI16BE(0x3D, int(16384.0 * sin(rollDeg * DEG)))
+    chip.setI16BE(0x3F, int(16384.0 * cos(rollDeg * DEG)))
+    chip.setI16BE(0x43, int(131.0 * rateDps))
+    chip.setI16BE(0x45, 0)
+    chip.setI16BE(0x47, 0)
+}
+
+let imu = new MPU6050(bus)
+imu.begin()?
+let madgwick = new Madgwick(0.1)
+let comp = new Complementary(0.98)
+const DT = 0.01
+
+// Roll from 0 to 45 degrees in 1.5 s, then hold.
+for i in 0..400 {
+    let roll = 45.0
+    let rate = 0.0
+    if i < 150 {
+        roll = i * 0.3
+        rate = 30.0
+    }
+    pose(roll, rate)
+    const s = imu.read()?
+    madgwick.updateImu(s.gyro.x * DEG, s.gyro.y * DEG, s.gyro.z * DEG, s.accel.x, s.accel.y, s.accel.z, DT)
+    const c = comp.update(accelAngles(s.accel.x, s.accel.y, s.accel.z)[0], s.gyro.x, DT)
+    if i % 50 == 49 {
+        print(`t ${roundTo((i + 1) * DT, 1)} s  true ${roundTo(roll, 1)}  madgwick ${roundTo(madgwick.eulerDeg()[0], 1)}  complementary ${roundTo(c, 1)}`)
+    }
+}

@@ -1,0 +1,56 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { SGP30, absoluteHumidity, frame } from "../sensors/sgp30.fg"
+
+// Word CRCs (poly 0x31, init 0xFF) computed independently:
+// 0x0190 4C, 0x000C FC, 0x8A9C 08, 0x8F21 8C, 0x0022 65, 0x0000 81, 0x3456 68, 0x0B7C 1E
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        state.last = cmd
+        if cmd == [0x20, 0x2F] { return [0x00, 0x22, 0x65] }
+        if cmd == [0x20, 0x08] {
+            if state.corrupt { return [0x01, 0x90, 0x4C, 0x00, 0x0C, 0x00] }
+            return [0x01, 0x90, 0x4C, 0x00, 0x0C, 0xFC]
+        }
+        if cmd == [0x20, 0x15] { return [0x8A, 0x9C, 0x08, 0x8F, 0x21, 0x8C] }
+        if cmd == [0x20, 0x50] { return [0x34, 0x56, 0x68, 0x8A, 0x9C, 0x08] }
+        if cmd == [0x36, 0x82] { return [0x00, 0x00, 0x81, 0x01, 0x90, 0x4C, 0x8A, 0x9C, 0x08] }
+        if cmd == [0x20, 0x32] { return [0xD4, 0x00, 0xC6] }
+        return nil
+    })
+}
+
+test("absolute humidity and framing", () => {
+    expect(absoluteHumidity(25.0, 50.0)).toBeCloseTo(11.483889548935466, 1.0e-9)
+    expect(frame(0x2061, [0x0B7C])).toEqual([0x20, 0x61, 0x0B, 0x7C, 0x1E])
+    expect(frame(0x2008)).toEqual([0x20, 0x08])
+})
+
+test("init, measure, baseline, humidity", (): error => {
+    let bus = new MockI2C()
+    const state = { last: nil, corrupt: false }
+    const dev = bus.attach(0x58, sim(state))
+    let s = new SGP30(bus)
+    expect(s.begin()?).toBe(0x0022)
+    expect(dev.commands).toEqual([[0x20, 0x2F], [0x20, 0x03]])
+    const m = s.measure()?
+    expect([m.eco2, m.tvoc]).toEqual([400, 12])
+    const b = s.baseline()?
+    expect([b.eco2, b.tvoc]).toEqual([0x8A9C, 0x8F21])
+    s.setBaseline(0x8A9C, 0x8F21)?
+    expect(state.last).toEqual([0x20, 0x1E, 0x8F, 0x21, 0x8C, 0x8A, 0x9C, 0x08])
+    s.setHumidity(absoluteHumidity(25.0, 50.0))?
+    expect(state.last).toEqual([0x20, 0x61, 0x0B, 0x7C, 0x1E])
+    const raw = s.measureRaw()?
+    expect([raw.h2, raw.ethanol]).toEqual([0x3456, 0x8A9C])
+    expect(s.serial()?).toBe(0x000001908A9C)
+    expect(s.selfTest()?).toBe(true)
+    return nil
+})
+
+test("CRC failure", () => {
+    let bus = new MockI2C()
+    bus.attach(0x58, sim({ last: nil, corrupt: true }))
+    const [_, err] = new SGP30(bus).measure()
+    expect(err.message).toBe("sgp30: CRC mismatch")
+})

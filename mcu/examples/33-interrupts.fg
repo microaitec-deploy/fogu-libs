@@ -1,0 +1,146 @@
+
+// 33. Interrupts, as a self-test: the LED pin is also an interrupt source
+// (a pin's own edges reach its interrupt on every chip here), so toggling it
+// 200 times counts 200 pulses inside the ISR, with the edge→handler latency
+// measured with micros(); a 1 kHz timer interrupt toggles the LED while the
+// main loop prints; an ISR→main queue carries values out of the handler;
+// a critical section and masked interrupts; missed events when the main
+// program is slow to poll; a pin interrupt switched off and on. Prints
+// `ok …` / `FAIL …` lines and `done: N ok, M failed`.
+//
+// Pins that can interrupt: Uno — every pin (pin-change; D2 / D3 have the
+// external INT0 / INT1 lines, used the same way); STM32 — every pin, but one
+// per pin number (PA5 and PB5 share EXTI line 5); Pico and ESP — every GPIO
+// (levels "low" / "high" too). An immediate handler runs inside the ISR: no
+// waits, prints that block, I2C / SPI / network there (the compiler refuses
+// them); a normal handler runs at the next delay / poll.
+//
+//   fogu mcu run examples/33-interrupts.fg --board uno --port COM5 --seconds 10
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const led = mcu.led().output()
+const queue = mcu.isrQueue(16)
+let edges = 0
+let lastEdge = 0
+let maxLatency = 0
+let t0 = 0
+
+// 1. an immediate handler on the LED pin's edges: counts, keeps the time, queues
+fn onEdge() {
+    edges += 1
+    lastEdge = mcu.micros()
+    queue.trySend(edges)
+}
+led.onInterrupt("change", onEdge, { immediate: true })
+
+led.low()
+mcu.delay(5ms)
+edges = 0
+led.resetPulseCount()
+for i in 0..200 {
+    t0 = mcu.micros()
+    led.toggle()
+    mcu.delayMicros(100)
+    const lat = lastEdge - t0
+    if lat > maxLatency {
+        maxLatency = lat
+    }
+}
+mcu.delay(5ms)
+check(`200 edges in the ISR: ${edges}`, edges == 200)
+check(`pulseCount ${led.pulseCount()}`, led.pulseCount() == 200)
+check(`edge to handler <= ${maxLatency} us`, maxLatency >= 0 && maxLatency < 100)
+check(`handled ${mcu.handled(onEdge)}, missed ${mcu.missed(onEdge)}`, mcu.handled(onEdge) == 200 && mcu.missed(onEdge) == 0)
+
+// 2. the ISR→main queue
+let drained = 0
+let last = 0
+while queue.available() {
+    last = queue.receive()
+    drained += 1
+}
+// the queue keeps its first values (16; the Uno's channels hold 4)
+check(`queue: ${drained} kept, last ${last}`, drained >= 4 && last == drained)
+
+// 3. off / on (50 us between edges: the Uno's pin-change interrupt reads the
+// pin when it runs, and two edges within its latency cancel out)
+led.off()
+led.toggle()
+mcu.delayMicros(50)
+led.toggle()
+mcu.delay(2ms)
+check("off(): no edges counted", edges == 200)
+led.on()
+led.toggle()
+mcu.delayMicros(50)
+led.toggle()
+mcu.delay(2ms)
+check(`on(): edges again (${edges})`, edges == 202)
+
+// 4. a critical section and masked interrupts: nothing runs inside; the
+// edges made meanwhile reach the handler afterwards, merged into the one
+// interrupt the hardware latched (none on the Uno: its pin-change sees the
+// pin back at the same level)
+let inCritical = 0
+fn section() {
+    led.toggle()
+    inCritical = edges
+    led.toggle()
+}
+mcu.critical(section)
+mcu.delay(2ms)
+check(`critical: ${inCritical} in, ${edges} after`, inCritical == 202 && edges >= 202 && edges <= 204)
+const before = edges
+mcu.interrupts(false)
+led.toggle()
+led.toggle()
+const masked = edges
+mcu.interrupts(true)
+mcu.delay(2ms)
+check(`masked: ${masked}, then ${edges}`, masked == before && edges >= before && edges <= before + 2)
+check("not in an interrupt here", !mcu.inInterrupt())
+
+// 5. a normal (polled) handler misses coalesced events while the main program is busy
+let polled = 0
+fn onPolled() {
+    polled += 1
+}
+led.detachInterrupt()
+led.onInterrupt("rising", onPolled)
+for i in 0..10 {
+    led.low()
+    mcu.delayMicros(50)
+    led.high()
+    mcu.delayMicros(50)
+}
+mcu.delay(5ms)
+check(`polled: ${mcu.handled(onPolled)} run, ${mcu.missed(onPolled)} merged`, mcu.handled(onPolled) + mcu.missed(onPolled) == 10 && polled == mcu.handled(onPolled))
+led.detachInterrupt()
+
+// 6. a 1 kHz timer interrupt toggling the LED while the loop prints
+let ticks = 0
+const t = mcu.timer(500, () => {
+    led.toggle()
+    ticks += 1
+}, { immediate: true })
+const start = mcu.millis()
+for i in 0..5 {
+    print(`  loop ${i}: ${ticks} ticks, ${mcu.elapsed(start)} ms`)
+    mcu.delay(100ms)
+}
+t.cancel()
+check(`1 kHz: ${ticks} ticks in ${mcu.elapsed(start)} ms`, ticks >= 950 && ticks <= 1100)
+print(`done: ${passed} ok, ${failed} failed`)

@@ -1,0 +1,58 @@
+# registers 56 34 12 01 16 11 26 (BCD): 2026-11-16 12:34:56, a Monday;
+# 20773 days after 1970-01-01, so 20773 * 86400 + 45296 = 1794832496
+begin true lost power true
+read true 2026 11 16 12 34 56 weekday 1 unix 1794832496
+# 0x19 = 25, top two bits of 0x40 = 1 quarter: 25.25 °C
+temperature 2525
+# two's complement, 10 bits: FF C0 = -1 quarter = -0.25 °C; F5 80 = -11 * 4 + 2 = -42 quarters = -10.5 °C;
+# 80 00 = -128 °C; 7F C0 = 127 * 4 + 3 = 511 quarters = 127.75 °C
+temperatures -25 -1050 -12800 12775
+set true lost power false
+# 2024-02-29 was a Thursday; 1709251198 s
+read true 2024 2 29 23 59 58 weekday 4 unix 1709251198
+# year 1999, month 13, hour 24, year 2100, 2023-02-29, April 31st, day 0, minute 60, second -1
+bad set false false false false false false false false false
+# 0x72: 12-hour form, PM, 12 -> 12; 0x52: 12 AM -> 0; 0x67: 7 PM -> 19, on 2099-12-31, a Thursday
+12h true 12 true 0 true 19 2099 4
+not a time false false false
+not a time false false false false false false false false 2099 12 31
+# 0x85 & 0x7F = 05 s, 0x82 & 0x1F = month 02: 2024-02-29 08:30:05
+masked true 2024 2 29 8 30 5
+# 2038-01-18 is day 24854: 24854 * 86400 + 86399 = 2147471999; 2038-01-19 00:00:00 is 24855 * 86400 = 2147472000; after 03:14:07 that day 2147483647;
+# 2000-01-01 00:00:00 is 10957 * 86400 = 946684800
+2038 true 2147471999 true 2147472000 true 2147483647 true 946684800
+# 2000-01-01 is day 10957 (a Saturday); 2000 is a leap year: 60 days to March 1st
+days 0 10957 11017 24836 6 4
+# 1970-12-31 is day 364; 1972-03-01: 365 + 365 + 31 + 29 = 790; 2001-03-01: 11017 + 365 = 11382;
+# 2100 is not a leap year: 2100-03-01 = 47482 (2100-01-01, the day after 2099-12-31 = 47481) + 31 + 28 = 47541;
+# 2026-11-18 is a Wednesday (3), 2024-12-29 a Sunday (7); a year before 1970 or a month outside 1..12: -1, weekday 0
+more days 364 790 11382 47541 3 7 -1 -1 -1 0
+done
+[i2c] W 0x68: 00
+[i2c] R 0x68: 56
+[i2c] W 0x68: 0F
+[i2c] R 0x68: 88
+[i2c] W 0x68: 00
+[i2c] R 0x68: 56 34 12 01 16 11 26
+[i2c] W 0x68: 11
+[i2c] R 0x68: 19 40
+[i2c] W 0x68: 11 FF C0
+[i2c] W 0x68: 11
+[i2c] R 0x68: FF C0
+[i2c] W 0x68: 11 F5 80
+[i2c] W 0x68: 11
+[i2c] R 0x68: F5 80
+[i2c] W 0x68: 11 80 00
+[i2c] W 0x68: 11
+[i2c] R 0x68: 80 00
+[i2c] W 0x68: 11 7F C0
+[i2c] W 0x68: 11
+[i2c] R 0x68: 7F C0
+[i2c] W 0x68: 00 58 59 23 04 29 02 24
+[i2c] W 0x68: 0F
+[i2c] R 0x68: 88
+[i2c] W 0x68: 0F 08
+[i2c] W 0x68: 0F
+[i2c] R 0x68: 08
+[i2c] W 0x68: 00
+[i2c] R 0x68: 58 59 23 04 29 02 24

@@ -1,0 +1,31 @@
+// 63 - HC-SR04 ultrasonic distance sensor: the distance to the nearest
+// obstacle, 2 cm to 4 m, a few times a second (the job of Arduino's
+// pulseIn() / the NewPing library).
+// Wiring (Uno): HC-SR04 VCC -> 5 V, GND -> GND, TRIG -> D7, ECHO -> D8.
+// Other boards: only the pin names change (Pico "GP14" / "GP15", STM32
+// "PB0" / "PB1", ESP "GPIO4" / "GPIO5"), but ECHO is a 5 V signal and those
+// chips' pins take 3.3 V: put a divider in between (ECHO - 1 kOhm - pin -
+// 2 kOhm - GND) or a level shifter. TRIG works from 3.3 V directly. The
+// module itself needs 5 V (the HC-SR04P variant runs from 3.3 V, without
+// the divider).
+// The distance assumes air of 20 °C; hcsr04.setTemperature(5) corrects it
+// for another temperature (0.18 % per °C).
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hcsr04 from "mcu/drivers/hcsr04"
+
+if !hcsr04.begin(mcu.pin("D7"), mcu.pin("D8")) {      // TRIG, ECHO
+    print("no HC-SR04: ECHO does not answer the trigger (wiring? 5 V?)")
+}
+
+loop {
+    const mm = hcsr04.readMedian()        // three measurements 60 ms apart, the middle one
+    if mm >= 0 {
+        print(mm / 10, "cm", `(${mm} mm)`)
+    } else if hcsr04.error() == hcsr04.OUT_OF_RANGE {
+        print("nothing within 4 m")
+    } else {
+        print("no echo: is the sensor connected?")
+    }
+    mcu.delay(200ms)                      // the sensor wants 60 ms between two measurements
+}

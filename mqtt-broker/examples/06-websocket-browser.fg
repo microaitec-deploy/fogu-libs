@@ -1,0 +1,85 @@
+// 06 — A WebSocket listener for browsers, plus a page that uses it.
+//
+//   fogu examples/06-websocket-browser.fg          serve, then open http://127.0.0.1:8080
+//   fogu examples/06-websocket-browser.fg --demo   check it without a browser, then stop
+//
+// The page (examples/data/dashboard.html) loads MQTT.js from a CDN and
+// connects to ws://<host>:8083/mqtt; it shows every sensors/# value live and
+// has a button that publishes cmd/ping. (The live page needs a browser.)
+import mqttd from "mqtt-broker"
+import web from "fogu:web"
+import http from "fogu:http"
+import websocket from "fogu:websocket"
+import time from "fogu:time"
+
+const demo = Fogu.args.contains("--demo")
+let tcp = "127.0.0.1:1883"
+let ws = "127.0.0.1:8083"           // "0.0.0.0:8083" to accept other machines
+let httpPort = 8080
+if demo {
+    tcp = "127.0.0.1:0"
+    ws = "127.0.0.1:0"
+    httpPort = 18086
+}
+const b = mqttd.start({ tcp: tcp, ws: ws })?
+
+// the page, served by fogu:web; ?ws= tells it where the WebSocket listener is
+const app = web.app()
+app.get("/", (ctx) => web.redirect(`/dashboard.html?ws=ws://${b.ws}/mqtt`))
+app.static("/", Fogu.asset("examples/data"))
+app.listen(httpPort, { quiet: true })?
+
+// commands from the browser
+b.inline().on("cmd/#", fn(m) { print("command from", m.clientId + ":", m.topic, m.payload) })
+
+if !demo {
+    print(`MQTT on mqtt://${b.tcp} and ws://${b.ws}/mqtt`)
+    print(`open http://127.0.0.1:${httpPort} in a browser (Ctrl+C to stop)`)
+    // simulated sensors, so the page has something to show
+    let tick = 0
+    loop {
+        for i, room in ["kitchen", "office", "garage"] {
+            const t = 20.0 + float((tick * 7 + i * 13) % 50) / 10.0
+            b.publish(`sensors/${room}/temperature`, str(t), { retain: true })
+        }
+        tick += 1
+        time.delay(1s)
+    }
+}
+
+// --demo: what the browser does, with fogu:websocket and hand-made MQTT packets
+const page = http.get(`http://127.0.0.1:${httpPort}/dashboard.html`)?
+print("page:", page.status, page.body.contains("mqtt.min.js"))
+
+fn str16(s) {
+    const bs = bytes(s)
+    let out = [len(bs) / 256, len(bs) % 256]
+    for i in 0..len(bs) {
+        out.push(bs[i])
+    }
+    return out
+}
+fn packet(kind, body) {                 // fixed header (bodies < 128 bytes here)
+    return bytes([kind, len(body)].concat(body))
+}
+
+const sock = websocket.connect(`ws://${b.ws}/mqtt`, { protocols: ["mqtt"] })?
+print("subprotocol:", sock.protocol)
+// CONNECT: protocol "MQTT" level 4 (3.1.1), clean session, keep-alive 30 s
+sock.send(packet(0x10, str16("MQTT").concat([4, 0x02, 0, 30]).concat(str16("browser-demo"))))?
+print("CONNACK:", sock.next(2s).bytes.hex())
+// SUBSCRIBE packet id 1, "sensors/#" QoS 0
+sock.send(packet(0x82, [0, 1].concat(str16("sensors/#")).concat([0])))?
+print("SUBACK:", sock.next(2s).bytes.hex())
+
+b.publish("sensors/kitchen/temperature", "21.5")?
+const f = sock.next(2s).bytes
+const n = f[2] * 256 + f[3]
+print("PUBLISH to the browser:", f.slice(4, 4 + n).text(), f.slice(4 + n, len(f)).text())
+
+// PUBLISH from the browser side (QoS 0) → the cmd/# handler above
+sock.send(packet(0x30, str16("cmd/ping").concat([112, 111, 110, 103])))?   // "pong"
+time.delay(100ms)
+print("clients:", b.clients().map((c) => `${c.clientId}:${c.transport}`))
+sock.close()
+b.close()

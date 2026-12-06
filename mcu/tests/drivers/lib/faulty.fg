@@ -1,0 +1,10 @@
+// A module with a mistake that only shows at run time (line 9), for
+// tests/drivers/module-error.fg.
+import shared from "./shared.fg"
+
+export const LIMIT = 3
+
+export fn ratio(a: int, b: int): int {
+    shared.count()
+    return a / b
+}

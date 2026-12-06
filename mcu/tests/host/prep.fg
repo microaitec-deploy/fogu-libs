@@ -1,0 +1,141 @@
+// tests/host/prep — turns a source file of the mcu subset into one the Fogu
+// interpreter runs with the same meaning, for the host tests. The subset is
+// Fogu, but a few things have other names on the host:
+//
+//   [1, 2, x]               a `bytes` value on the chip → bytes([1, 2, x]), a
+//                           buffer, which also stops the program when an item
+//                           is not 0..255 (list indexing, d[0], is untouched)
+//   b: bytes                → b: buffer
+//   bus: i2c, p: pin, …     peripheral handle types the host does not know →
+//                           no annotation
+//   T.slice(a, n)           of a table made with mcu.table → mcu.tableSlice(T, a, n)
+//   s.bytes(), startsWith…  → bytes(s), starts_with…
+//   spi.select()            → spi.selectChip() (`select` is a keyword on the host)
+//
+// Comments and strings are copied as they are, and no line is added or
+// removed, so an error names the same line as in the original file.
+import regex from "fogu:regex"
+
+const HANDLES = "i2c|spi|pin|pwm|adc|uart|table|timer|display|touch"
+
+fn isWordChar(c) {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_"
+}
+
+// Whether a `[` after the code `tail` starts a literal (true) or indexes a value.
+fn startsLiteral(tail) {
+    const t = tail.trim()
+    if t == "" {
+        return true
+    }
+    const last = t.slice(t.len() - 1)
+    if last == ")" || last == "]" || last == "\"" || last == "`" {
+        return false
+    }
+    if !isWordChar(last) {
+        return true
+    }
+    const m = regex.find(t, "[A-Za-z_][A-Za-z0-9_]*$")
+    if m == nil {
+        return false        // a number: 5[…] is not valid anyway
+    }
+    return m.text == "return" || m.text == "in" || m.text == "else"
+}
+
+fn fixLine(line, tables) {
+    let s = line
+    if regex.test(s, "^\\s*(export\\s+)?fn\\b") {
+        s = regex.replaceAll(s, ":\\s*(" + HANDLES + ")\\b", "")
+        s = regex.replaceAll(s, ":\\s*bytes\\b", ": buffer")
+    }
+    s = regex.replaceAll(s, "\\b(let|const)\\s+(\\w+)\\s*:\\s*(" + HANDLES + ")\\b", "$1 $2")
+    s = regex.replaceAll(s, "\\b(let|const)\\s+(\\w+)\\s*:\\s*bytes\\b", "$1 $2: buffer")
+    for t in tables {
+        s = regex.replaceAll(s, "\\b" + t + "\\.slice\\(", "mcu.tableSlice(" + t + ", ")
+    }
+    s = regex.replaceAll(s, "\\b([A-Za-z_][A-Za-z0-9_.]*)\\.bytes\\(\\)", "bytes($1)")
+    s = s.replace(".startsWith(", ".starts_with(").replace(".endsWith(", ".ends_with(")
+    s = s.replace(".select()", ".selectChip()").replace(".deselect()", ".deselectChip()")
+    s = s.replace(".indexOf(", ".index_of(").replace(".toUpperCase(", ".upper(").replace(".toLowerCase(", ".lower(")
+    return s
+}
+
+fn max0(n) {
+    if n < 0 {
+        return 0
+    }
+    return n
+}
+
+fn fixCode(code, tables) {
+    return code.split("\n").map((l) => fixLine(l, tables)).join("\n")
+}
+
+export fn toHost(src) {
+    const tables = regex.findAll(src, "\\b(?:const|let)\\s+(\\w+)\\s*=\\s*mcu\\.table\\(").map((m) => m.groups[0])
+    let out = []
+    const chars = src.chars()
+    const n = chars.len()
+    let code = []           // the code since the last string or comment
+    let carry = ""          // the end of the code before that, for startsLiteral
+    let stack = []        // of each open '[': true when it is a literal
+    let i = 0
+    while i < n {
+        const c = chars[i]
+        let next = ""
+        if i + 1 < n {
+            next = chars[i + 1]
+        }
+        if (c == "/" && next == "/") || c == "\"" || c == "`" {
+            const text = code.join("")
+            if text.trim() != "" {
+                carry = text.slice(max0(text.len() - 60))
+            }
+            out.push(fixCode(text, tables))
+            code = []
+            let lit = [c]
+            i += 1
+            if c == "/" {
+                while i < n && chars[i] != "
+" {
+                    lit.push(chars[i])
+                    i += 1
+                }
+            } else {
+                while i < n && chars[i] != c {
+                    if chars[i] == "\\" && i + 1 < n {
+                        lit.push(chars[i])
+                        i += 1
+                    }
+                    lit.push(chars[i])
+                    i += 1
+                }
+                lit.push(c)
+                i += 1
+                carry = c
+            }
+            out.push(lit.join(""))
+            continue
+        }
+        if c == "[" {
+            const literal = startsLiteral(carry + code.slice(max0(code.len() - 60)).join(""))
+            stack.push(literal)
+            if literal {
+                code.push("bytes([")
+            } else {
+                code.push("[")
+            }
+        } else if c == "]" {
+            if stack.len() > 0 && stack.pop() {
+                code.push("])")
+            } else {
+                code.push("]")
+            }
+        } else {
+            code.push(c)
+        }
+        i += 1
+    }
+    out.push(fixCode(code.join(""), tables))
+    return out.join("")
+}

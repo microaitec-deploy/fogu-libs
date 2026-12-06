@@ -1,0 +1,41 @@
+# The word: D31..D18 thermocouple (signed, 0.25 °C), D17 0, D16 fault,
+# D15..D4 internal (signed, 0.0625 °C), D3 0, D2 short to VCC, D1 short to
+# GND, D0 open.
+begin true
+# 403 * 0.25 = 100.75 °C; 1609 * 0.0625 = 100.5625 °C -> 100.56
+# (the datasheet's "+100.75" and "+100.5625" rows)
+read true 10075 10056 0
+# -1000 * 0.25 = -250.00 °C (table 4); -320 * 0.0625 = -20.0000 °C (table 5)
+negative true true -25000 -2000
+# the thermocouple value stays -250.00; internal 400 * 0.0625 = 25.00 °C
+open true false true -25000 2500
+absent false false 0
+# table 4: +1600.00 = 0110 0100 0000 00; table 5: +127.0000 = 0111 1111 0000
+1600 / 127 true 160000 12700
+# +1000.00 = 0011 1110 1000 00; -55.0000 = 1100 1001 0000
+1000 / -55 true 100000 -5500
+# +25.00 = 0000 0001 1001 00; +25.0000 = 0001 1001 0000
+25 / 25 true 2500 2500
+# -0.25 = 1111 1111 1111 11; -0.0625 = 1111 1111 1111 -> -6.25 hundredths, rounded -6
+-0.25 / -0.0625 true -25 -6
+# -1.00 = 1111 1111 1111 00; -1.0000 = 1111 1111 0000
+-1 / -1 true -100 -100
+0 / 25 true 0 2500
+short to GND false 2 short to VCC false 4
+not a MAX31855 false false false false 0
+# the last good thermocouple value (0.00) and the last internal one answered (25.00)
+kept 0 2500
+# the ends of the two formats: -1080 * 25, 8191 * 25, -2048 * 6.25, 2047 * 6.25 = 12793.75
+convert -27000 204775 -12800 12794
+done
+# 403 = 00 0001 1001 0011 -> 06 4C; 1609 = 0x649 -> 64 90
+[spi] PB2: 00 00 00 00 -> 06 4C 64 90
+[spi] PB2: 00 00 00 00 -> 06 4C 64 90
+# -1000 = 11 1100 0001 1000 -> F0 60; -320 = 0xEC0 -> EC 00
+[spi] PB1: 00 00 00 00 -> F0 60 EC 00
+[spi] PB1: 00 00 00 00 -> F0 60 EC 00
+# thermocouple 0, fault bit D16, internal 0x190, open bit D0
+[spi] PB0: 00 00 00 00 -> 00 01 19 01
+[spi] PB0: 00 00 00 00 -> 00 01 19 01
+[spi] PC0: 00 00 00 00 -> FF FF FF FF
+[spi] PC0: 00 00 00 00 -> FF FF FF FF

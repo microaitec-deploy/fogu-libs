@@ -1,0 +1,63 @@
+# The inputs of the simulated MCP3008: 0, 512, 1023, 100, 300, 700, 5, 1000.
+bad chip false
+begin true 10 8
+single 0 512 1023 1000
+# CH2 - CH3 = 1023 - 100 = 923; CH3 - CH2 is negative: 0; CH5 - CH4 = 700 - 300 = 400
+# (the simulated chip subtracts ideally; a real one wants IN- within 100 mV of ground)
+differential 923 0 400
+refused -1 -1 -1 -1 -1 -1
+# 512 * 5000 / 1024 = 2500; 1023 * 3300 / 1024 = 3296.7
+mV 2500 3296 -1
+mV refused -1 -1 -1
+# The inputs of the simulated MCP3208: 0, 2048, 4095, 1000, 3000, 2500, 1, 4000.
+12 bits true 12 8
+single 2048 4095 4000 0
+# CH4 - CH5 = 3000 - 2500 = 500; CH1 - CH0 = 2048
+differential 500 2048
+# 2048 * 3300 / 4096 = 1650; 4095 * 5500 / 4096 = 5498.6
+mV 1650 5498
+# The inputs of the simulated MCP3004: 10, 20, 30, 40.
+4 inputs true 10 4
+single 40 -1
+# CH2 - CH3 = -10: 0; CH3 - CH2 = 10
+differential 0 10 -1
+3204 true 12 4
+absent true -1 -1
+absent 12 true -1
+done
+# MCP3008 (datasheet figure 6-1): 0x01 = the start bit; then SGL/DIFF D2 D1 D0
+# in the high half of the second byte: 0x80 = single-ended CH0, 0x90 CH1,
+# 0xA0 CH2, 0xF0 CH7. Answer: five undefined bits (1 here), the null bit,
+# B9 B8, then B7..B0: 0 -> F8 00, 512 = 0x200 -> FA 00, 1023 = 0x3FF -> FB FF,
+# 1000 = 0x3E8 -> FB E8.
+[spi] PB2: 01 80 00 -> FF F8 00
+[spi] PB2: 01 90 00 -> FF FA 00
+[spi] PB2: 01 A0 00 -> FF FB FF
+[spi] PB2: 01 F0 00 -> FF FB E8
+# differential: SGL/DIFF 0 and the number of the IN+ input (table 5-2):
+# 0x20 = CH2+ CH3-, 923 = 0x39B; 0x30 = CH3+ CH2-; 0x50 = CH5+ CH4-, 400 = 0x190
+[spi] PB2: 01 20 00 -> FF FB 9B
+[spi] PB2: 01 30 00 -> FF F8 00
+[spi] PB2: 01 50 00 -> FF F9 90
+# MCP3208 (datasheet figure 6-1): 0000 01 SGL D2 | D1 D0 xxxxxx. CH1 = 06 40,
+# CH2 = 06 80, CH7 = 07 C0, CH0 = 06 00. Answer: three undefined bits, the
+# null bit, B11..B8, then B7..B0: 2048 = 0x800 -> E8 00, 4095 -> EF FF,
+# 4000 = 0xFA0 -> EF A0, 0 -> E0 00.
+[spi] PB1: 06 40 00 -> FF E8 00
+[spi] PB1: 06 80 00 -> FF EF FF
+[spi] PB1: 07 C0 00 -> FF EF A0
+[spi] PB1: 06 00 00 -> FF E0 00
+# differential CH4+ CH5- = 0100: 05 00, 500 = 0x1F4; CH1+ CH0- = 0001: 04 40
+[spi] PB1: 05 00 00 -> FF E1 F4
+[spi] PB1: 04 40 00 -> FF E8 00
+# MCP3004: CH3 = 0xB0, 40 = 0x028; CH2+ CH3- = 0x20; CH3+ CH2- = 0x30, 10 = 0x00A
+[spi] PB0: 01 B0 00 -> FF F8 28
+[spi] PB0: 01 20 00 -> FF F8 00
+[spi] PB0: 01 30 00 -> FF F8 0A
+# no chip: the line reads high
+[spi] PC0: 01 80 00 -> FF FF FF
+[spi] PC0: 01 00 00 -> FF FF FF
+[spi] PC0: 06 00 00 -> FF FF FF
+[mcp3008] conversions: CH0 CH1 CH2 CH7 CH2-CH3 CH3-CH2 CH5-CH4
+[mcp3008] conversions: CH1 CH2 CH7 CH0 CH4-CH5 CH1-CH0
+[mcp3008] conversions: CH3 CH2-CH3 CH3-CH2

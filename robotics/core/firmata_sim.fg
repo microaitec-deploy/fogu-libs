@@ -1,0 +1,261 @@
+// robotics/core/firmata_sim — a simulated Firmata board (the device side of the
+// protocol), to develop and test host code without an Arduino. It is a
+// "port" for `Firmata` (write/read), keeps the state of every pin and
+// forwards I2C requests to any I2C bus — usually a `MockI2C` with simulated
+// chips.
+//
+//   import { Firmata } from "robotics/core/firmata"
+//   import { FirmataSim } from "robotics/core/firmata_sim"
+//   import { MockI2C } from "robotics/core/mock"
+//
+//   let sim = new FirmataSim(new MockI2C())
+//   let board = new Firmata(sim)
+//   board.connect()?
+//   board.digitalWrite(13, 1)?
+//   print(sim.pinValue(13))                 // 1
+
+import { toBytes, level } from "./bus.fg"
+import { bit, writeBit } from "./bits.fg"
+import {
+    to7bit, from7bit, DIGITAL_MESSAGE, ANALOG_MESSAGE, REPORT_ANALOG, REPORT_DIGITAL, SET_PIN_MODE,
+    SET_DIGITAL_PIN_VALUE, REPORT_VERSION, SYSTEM_RESET, START_SYSEX, END_SYSEX, EXTENDED_ANALOG,
+    SERVO_CONFIG, STRING_DATA, I2C_REQUEST, I2C_REPLY, I2C_CONFIG, REPORT_FIRMWARE,
+    SAMPLING_INTERVAL, MODE_OUTPUT
+} from "./firmata.fg"
+
+export struct FirmataSim {
+    i2c = nil                 // the bus behind the board (or nil)
+    name = "StandardFirmata.ino"
+    out = []                  // bytes waiting to be read by the host
+    modes = []                // mode of each pin (nil until set)
+    outPorts = []             // digital port values written by the host
+    inPorts = []              // digital input levels, per port
+    values = []               // PWM / servo value of each pin
+    analogIn = []             // analog channel values
+    reportingDigital = []
+    reportingAnalog = []
+    servos = {}               // pin -> [minPulse, maxPulse]
+    samplingMs = 19
+    i2cConfigured = false
+    resets = 0
+    pending = []
+    need = 0
+    inSysex = false
+
+    new(i2c = nil) {
+        this.i2c = i2c
+        this.out = []
+        this.modes = []
+        this.outPorts = []
+        this.inPorts = []
+        this.values = []
+        this.analogIn = []
+        this.reportingDigital = []
+        this.reportingAnalog = []
+        this.servos = {}
+        this.pending = []
+        for i in 0..128 {
+            this.modes.push(nil)
+            this.values.push(0)
+        }
+        for i in 0..16 {
+            this.outPorts.push(0)
+            this.inPorts.push(0)
+            this.analogIn.push(0)
+            this.reportingDigital.push(false)
+            this.reportingAnalog.push(false)
+        }
+    }
+
+    // ---- the port contract ----------------------------------------------
+
+    write(data) {
+        const b = toBytes(data)
+        for x in b { this.receive(x) }
+        return len(b), nil
+    }
+
+    read(max: int = 4096, timeout = nil) {
+        const n = len(this.out)
+        let take = n
+        if max < take { take = max }
+        const chunk = this.out.slice(0, take)
+        this.out = this.out.slice(take)
+        return bytes(chunk), nil
+    }
+
+    // ---- test helpers ----------------------------------------------------
+
+    // The level the host last wrote to an output pin.
+    pinValue(pin: int): int {
+        if bit(this.outPorts[pin / 8], pin % 8) { return 1 }
+        return 0
+    }
+
+    // Drives an input pin from "outside"; reported when the port is watched.
+    setInput(pin: int, v) {
+        const port = pin / 8
+        this.inPorts[port] = writeBit(this.inPorts[port], pin % 8, level(v) == 1)
+        if this.reportingDigital[port] { this.sendDigital(port) }
+    }
+
+    // Sets an analog channel; reported when the channel is watched.
+    setAnalog(channel: int, value: int) {
+        this.analogIn[channel] = value
+        if this.reportingAnalog[channel] { this.sendAnalog(channel) }
+    }
+
+    sendDigital(port: int) {
+        const v = this.inPorts[port]
+        this.out = this.out.concat([DIGITAL_MESSAGE + port, v % 128, v / 128])
+    }
+
+    sendAnalog(channel: int) {
+        const v = this.analogIn[channel]
+        this.out = this.out.concat([ANALOG_MESSAGE + channel, v % 128, (v / 128) % 128])
+    }
+
+    sendSysex(command: int, data: list) {
+        this.out = this.out.concat([START_SYSEX, command]).concat(data).concat([END_SYSEX])
+    }
+
+    // ---- protocol --------------------------------------------------------
+
+    receive(b: int) {
+        if this.inSysex {
+            if b == END_SYSEX {
+                this.inSysex = false
+                this.handleSysex(this.pending)
+                this.pending = []
+            } else {
+                this.pending.push(b)
+            }
+            return nil
+        }
+        if this.need > 0 {
+            this.pending.push(b)
+            this.need -= 1
+            if this.need == 0 {
+                this.handleMessage(this.pending)
+                this.pending = []
+            }
+            return nil
+        }
+        if b == START_SYSEX {
+            this.inSysex = true
+            this.pending = []
+        } else if b == SYSTEM_RESET {
+            this.resets += 1
+            for i in 0..16 { this.outPorts[i] = 0 }
+        } else if b == REPORT_VERSION {
+            this.out = this.out.concat([REPORT_VERSION, 2, 5])
+        } else if b == SET_PIN_MODE || b == SET_DIGITAL_PIN_VALUE {
+            this.pending = [b]
+            this.need = 2
+        } else if b >= 0x80 && b < 0xF0 {
+            const cmd = b - b % 16
+            this.pending = [b]
+            if cmd == DIGITAL_MESSAGE || cmd == ANALOG_MESSAGE {
+                this.need = 2
+            } else if cmd == REPORT_ANALOG || cmd == REPORT_DIGITAL {
+                this.need = 1
+            } else {
+                this.pending = []
+            }
+        }
+        return nil
+    }
+
+    handleMessage(m: list) {
+        const b = m[0]
+        if b == SET_PIN_MODE {
+            this.modes[m[1]] = m[2]
+            return nil
+        }
+        if b == SET_DIGITAL_PIN_VALUE {
+            this.outPorts[m[1] / 8] = writeBit(this.outPorts[m[1] / 8], m[1] % 8, m[2] != 0)
+            return nil
+        }
+        const cmd = b - b % 16
+        const ch = b % 16
+        if cmd == DIGITAL_MESSAGE {
+            // Only pins configured as outputs take the written level.
+            const v = m[1] + m[2] * 128
+            let cur = this.outPorts[ch]
+            for i in 0..8 {
+                if this.modes[ch * 8 + i] == MODE_OUTPUT { cur = writeBit(cur, i, bit(v, i)) }
+            }
+            this.outPorts[ch] = cur
+        } else if cmd == ANALOG_MESSAGE {
+            this.values[ch] = m[1] + m[2] * 128
+        } else if cmd == REPORT_DIGITAL {
+            this.reportingDigital[ch] = m[1] != 0
+            if m[1] != 0 { this.sendDigital(ch) }
+        } else if cmd == REPORT_ANALOG {
+            this.reportingAnalog[ch] = m[1] != 0
+            if m[1] != 0 { this.sendAnalog(ch) }
+        }
+        return nil
+    }
+
+    handleSysex(m: list) {
+        if len(m) == 0 { return nil }
+        const cmd = m[0]
+        if cmd == REPORT_FIRMWARE {
+            this.sendSysex(REPORT_FIRMWARE, [2, 5].concat(to7bit(bytes(this.name).toList())))
+        } else if cmd == SAMPLING_INTERVAL {
+            this.samplingMs = m[1] + m[2] * 128
+        } else if cmd == EXTENDED_ANALOG {
+            let v = 0
+            let mul = 1
+            for i in 2..len(m) {
+                v += m[i] * mul
+                mul *= 128
+            }
+            this.values[m[1]] = v
+        } else if cmd == SERVO_CONFIG {
+            this.servos[str(m[1])] = [m[2] + m[3] * 128, m[4] + m[5] * 128]
+        } else if cmd == I2C_CONFIG {
+            this.i2cConfigured = true
+        } else if cmd == I2C_REQUEST {
+            this.handleI2c(m)
+        }
+        return nil
+    }
+
+    handleI2c(m: list) {
+        const addr = m[1]
+        const mode = (m[2] / 8) % 4
+        const args = from7bit(m.slice(3))
+        if this.i2c == nil || !this.i2cConfigured {
+            this.sendSysex(STRING_DATA, to7bit(bytes("I2C: not configured").toList()))
+            return nil
+        }
+        if mode == 0 {
+            const [_, err] = this.i2c.write(addr, args)
+            if err != nil { this.sendSysex(STRING_DATA, to7bit(bytes(err.message).toList())) }
+            return nil
+        }
+        if mode == 1 {
+            let reg = 0
+            let n = args[0]
+            let res = nil
+            if len(args) >= 2 {
+                reg = args[0]
+                n = args[1]
+                res = this.i2c.writeRead(addr, [reg], n)
+            } else {
+                res = this.i2c.read(addr, n)
+            }
+            const [data, err] = res
+            if err != nil {
+                // Like StandardFirmata: a text message and a reply without data.
+                this.sendSysex(STRING_DATA, to7bit(bytes("I2C: Too few bytes received").toList()))
+                this.sendSysex(I2C_REPLY, to7bit([addr, reg]))
+                return nil
+            }
+            this.sendSysex(I2C_REPLY, to7bit([addr, reg].concat(data.toList())))
+        }
+        return nil
+    }
+}

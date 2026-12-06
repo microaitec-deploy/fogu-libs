@@ -1,0 +1,30 @@
+// Combine two tables with a join, compare against targets, and query with SQL.
+import df from "datascience/dataframe"
+
+const raw = df.readCsv("examples/data/sales.csv")?
+const sales = raw.withColumn("revenue", "units * price")
+const regions = df.readCsv("examples/data/regions.csv")?
+
+// revenue per region, joined with each region's manager and target
+const perRegion = sales.groupBy("region", { revenue: "sum" })
+const report = perRegion
+    .join(regions, "region")
+    .withColumn("pctOfTarget", "round(revenue / target * 100, 1)")
+    .sort("pctOfTarget", { desc: true })
+print(report.toString())
+print("below target:", report.filter("revenue < target").col("manager"))
+
+// the same question in SQL (in-memory SQLite; the frame is `df`, others are named)
+const q = "SELECT r.manager, round(sum(s.units * s.price), 2) AS revenue " +
+    "FROM df s JOIN r ON r.region = s.region " +
+    "GROUP BY r.manager ORDER BY revenue DESC"
+const bySql = sales.sql(q, { r: regions })?
+print(bySql.toString())
+
+// SQL errors are values, not crashes
+const [_bad, err] = sales.sql("SELECT nope FROM df")
+print("error:", err.message)
+
+// build a frame from Fogu data (a map of columns or a list of rows)
+const extra = df.frame({ region: ["North", "Central"], bonus: [50, 30] })
+print(report.join(extra, "region", { how: "left" }).selectColumns("region", "manager", "bonus").toString())

@@ -1,0 +1,56 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { ADXL345 } from "../sensors/adxl345.fg"
+
+test("begin: id check, range, rate, measure", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x53, new RegisterDevice())
+    c.set(0x00, 0xE5)
+    let acc = new ADXL345(bus)
+    expect(acc.begin(4)?).toBe(0xE5)
+    expect(c.writes).toEqual([[0x31, 0x09], [0x2C, 0x0A], [0x2D, 0x08]])
+    acc.setRange(16)?
+    acc.setDataRate(800)?
+    acc.standby(true)?
+    expect(c.get(0x31)).toBe(0x0B)
+    expect(c.get(0x2C)).toBe(0x0D)
+    expect(c.get(0x2D)).toBe(0x00)
+    const [_, e1] = acc.setRange(5)
+    const [_2, e2] = acc.setDataRate(123)
+    expect(e1).toBeError()
+    expect(e2).toBeError()
+    return nil
+})
+
+test("readings in g (3.9 mg/LSB, little-endian)", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x53, new RegisterDevice())
+    c.set(0x00, 0xE5)
+    c.set(0x32, [0x00, 0x01, 0x00, 0xFF, 0x01, 0x00])     // 256, -256, 1
+    let acc = new ADXL345(bus)
+    acc.begin()?
+    expect(acc.readRaw()?).toEqual({ x: 256, y: -256, z: 1 })
+    const a = acc.read()?
+    expect(a.x).toBeCloseTo(0.9984, 1.0e-9)
+    expect(a.y).toBeCloseTo(-0.9984, 1.0e-9)
+    expect(a.z).toBeCloseTo(0.0039, 1.0e-9)
+    return nil
+})
+
+test("offset registers (15.6 mg/LSB, two's complement)", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x53, new RegisterDevice())
+    let acc = new ADXL345(bus)
+    acc.setOffsets(0.0312, -0.0156, 5.0)?
+    expect(c.regs.slice(0x1E, 0x21)).toEqual([0x02, 0xFF, 0x7F])
+    c.set(0x30, 0x83)
+    expect(acc.interrupts()?).toBe(0x83)
+    return nil
+})
+
+test("wrong DEVID", () => {
+    let bus = new MockI2C()
+    bus.attach(0x53, new RegisterDevice())
+    const [_, err] = new ADXL345(bus).begin()
+    expect(err.message).toBe("adxl345: unexpected DEVID 0x00")
+})

@@ -1,0 +1,10 @@
+import modbus from "../modbus.fg"
+const srv = modbus.server("127.0.0.1:0")?
+srv.setHolding(0, [100, 200, 300])
+const plc = modbus.connect("127.0.0.1:" + str(srv.port))?
+print(plc.readHolding(0, 3)?)
+plc.writeCoil(5, true)?
+plc.writeRegisters(10, modbus.fromFloat(21.5))?
+print(modbus.toFloat(plc.readHolding(10, 2)?), srv.changes())
+const [_, err] = plc.readHolding(9999, 5)
+print(err)

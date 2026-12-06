@@ -1,0 +1,247 @@
+// robotics/displays/max7219 — MAX7219 / MAX7221 LED driver over SPI: cascaded
+// 8x8 matrices and 8-digit 7-segment displays (the LedControl library).
+//
+// Every transfer is 16 bits per chip (register, data), most significant
+// bit first; in a chain the first pair sent ends in the last chip. Chip 0 is
+// the one wired to the controller. Chip select (LOAD) must go low for the
+// whole transfer: pass a Pin as `cs`, or let the SPI backend handle it.
+//
+//   import { Max7219 } from "robotics/displays/max7219"
+//   let m = new Max7219(spi, 4)          // four 8x8 modules: 32x8 pixels
+//   m.begin()?
+//   m.setPixel(31, 7, true)
+//   m.flush()?
+//
+//   let seg = new Max7219(spi)
+//   seg.begin()?
+//   seg.printNumber(-1234)?                // right aligned on digits 0..7
+
+import { SPIDevice } from "../core/bus.fg"
+
+export const REG_NOOP = 0x00
+export const REG_DIGIT0 = 0x01
+export const REG_DECODE_MODE = 0x09
+export const REG_INTENSITY = 0x0A
+export const REG_SCAN_LIMIT = 0x0B
+export const REG_SHUTDOWN = 0x0C
+export const REG_DISPLAY_TEST = 0x0F
+
+// Segment bits: DP A B C D E F G (bit 7 .. bit 0).
+const SEGMENTS = {
+    "0": 0x7E, "1": 0x30, "2": 0x6D, "3": 0x79, "4": 0x33, "5": 0x5B, "6": 0x5F, "7": 0x70,
+    "8": 0x7F, "9": 0x7B, " ": 0x00, "-": 0x01, "_": 0x08, "=": 0x09, "A": 0x77, "B": 0x1F,
+    "C": 0x4E, "D": 0x3D, "E": 0x4F, "F": 0x47, "G": 0x5E, "H": 0x37, "I": 0x30, "J": 0x3C,
+    "L": 0x0E, "N": 0x15, "O": 0x1D, "P": 0x67, "R": 0x05, "S": 0x5B, "T": 0x0F, "U": 0x3E,
+    "Y": 0x3B, "°": 0x63
+}
+
+const POW = [1, 2, 4, 8, 16, 32, 64, 128]
+
+// The segment pattern of a character (upper/lower case alike); unknown
+// characters are blank.
+export fn segments(ch: str): int { return SEGMENTS.get(ch.upper(), SEGMENTS.get(ch, 0)) }
+
+export struct Max7219 {
+    dev = nil
+    count = 1
+    rows = []             // count * 8 row bytes (digit registers), chip by chip
+
+    new(spi, count: int = 1, cs = nil) {
+        this.dev = new SPIDevice(spi, cs)
+        this.count = count
+        this.rows = []
+        for i in 0..(count * 8) { this.rows.push(0) }
+    }
+
+    // The same register write to every chip.
+    sendAll(reg: int, value: int) {
+        let tx = []
+        for i in 0..this.count {
+            tx.push(reg)
+            tx.push(value)
+        }
+        return this.dev.write(tx)
+    }
+
+    // A register write to one chip; the others receive no-ops.
+    sendTo(chip: int, reg: int, value: int) {
+        let tx = []
+        let i = this.count - 1
+        while i >= 0 {
+            if i == chip {
+                tx.push(reg)
+                tx.push(value)
+            } else {
+                tx.push(REG_NOOP)
+                tx.push(0)
+            }
+            i -= 1
+        }
+        return this.dev.write(tx)
+    }
+
+    // Leaves test mode, scans all 8 digits, raw segments (no BCD decoding),
+    // blanks the display, sets the intensity and leaves shutdown.
+    begin(level: int = 8) {
+        this.sendAll(REG_DISPLAY_TEST, 0)?
+        this.sendAll(REG_SCAN_LIMIT, 7)?
+        this.sendAll(REG_DECODE_MODE, 0)?
+        this.clear()?
+        this.intensity(level)?
+        return this.shutdown(false)
+    }
+
+    // Brightness 0..15 (duty cycle 1/32 .. 31/32).
+    intensity(level: int, chip = nil) {
+        let v = level
+        if v < 0 { v = 0 }
+        if v > 15 { v = 15 }
+        if chip != nil { return this.sendTo(chip, REG_INTENSITY, v) }
+        return this.sendAll(REG_INTENSITY, v)
+    }
+
+    // true = shutdown (display blanked, registers kept), false = normal operation.
+    shutdown(on: bool) {
+        if on { return this.sendAll(REG_SHUTDOWN, 0) }
+        return this.sendAll(REG_SHUTDOWN, 1)
+    }
+
+    // Number of digits scanned minus one (0..7).
+    scanLimit(n: int) { return this.sendAll(REG_SCAN_LIMIT, n % 8) }
+
+    // Bit n set = Code B decoding (BCD) for digit n; 0 = raw segments.
+    decodeMode(maskBits: int) { return this.sendAll(REG_DECODE_MODE, maskBits) }
+
+    displayTest(on: bool) {
+        if on { return this.sendAll(REG_DISPLAY_TEST, 1) }
+        return this.sendAll(REG_DISPLAY_TEST, 0)
+    }
+
+    // Blanks the buffer and the display.
+    clear() {
+        for i in 0..len(this.rows) { this.rows[i] = 0 }
+        return this.flush()
+    }
+
+    // Sends the 8 row registers of every chip (8 transfers).
+    flush() {
+        for r in 0..8 {
+            let tx = []
+            let i = this.count - 1
+            while i >= 0 {
+                tx.push(REG_DIGIT0 + r)
+                tx.push(this.rows[i * 8 + r])
+                i -= 1
+            }
+            this.dev.write(tx)?
+        }
+        return nil
+    }
+
+    // ----- matrix -----
+
+    width(): int { return this.count * 8 }
+
+    // Buffers one pixel: x runs across the chain (chip = x / 8), y is the
+    // row 0..7; the leftmost column is the most significant bit (D7).
+    setPixel(x: int, y: int, on: bool = true) {
+        if x < 0 || y < 0 || y > 7 || x >= this.count * 8 { return nil }
+        const i = (x / 8) * 8 + y
+        const p = POW[7 - x % 8]
+        const set = (this.rows[i] / p) % 2 == 1
+        if on && !set { this.rows[i] += p }
+        if !on && set { this.rows[i] -= p }
+        return nil
+    }
+
+    getPixel(x: int, y: int): bool {
+        if x < 0 || y < 0 || y > 7 || x >= this.count * 8 { return false }
+        return (this.rows[(x / 8) * 8 + y] / POW[7 - x % 8]) % 2 == 1
+    }
+
+    // Sets and sends one row of one chip.
+    setRow(chip: int, row: int, value: int) {
+        this.rows[chip * 8 + row] = value % 256
+        return this.sendTo(chip, REG_DIGIT0 + row, value % 256)
+    }
+
+    // Sets one column of one chip (bit 7 of `value` = top row) and sends it.
+    setColumn(chip: int, col: int, value: int) {
+        for y in 0..8 { this.setPixel(chip * 8 + col, y, (value / POW[7 - y]) % 2 == 1) }
+        for y in 0..8 { this.sendTo(chip, REG_DIGIT0 + y, this.rows[chip * 8 + y])? }
+        return nil
+    }
+
+    // Copies the top-left (count * 8) x 8 pixels of a Framebuffer and sends them.
+    showFramebuffer(fb) {
+        for c in 0..this.count {
+            for y in 0..8 { this.rows[c * 8 + y] = fb.rowByte(c * 8, y) }
+        }
+        return this.flush()
+    }
+
+    // ----- 7-segment -----
+
+    // Raw segment pattern on a digit (0 = rightmost).
+    setSegments(digit: int, pattern: int, chip: int = 0) {
+        this.rows[chip * 8 + digit] = pattern % 256
+        return this.sendTo(chip, REG_DIGIT0 + digit, pattern % 256)
+    }
+
+    // A hexadecimal digit 0..15, optionally with the decimal point.
+    setDigit(digit: int, value: int, dp: bool = false, chip: int = 0) {
+        let p = segments("0123456789ABCDEF".chars()[value % 16])
+        if dp { p += 0x80 }
+        return this.setSegments(digit, p, chip)
+    }
+
+    setChar(digit: int, ch: str, dp: bool = false, chip: int = 0) {
+        let p = segments(ch)
+        if dp { p += 0x80 }
+        return this.setSegments(digit, p, chip)
+    }
+
+    // Text from the leftmost digit (7); a "." lights the decimal point of
+    // the character before it. At most 8 characters are shown.
+    printText(text: str, chip: int = 0) {
+        let cells = []
+        for ch in text.chars() {
+            if ch == "." && len(cells) > 0 && cells[-1] < 0x80 {
+                cells[-1] = cells[-1] + 0x80
+            } else if ch == "." {
+                cells.push(0x80)
+            } else {
+                cells.push(segments(ch))
+            }
+        }
+        for i in 0..8 {
+            let p = 0
+            if i < len(cells) { p = cells[i] }
+            this.setSegments(7 - i, p, chip)?
+        }
+        return nil
+    }
+
+    // An integer, right aligned, with a minus sign; `decimals` places a
+    // decimal point (printNumber(2150, 2) shows 21.50).
+    printNumber(value: int, decimals: int = 0, chip: int = 0) {
+        let n = value
+        const neg = n < 0
+        if neg { n = -n }
+        let cells = []
+        while n > 0 || len(cells) <= decimals {
+            let p = segments(str(n % 10))
+            if decimals > 0 && len(cells) == decimals { p += 0x80 }
+            cells.push(p)
+            n = n / 10
+        }
+        if neg { cells.push(segments("-")) }
+        if len(cells) > 8 { return nil, error("max7219: number does not fit in 8 digits") }
+        for i in 0..8 {
+            let p = 0
+            if i < len(cells) { p = cells[i] }
+            this.setSegments(i, p, chip)?
+        }
+        return nil
+    }
+}

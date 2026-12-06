@@ -1,0 +1,23 @@
+// Driver test: INA219 on a simulated register set (ina219.json): 12 V on the
+// bus, 40 mV across a 100 mΩ shunt.
+import mcu from "mcu"
+import ina219 from "mcu/drivers/ina219"
+
+const bus = mcu.i2c()
+print("begin", ina219.begin(bus, 0x40, 100))
+print("read", ina219.read(), ina219.busVoltage(), ina219.shuntVoltage(), ina219.current(), ina219.power(), ina219.overflow())
+// the other direction, 5 V, with the overflow flag
+print("reverse", ina219.begin(bus, 0x41, 100), ina219.read(), ina219.busVoltage(), ina219.shuntVoltage(), ina219.current(), ina219.power(), ina219.overflow())
+// the conversion alone: datasheet table 7 (shunt voltage) and the ends of the bus register
+print("shunt", ina219.convertShunt(0x7D00), ina219.convertShunt(0x8300), ina219.convertShunt(0xFFFF), ina219.convertShunt(1))
+print("bus", ina219.convertBus(0xFFF8), ina219.convertBus(0x1F40), ina219.convertBus(0x0007))
+print("current", ina219.currentOf(320000, 100), ina219.currentOf(-320000, 2), ina219.currentOf(10, 100), ina219.currentOf(40000, 0))
+print("configure", ina219.configure(0x199F))
+// the datasheet's example: 10 A through a 2 mΩ shunt at 11.98 V
+print("datasheet", ina219.begin(bus, 0x42, 2), ina219.read(), ina219.busVoltage(), ina219.shuntVoltage(), ina219.current(), ina219.power())
+// the ends of both registers with a 1 mΩ shunt: 320 A (the power is computed another way above 60 A)
+print("largest", ina219.begin(bus, 0x44, 1), ina219.read(), ina219.busVoltage(), ina219.current(), ina219.power())
+// a chip that answers but does not reset to 0x399F is not an INA219
+print("other chip", ina219.begin(bus, 0x43, 100))
+print("absent", ina219.begin(bus, 0x45, 100), ina219.read(), ina219.configure(0x399F), ina219.busVoltage())
+print("done")

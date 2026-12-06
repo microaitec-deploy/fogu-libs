@@ -1,0 +1,110 @@
+// mcu/drivers/max31855 — Maxim MAX31855 cold-junction compensated
+// thermocouple-to-digital converter over SPI (read-only: SCK, CS and SO;
+// nothing goes to MOSI). The K, J, N, T, S, R and E versions of the chip
+// send the same format.
+//
+//   import mcu from "mcu"
+//   import max31855 from "mcu/drivers/max31855"
+//
+//   const dev = mcu.spi({ cs: "D10", freq: 1000000 })
+//   if !max31855.begin(dev) { print("no MAX31855") }
+//   if max31855.read() {
+//       print(max31855.temperature(), max31855.internal())   // -2550 = -25.50 °C, 2306 = 23.06 °C
+//   } else if max31855.fault() == max31855.FAULT_OPEN {
+//       print("thermocouple not connected")
+//   }
+//
+// Units: hundredths of a degree Celsius. The thermocouple temperature comes
+// in steps of 0.25 °C and can be negative; the chip's own (cold junction)
+// temperature in steps of 0.0625 °C, rounded here to 0.01 °C. The chip does
+// not correct the thermocouple's non-linearity (datasheet, "Thermocouple
+// Voltage Conversion").
+//
+// SPI: mode 0, MSB first (the defaults of mcu.spi), at most 5 MHz, with a
+// chip select on the handle. The chip converts by itself, a new value about
+// every 100 ms (70 typical): read() more often returns the same value again.
+//
+// Errors: the two reserved bits (D17, D3) must be low and the 32 bits must
+// not all be zero; a data line that floats high or is stuck low (no chip)
+// fails that, and read() is false with fault() 0. Exactly 0.00 °C on both
+// temperatures at once would also be 32 zero bits and is reported as no
+// answer. A thermocouple fault is a failed read with fault() saying which.
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+// fault(): the thermocouple is open, shorted to GND, shorted to VCC (bits; 0 = none).
+export const FAULT_OPEN = 1
+export const FAULT_GND = 2
+export const FAULT_VCC = 4
+
+let dev: spi = nil
+let outT = 0
+let outInternal = 0
+let outFault: uint8 = 0
+
+// Thermocouple temperature in 0.01 °C from the signed 14-bit value (0.25 °C each).
+export fn convertThermocouple(raw: int): int {
+    return raw * 25
+}
+
+// Internal temperature in 0.01 °C from the signed 12-bit value (0.0625 °C
+// each), rounded to the nearest.
+export fn convertInternal(raw: int): int {
+    return bits.divRound(raw * 625, 100)
+}
+
+// The four bytes of the chip → temperature(), internal() and fault(). False
+// when they are not what a MAX31855 sends (fault() 0) or when they report a
+// thermocouple fault (fault() not 0; internal() is still updated, the
+// thermocouple temperature keeps its last good value).
+export fn decode(d: bytes): bool {
+    outFault = 0
+    if d.len() < 4 || (d[1] & 0x02) != 0 || (d[3] & 0x08) != 0 {
+        return false
+    }
+    if d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 0 {
+        return false
+    }
+    outInternal = convertInternal(bits.signed((d[2] << 4) | (d[3] >> 4), 12))
+    outFault = d[3] & 0x07
+    if outFault != 0 || (d[1] & 0x01) != 0 {
+        return false
+    }
+    outT = convertThermocouple(bits.signed((d[0] << 6) | (d[1] >> 2), 14))
+    return true
+}
+
+// Selects the converter on `spiDev` and reads it once. False when what comes
+// back is not what a MAX31855 sends (no chip, or SO not connected); a chip
+// that reports a thermocouple fault is there: true.
+export fn begin(spiDev: spi): bool {
+    dev = spiDev
+    if decode(dev.read(4)) {
+        return true
+    }
+    return outFault != 0
+}
+
+// Reads both temperatures. False when the chip does not answer (fault() 0)
+// or reports a thermocouple fault (fault() says which).
+export fn read(): bool {
+    return decode(dev.read(4))
+}
+
+// Thermocouple temperature of the last good read(), in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// The chip's own temperature (the cold junction) of the last read() that
+// was answered, in 0.01 °C.
+export fn internal(): int {
+    return outInternal
+}
+
+// The thermocouple faults of the last read(): 0, or FAULT_OPEN, FAULT_GND,
+// FAULT_VCC (bits that can be combined).
+export fn fault(): int {
+    return outFault
+}

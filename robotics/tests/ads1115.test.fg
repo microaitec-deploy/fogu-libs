@@ -1,0 +1,91 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { Reg16Device } from "./_reg16.fg"
+import { ADS1115 } from "../sensors/ads1115.fg"
+
+// A simulated ADS1115: a single-shot write clears OS, the conversion
+// "finishes" after two polls of the config register, and the result depends
+// on the multiplexer setting.
+fn chip(bus, results) {
+    let c = bus.attach(0x48, new Reg16Device())
+    let state = { polls: 0 }
+    c.onWrite = (reg, value, d) => {
+        if reg == 1 && value >= 0x8000 {
+            d.regs[1] = value - 0x8000
+            state.polls = 2
+        }
+    }
+    c.onRead = (reg, d) => {
+        if reg == 1 && d.regs[1] < 0x8000 && d.regs[1] % 512 >= 256 {
+            if state.polls > 0 {
+                state.polls -= 1
+            } else {
+                const mux = (d.regs[1] / 4096) % 8
+                d.set(0, results[mux])
+                d.regs[1] += 0x8000
+            }
+        }
+    }
+    return c
+}
+
+// Results by MUX code: 0..3 differential pairs, 4..7 AIN0..AIN3.
+const RESULTS = [-8000, 100, 200, 300, 16000, 26400, -32768, 32767]
+
+test("single-ended conversions write the right config word", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus, RESULTS)
+    let adc = new ADS1115(bus)
+    expect(adc.readSingle(0)?).toBe(16000)
+    expect(c.writes[0]).toEqual([0x01, 0xC583])             // OS | AIN0 | 2.048 V | single | 128 SPS
+    expect(adc.readVolts(0)?).toBeCloseTo(1.0, 1.0e-9)
+    adc.setGain(4.096)?
+    adc.setRate(860)?
+    expect(adc.readVolts(1)?).toBeCloseTo(3.3, 1.0e-9)
+    expect(c.writes.last()).toEqual([0x01, 0xD3E3])
+    expect(adc.readSingle(2)?).toBe(-32768)
+    expect(adc.readSingle(3)?).toBe(32767)
+    const [_, err] = adc.readSingle(4)
+    expect(err).toBeError()
+    return nil
+})
+
+test("differential conversions", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus, RESULTS)
+    let adc = new ADS1115(bus)
+    adc.setGain(0.256)?
+    expect(adc.readDifferential(0, 1)?).toBe(-8000)
+    expect(c.writes.last()).toEqual([0x01, 0x8B83])
+    expect(adc.readDifferentialVolts(0, 1)?).toBeCloseTo(-0.0625, 1.0e-9)
+    expect(adc.readDifferential(2, 3)?).toBe(300)
+    expect(c.writes.last()).toEqual([0x01, 0xBB83])
+    const [_, err] = adc.readDifferential(1, 2)
+    expect(err).toBeError()
+    return nil
+})
+
+test("gain table, continuous mode, timeout", (): error => {
+    let bus = new MockI2C()
+    let c = bus.attach(0x48, new Reg16Device())
+    let adc = new ADS1115(bus)
+    adc.setGain(6.144)?
+    expect(adc.toVolts(32767)).toBeCloseTo(6.1438125, 1.0e-9)
+    adc.setGain(1.024)?
+    expect(adc.toVolts(-16384)).toBeCloseTo(-0.512, 1.0e-9)
+    const [_, e1] = adc.setGain(3.3)
+    const [_2, e2] = adc.setRate(100)
+    expect(e1).toBeError()
+    expect(e2).toBeError()
+    adc.startContinuous(2)?
+    expect(c.writes.last()).toEqual([0x01, 0x6683])           // AIN2 | 1.024 V | continuous | 128 SPS
+    c.set(0, -1234)
+    expect(adc.last()?).toBe(-1234)
+    // A chip that never reports the end of conversion.
+    c.onWrite = (reg, value, d) => {
+        if reg == 1 { d.regs[1] = 0x0583 }
+    }
+    const [_3, e3] = adc.readSingle(0)
+    expect(e3.message).toBe("ads1115: conversion timed out")
+    return nil
+})

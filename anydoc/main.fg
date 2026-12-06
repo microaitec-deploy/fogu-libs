@@ -1,0 +1,221 @@
+// anydoc — converts documents (doc, docx, odt, rtf, epub, pdf, ppt/pptx/odp,
+// xls/xlsx/xlsb/ods, csv) to GitHub-Flavored Markdown, on the Rust crate
+// `anydoc` 0.2.4 reached through fogu:ffi.
+//
+//   import anydoc from "anydoc"
+//
+//   const md = anydoc.convert("report.docx")?
+//   const [md2, err] = anydoc.convertBytes(fs.readBytes("data.csv")?, "csv")
+//
+// Failures (missing file, unknown or corrupt document, scanned PDF pages that
+// need OCR, encrypted files, a panic inside the converter) are `error` values;
+// `err.cause.message` is the code that says which (see README.md). Wrong argument types or unknown
+// options stop the program, like the standard library does.
+//
+// Every conversion runs on a native worker thread: this task waits for it in
+// slices of SLICE ms and lets the other `fg` tasks run in between, so a large
+// document does not freeze the program (see setCooperative).
+
+import json from "fogu:json"
+import time from "fogu:time"
+import native from "./_native.fg"
+
+export const version = "0.1.0"
+
+// How long one native wait may block (ms) before the other `fg` tasks get a turn.
+const SLICE = 10
+
+let coop = true
+
+// setCooperative(on): `true` (default) waits for conversions in slices so other
+// `fg` tasks keep running; `false` blocks this thread until the conversion ends
+// (no polling at all; every other task is frozen meanwhile).
+export fn setCooperative(on) {
+    coop = on != false && on != nil
+    return nil
+}
+
+export fn cooperative() {
+    return coop
+}
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+// buffers travel as {"$b": hex}; everything else as JSON
+fn enc(v) {
+    const t = typeof(v)
+    if t == "buffer" {
+        return `{"$b":"${v.hex()}"}`
+    }
+    if t == "map" {
+        let parts = []
+        for k, x in v {
+            parts.push(json.stringify(k) + ":" + enc(x))
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    if t == "list" {
+        return "[" + v.map(enc).join(",") + "]"
+    }
+    return json.stringify(v)
+}
+
+// {"$b": hex} → buffer (only walked when the response says "s": 1)
+fn restore(v) {
+    const t = typeof(v)
+    if t == "list" {
+        return v.map(restore)
+    }
+    if t == "map" {
+        if len(v) == 1 && v.has("$b") {
+            return bytes(v["$b"], "hex")
+        }
+        let out = {}
+        for k, x in v {
+            out[k] = restore(x)
+        }
+        return out
+    }
+    return v
+}
+
+// invoke(op, args) → value · error — one native operation, on a worker thread.
+fn invoke(op, args) {
+    const encoded = args.map(enc).join(",")
+    // without cooperation: one wait long enough for any conversion (a day)
+    let slice = SLICE
+    if !coop {
+        slice = 86400000
+    }
+    let text = native.request(`{"op":"${op}","args":[${encoded}],"wait":${slice}}`)
+    while text.starts_with("{\"job\":") {
+        if coop {
+            time.delay(1ms)
+        }
+        const id = json.parse(text).job
+        text = native.request(`{"op":"job.wait","args":[${id},${slice}]}`)
+    }
+    return answer(text)
+}
+
+// call(op, args) → value · error — a quick operation, on this thread.
+fn call(op, args) {
+    return answer(native.request(`{"op":"${op}","args":[${args.map(enc).join(",")}]}`))
+}
+
+fn answer(text) {
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("err") {
+        // the cause is an error whose message is the code (`err.cause.message`):
+        // error() takes only an error or nil as its cause
+        let msg = r.err
+        if r.has("pages") {
+            msg = `${msg} (pages ${r.pages.join(", ")} of ${r.pageCount})`
+        }
+        return nil, error(msg, error(r.code))
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return r.ok
+}
+
+// ---------- API ----------
+
+// convert(path, { format }?) → str · error
+// The Markdown of a document file. The format is detected from the content
+// (the extension is the fallback, and names CSV); `format` forces one: a format
+// name or any extension ("csv", "docx", ".xlsm", "excel"…).
+export fn convert(path, opts = nil) {
+    return invoke("convert", [path, opts])
+}
+
+// convertBytes(data, hint?) → str · error
+// The Markdown of a document in memory (a buffer, or a str holding its text).
+// `hint` is a format ("csv") or { format, filename }: without it the format is
+// detected from the content, which CSV does not carry.
+export fn convertBytes(data, hint = nil) {
+    return invoke("convertBytes", [data, hint])
+}
+
+// extract(path, { format, assets = true, assetsDir }?) → { markdown, format, assets } · error
+// The Markdown plus the embedded assets (images, object payloads), each
+// { id, mediaType, origin, size, data: buffer } — or, with `assetsDir`, written
+// there as <stem>-<id>.<ext> and returned with `path` instead of `data`.
+// PDFs have no assets (they convert straight to Markdown).
+export fn extract(path, opts = nil) {
+    return invoke("extract", [path, opts])
+}
+
+// extractBytes(data, hint?) → { markdown, format, assets } · error
+// extract() for a document in memory; `hint` is a format or
+// { format, filename, assets, assetsDir }.
+export fn extractBytes(data, hint = nil) {
+    return invoke("extractBytes", [data, hint])
+}
+
+// detect(path) → str | nil · error
+// The format of a file, from its content (the extension is the fallback):
+// "doc docx odt rtf epub pdf ppt pptx odp excel ods csv", or nil when unknown.
+export fn detect(path) {
+    return call("detect", [path])
+}
+
+// detectBytes(data, filename?) → str | nil
+export fn detectBytes(data, filename = nil) {
+    return call("detectBytes", [data, filename])
+}
+
+// formats() → [str] — every file extension anydoc converts.
+export fn formats() {
+    return call("formats", [])
+}
+
+// formatTable() → [{ format, extensions }]
+export fn formatTable() {
+    return call("formatTable", [])
+}
+
+// formatOf(nameOrExtension) → str | nil — the format a file name or extension
+// names ("a.PPTM" → "pptx"), without reading anything.
+export fn formatOf(name) {
+    return call("formatOf", [name])
+}
+
+// supported(path) → bool — whether the extension names a convertible format.
+export fn supported(path) {
+    return formatOf(path) != nil
+}
+
+// nativeVersion() → { library, anydoc }
+export fn nativeVersion() {
+    return call("version", [])
+}
+
+// pending() → int — conversions started and not yet collected.
+export fn pending() {
+    return native.count()
+}
+
+// load() → true · error — opens the native library now (it opens on first use).
+export fn load() {
+    return native.load()
+}
+
+// libraryPath() → str | nil — where the native library was loaded from.
+export fn libraryPath() {
+    return native.libraryPath()
+}
+
+// setLibrary(path): use this native library file (or folder) before anything else.
+export fn setLibrary(p) {
+    return native.setLibrary(p)
+}
+
+// candidates() → [str] — where the native library is looked for, in order.
+export fn candidates() {
+    return native.candidates()
+}

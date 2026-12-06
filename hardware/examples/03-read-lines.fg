@@ -1,0 +1,37 @@
+// 03 — Open a real port and print every line a device sends (a GPS receiver,
+// an Arduino printing sensor values, a barcode scanner…).
+// NEEDS A DEVICE. Usage:  fogu 03-read-lines.fg /dev/ttyUSB0 9600
+//                         fogu 03-read-lines.fg COM3 115200        (Windows)
+import serial from "hardware/serial"
+
+// The i-th command-line argument, or a default.
+fn arg(i, def) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return def
+}
+
+const path = arg(0, "/dev/ttyUSB0")
+const baud = int(arg(1, "9600"))
+
+const [port, err] = serial.open(path, { baud: baud, timeout: 2s })
+if err != nil {
+    print(`cannot open ${path}: ${err.message}`)
+    Fogu.exit(1)
+}
+print(`reading ${port.name} at ${baud} baud (Ctrl+C to stop)`)
+
+loop {
+    const [line, rerr] = port.readLine(5s)
+    if rerr != nil {
+        print("(no data for 5 s)")
+        continue
+    }
+    if line.starts_with("$GPGGA") || line.starts_with("$GNGGA") {
+        const f = line.split(",")
+        print("GPS fix:", f[2], f[3], f[4], f[5], "satellites:", f[7])
+    } else {
+        print(line)
+    }
+}

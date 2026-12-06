@@ -1,0 +1,44 @@
+// Driver test: MCP4725 on simulated converters (mcp4725.json): one at 0x62
+// whose EEPROM holds 0xABC and takes 25 ms to store a value, one at 0x61
+// whose EEPROM holds 0xFFF with the power-down bits 11, one at 0x63 whose
+// EEPROM write never ends, and nothing at 0x60.
+// The simulated MCP4725 exists only in the host simulator.
+// boards: host
+import mcu from "mcu"
+import mcp4725 from "mcu/drivers/mcp4725"
+
+const bus = mcu.i2c()
+// after power-up the output register holds what the EEPROM holds
+print("begin", mcp4725.begin(bus, 0x62), mcp4725.read(), mcp4725.readEeprom(), mcp4725.ready())
+print("write", mcp4725.write(2048), mcp4725.read(), mcp4725.readEeprom())
+print("ends", mcp4725.write(4095), mcp4725.read(), mcp4725.write(0), mcp4725.read())
+// nothing is sent for these
+print("out of range", mcp4725.write(-1), mcp4725.write(4096), mcp4725.writeEeprom(-1), mcp4725.writeEeprom(4096), mcp4725.powerDown(0), mcp4725.powerDown(4))
+print("eeprom", mcp4725.writeEeprom(1234), mcp4725.read(), mcp4725.readEeprom())
+
+// the chip while it stores (the command sent directly, without the driver's wait):
+// not ready, and a write() is acknowledged but changes nothing
+bus.write(0x62, [0x60, 0x12, 0x30])
+print("while storing", mcp4725.ready(), mcp4725.write(100), mcp4725.read())
+mcu.delay(50ms)
+print("stored", mcp4725.ready(), mcp4725.read(), mcp4725.readEeprom())
+
+// power-down through 100 kΩ: the status byte shows it, the value stays; write() ends it
+const down = mcp4725.powerDown(2)
+const s1 = bus.read(0x62, 1)
+const kept = mcp4725.read()
+const up = mcp4725.write(291)
+const s2 = bus.read(0x62, 1)
+print("power down", down, s1[0], kept, up, s2[0])
+
+// power-down bits in the EEPROM bytes are not part of the value
+print("stored power-down", mcp4725.begin(bus, 0x61), mcp4725.read(), mcp4725.readEeprom())
+
+// an EEPROM write that does not end: writeEeprom() gives up after 60 ms
+const before = mcu.millis()
+const started = mcp4725.begin(bus, 0x63)
+const stored = mcp4725.writeEeprom(1)
+const took = mcu.millis() - before
+print("timeout", started, stored, took >= 60 && took < 70)
+print("absent", mcp4725.begin(bus, 0x60), mcp4725.write(1), mcp4725.read(), mcp4725.readEeprom(), mcp4725.ready(), mcp4725.writeEeprom(1), mcp4725.powerDown(1))
+print("done")

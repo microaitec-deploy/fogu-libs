@@ -1,0 +1,46 @@
+// 14. A web page that switches the LED: Wi-Fi + an HTTP server (ESP32-C3, ESP32,
+// ESP32-2432S028). Put your network's name and password below; when they do not
+// work, the board makes a network of its own ("fogu-board", password
+// "fogu1234", page at http://192.168.4.1/).
+//
+//   fogu mcu run examples/14-wifi-http-server.fg --board esp32-2432s028 --port COM4
+
+import mcu from "mcu"
+
+const SSID = "your-ssid"
+const PASSWORD = "your-password"
+
+const led = mcu.led().output()
+let on = false
+let hits = 0
+
+if mcu.wifi.connect(SSID, PASSWORD, { timeout: 15s }) {
+    print(`connected: open http://${mcu.wifi.ip()}/`)
+} else {
+    mcu.wifi.accessPoint("fogu-board", "fogu1234")
+    print("no network: join 'fogu-board' (password fogu1234) and open http://192.168.4.1/")
+}
+
+mcu.http.serve(80, (req) => {
+    hits += 1
+    if req.path() == "/led" {
+        on = req.query("on") == "1"
+        led.write(on)
+    }
+    if req.path() == "/" || req.path() == "/led" {
+        req.html(
+            "<!doctype html><meta name=viewport content='width=device-width'>",
+            "<h1>Fogu on a microcontroller</h1>",
+            "<p>LED is <b>", on, "</b> · ", hits, " requests · up ", mcu.millis() / 1000, " s</p>",
+            "<p><a href='/led?on=1'>on</a> · <a href='/led?on=0'>off</a></p>"
+        )
+    } else if req.path() == "/api" {
+        req.json(`{"led": ${on}, "hits": ${hits}, "uptime": ${mcu.millis()}}`)
+    } else {
+        req.text("not found", { status: 404 })
+    }
+})
+
+loop {
+    mcu.delay(1s)
+}

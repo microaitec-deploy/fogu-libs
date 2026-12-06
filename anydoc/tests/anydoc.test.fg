@@ -1,0 +1,67 @@
+// fogu:test suite: library lookup, return shapes, errors, cooperative waiting.
+import { test, expect } from "fogu:test"
+import anydoc from "../main.fg"
+import fs from "fogu:fs"
+import path from "fogu:path"
+import time from "fogu:time"
+
+test("the native library is found", () => {
+    expect(anydoc.load()).toBe(true)
+    expect(anydoc.libraryPath()).toContain("fogu_anydoc")
+    expect(anydoc.nativeVersion().anydoc).toBe("0.2.4")
+})
+
+test("every sample converts to Markdown", () => {
+    const want = {
+        "sample.csv": "| Apples | 3 | 1.25 |",
+        "sample.docx": "# Quarterly report",
+        "sample.epub": "# Chapter one",
+        "sample.odt": "- second item",
+        "sample.pdf": "Hello PDF",
+        "sample.pptx": "## Slide two",
+        "sample.rtf": "**bold**",
+        "sample.xlsx": "| Pears | 10 |",
+    }
+    for f, text in want {
+        const [md, err] = anydoc.convert(path.join("fixtures", f))
+        expect(err).toBe(nil)
+        expect(md).toContain(text)
+    }
+})
+
+test("failures are error values with a code", () => {
+    const [md, err] = anydoc.convert("fixtures/nope.odt")
+    expect(md).toBe(nil)
+    expect(err.cause.message).toBe("io")
+    const [_x, bad] = anydoc.convertBytes("hello")
+    expect(bad.cause.message).toBe("unsupported")
+    const [_y, corrupt] = anydoc.convert("fixtures/corrupt.docx")
+    expect(corrupt.cause.message).toBe("malformed")
+})
+
+test("a big conversion lets other tasks run", () => {
+    // ~4 MB of CSV: long enough to span several wait slices
+    let rows = ["id,name,value"]
+    for i in 0..60000 {
+        rows.push(`${i},item number ${i},${i * 3}`)
+    }
+    const big = rows.join("\n")
+    let ticks = 0
+    let running = true
+    fg fn() {
+        while running {
+            ticks += 1
+            time.delay(1ms)
+        }
+    }()
+    const t0 = time.monotonic()
+    const md = anydoc.convertBytes(big, "csv")?
+    const elapsed = time.monotonic() - t0
+    running = false
+    expect(md).toContain("| 59999 | item number 59999 | 179997 |")
+    expect(anydoc.pending()).toBe(0)
+    // the ticker ran while the conversion was in progress
+    if elapsed > 0.03 {
+        expect(ticks > 0).toBe(true)
+    }
+})

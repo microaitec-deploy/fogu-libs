@@ -1,0 +1,11 @@
+{
+  "gpio": [
+    { "kind": "dht", "pin": "PB0",
+      "frames": [[2, 140, 1, 95, 238], [2, 140, 128, 101, 115], [2, 140, 1, 95, 239], [1, 244, 0, 250, 239]] },
+    { "kind": "dht", "pin": "PB1", "start_ms": 18, "bytes": [53, 0, 24, 4, 81] },
+    { "kind": "dht", "pin": "PC0", "high0_us": 30, "high1_us": 68, "bytes": [1, 244, 0, 250, 239] },
+    { "kind": "dht", "pin": "PC1", "stop_after_bits": 20, "bytes": [2, 140, 1, 95, 238] },
+    { "kind": "stuck", "pin": "PC2", "high": false }
+  ],
+  "log": true
+}

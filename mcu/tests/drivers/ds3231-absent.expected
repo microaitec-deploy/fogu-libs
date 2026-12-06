@@ -1,0 +1,7 @@
+# nothing answers at 0x68: begin false; lostPower true (the time is not to be trusted)
+begin false lost power true
+# read false, and the values are those before any read: 2000-01-01 00:00:00
+read false 2000 1 1 0 0 0
+# set false; the temperature's "no answer" value
+set false temperature -32768
+done

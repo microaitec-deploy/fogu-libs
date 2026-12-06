@@ -1,0 +1,32 @@
+no begin false false false
+begin true 0
+move 8 true 8
+move -7 true 1 0
+speed true false false true
+refused false false false 1
+begin full true 0
+speed full true false true
+move 4 true 4
+target true false
+arrived 2 false true true 100
+done
+# The simulated rotor counts in half steps. The mock's clock: the driver
+# writes IN1..IN4 one after the other, 2 µs each, and the motor looks at the
+# coils 10 µs after the last pin that changed, so a step time shows as the
+# time asked plus the difference between the pins that changed (IN1: 2 µs …
+# IN4: 8 µs).
+# 8 half steps at 500 per second (2000 µs): the pins that change are
+# IN2 IN1 IN3 IN2 IN4 IN3 IN1 IN4 → 1998 2004 1998 2004 1998 1996 2006
+[uln2003] rotor at 8 half-steps, moves of 1: 8, of 2: 0, interval 1996..2006 us, coils on
+[uln2003] rotor at 8 half-steps, moves of 1: 0, of 2: 0, coils off
+# 7 back, after the coil of the present state came on again (no move):
+# IN4 IN1 IN3 IN4 IN2 IN3 IN1 → 1994 2004 2002 1996 2002 1996
+[uln2003] rotor at 1 half-steps, moves of 1: 7, of 2: 0, interval 1994..2004 us, coils on
+[uln2003] rotor at 1 half-steps, moves of 1: 0, of 2: 0, coils off
+# 4 full steps at 250 per second (4000 µs) = 8 half steps: the last pin that
+# changes is IN3 IN4 IN3 IN4 → 4002 3998 4002
+[uln2003] rotor at 9 half-steps, moves of 1: 0, of 2: 4, interval 3998..4002 us, coils on
+# 2 full steps back: IN4, then IN3 → 3998
+[uln2003] rotor at 5 half-steps, moves of 1: 0, of 2: 2, interval 3998..3998 us, coils on
+[uln2003] rotor at 5 half-steps, moves of 1: 0, of 2: 0, coils off
+[uln2003] rotor at 5 half-steps, moves of 1: 0, of 2: 0, coils off, 1 invalid transitions, 1 invalid patterns

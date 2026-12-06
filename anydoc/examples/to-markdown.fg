@@ -1,0 +1,89 @@
+// to-markdown — converts every document in a folder to Markdown: report.docx
+// becomes report.md (report.docx.md when another file is also named report.*),
+// in the same folder or in another one.
+//
+//   fogu examples/to-markdown.fg <folder> [out-folder] [--assets]
+//
+// --assets also writes the embedded images of each document into
+// <out-folder>/<name>-assets/. Files whose extension anydoc does not know are
+// skipped; documents that fail (corrupt, encrypted, scanned PDFs needing OCR)
+// are reported and the others go on. Subfolders are not visited.
+//
+// `import anydoc from "anydoc"` resolves to the installed package (`fogu add
+// anydoc`) or, in a checkout of the Fogu repository, to libs/anydoc.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const args = Fogu.args.filter((a) => a != "--assets")
+const withAssets = Fogu.args.contains("--assets")
+if len(args) < 1 {
+    print("usage: fogu examples/to-markdown.fg <folder> [out-folder] [--assets]")
+    Fogu.exit(2)
+}
+const src = args[0]
+let out = src
+if len(args) > 1 {
+    out = args[1]
+}
+fs.mkdir(out)?
+
+// stems used by more than one convertible file keep their extension
+let stems = {}
+for name in fs.list(src)? {
+    if anydoc.supported(name) {
+        const s = path.stem(name)
+        stems[s] = (stems[s] ?? 0) + 1
+    }
+}
+fn outName(name) {
+    if stems[path.stem(name)] > 1 {
+        return name
+    }
+    return path.stem(name)
+}
+
+let converted = 0
+let failed = 0
+let skipped = 0
+for name in fs.list(src)? {
+    const file = path.join(src, name)
+    if !fs.isFile(file) {
+        continue
+    }
+    if !anydoc.supported(name) {
+        skipped += 1
+        continue
+    }
+    const base = outName(name)
+    const target = path.join(out, base + ".md")
+    let markdown = ""
+    let note = ""
+    if withAssets {
+        const [doc, err] = anydoc.extract(file, { assetsDir: path.join(out, base + "-assets") })
+        if err != nil {
+            print(`FAIL ${name}: ${err.message} [${err.cause.message}]`)
+            failed += 1
+            continue
+        }
+        markdown = doc.markdown
+        if len(doc.assets) > 0 {
+            note = ` + ${len(doc.assets)} assets`
+        }
+    } else {
+        const [md, err] = anydoc.convert(file)
+        if err != nil {
+            print(`FAIL ${name}: ${err.message} [${err.cause.message}]`)
+            failed += 1
+            continue
+        }
+        markdown = md
+    }
+    fs.writeText(target, markdown)?
+    converted += 1
+    print(`ok   ${name} -> ${target} (${len(markdown)} chars${note})`)
+}
+print(`${converted} converted, ${failed} failed, ${skipped} skipped`)
+if failed > 0 {
+    Fogu.exit(1)
+}

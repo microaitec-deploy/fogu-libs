@@ -1,0 +1,172 @@
+// _native.fg — finds and opens the native library (libs/face/native)
+// through fogu:ffi and wraps its three C functions:
+//
+//   const char* ffc_call(const char* request_json)   one operation, JSON in/out
+//   void        ffc_release(u64 handle)                frees one native object
+//   u64         ffc_count(void)                        live native objects
+//
+// The library is looked up lazily, on the first call (see `candidates`).
+
+import ffi from "fogu:ffi"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const NAME = "fogu_face"
+const REL = "native/target/release"
+
+let ffcCall = nil
+let ffcRelease = nil
+let ffcCount = nil
+let explicit = nil
+let loadedFrom = nil
+
+// The file cargo builds on this platform: libfogu_face.so (Linux),
+// libfogu_face.dylib (macOS), fogu_face.dll (Windows: no "lib").
+export fn fileName() {
+    if Fogu.os == "windows" || ffi.suffix == ".dll" {
+        return NAME + ffi.suffix
+    }
+    return "lib" + NAME + ffi.suffix
+}
+
+fn envVar(name) {
+    const v = Fogu.env[name]
+    if v == nil || v == "" {
+        return nil
+    }
+    return v
+}
+
+fn home() {
+    const h = envVar("FOGU_HOME")
+    if h != nil {
+        return h
+    }
+    const user = envVar("HOME") ?? envVar("USERPROFILE")
+    if user == nil {
+        return nil
+    }
+    return path.join(user, ".fogu")
+}
+
+// A path that may be the library file itself or the folder that holds it.
+fn fileOrDir(p, out) {
+    if fs.isDir(p) {
+        out.push(path.join(p, fileName()))
+    } else {
+        out.push(p)
+    }
+}
+
+// Where the library is looked for, in order.
+export fn candidates() {
+    const file = fileName()
+    let out = []
+    if explicit != nil {
+        fileOrDir(explicit, out)
+    }
+    const fromEnv = envVar("FOGU_FACE_LIB")
+    if fromEnv != nil {
+        fileOrDir(fromEnv, out)
+    }
+    // the project being run (Fogu.asset is relative to the nearest fogu.json of the main
+    // program): the library itself, a checkout under libs/, or a vendored package
+    // (native/lib/ holds prebuilt or cross-compiled binaries, see the README)
+    for base in [".", path.join("libs", "face"), path.join("fogu_modules", "face")] {
+        out.push(Fogu.asset(path.join(base, REL, file)))
+        out.push(Fogu.asset(path.join(base, "native", "lib", file)))
+    }
+    const libs = envVar("FOGU_LIBS")
+    if libs != nil {
+        out.push(path.join(libs, "face", REL, file))
+        out.push(path.join(libs, "face", "native", "lib", file))
+    }
+    const h = home()
+    if h != nil {
+        out.push(path.join(h, "libs", "face", REL, file))
+        out.push(path.join(h, "libs", "face", "native", "lib", file))
+        // packages installed with `fogu add` live in $FOGU_HOME/fogu_modules/<name>@<commit>
+        // (native/lib/ holds the prebuilt binaries of the packages on the Fogu server)
+        for p in Fogu.glob(path.join(h, "fogu_modules", "face@*", "native", "lib", file)) {
+            out.push(p)
+        }
+        for p in Fogu.glob(path.join(h, "fogu_modules", "face@*", REL, file)) {
+            out.push(p)
+        }
+    }
+    return out
+}
+
+// setLibrary(path): use this library file (or folder) before anything else.
+export fn setLibrary(p) {
+    explicit = p
+    ffcCall = nil
+    return nil
+}
+
+// load() → true · error — opens the library (once).
+export fn load() {
+    if ffcCall != nil {
+        return true
+    }
+    let tried = []
+    for p in candidates() {
+        if fs.isFile(p) {
+            const [lib, err] = ffi.open(p)
+            if err != nil {
+                return nil, error(`face: cannot load the native library ${p}: ${err.message}`)
+            }
+            const [c, e1] = lib.func("ffc_call", ["str"], "str")
+            const [r, e2] = lib.func("ffc_release", ["u64"], "void")
+            const [n, e3] = lib.func("ffc_count", [], "u64")
+            const e = e1 ?? e2 ?? e3
+            if e != nil {
+                return nil, error(`face: ${p} is not the face library: ${e.message}`)
+            }
+            ffcCall = c
+            ffcRelease = r
+            ffcCount = n
+            loadedFrom = p
+            return true
+        }
+        if !tried.contains(p) {
+            tried.push(p)
+        }
+    }
+    return nil, error(`face: the native library ${fileName()} was not found. Build it with \`cargo build --release\` in libs/face/native, or set FOGU_FACE_LIB to its path. Looked in: ${tried.join(", ")}`)
+}
+
+// The path of the loaded library (nil before the first call).
+export fn libraryPath() {
+    return loadedFrom
+}
+
+fn ensure() {
+    if ffcCall == nil {
+        const [_ok, err] = load()
+        if err != nil {
+            panic(err.message)
+        }
+    }
+}
+
+// request(json) → json: one ffc_call (stops the program when the library is missing).
+export fn request(text) {
+    ensure()
+    return ffcCall(text)
+}
+
+// release(handle): frees one native object.
+export fn release(h) {
+    if ffcCall == nil || h == nil || h == 0 {
+        return nil
+    }
+    ffcRelease(h)
+    return nil
+}
+
+// count() → how many native objects are alive.
+export fn count() {
+    ensure()
+    return ffcCount()
+}

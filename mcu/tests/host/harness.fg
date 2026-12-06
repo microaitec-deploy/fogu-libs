@@ -1,0 +1,179 @@
+// tests/host/harness — runs the driver tests of tests/drivers on the host:
+// the same NAME.fg, NAME.json (scenario) and NAME.expected as the emulator
+// runner (tests/drivers/run.sh), but in the Fogu interpreter, with the
+// simulated `mcu` module of this folder in place of a chip.
+//
+// For each run it builds a folder in the system's temp directory:
+//   libs/mcu/            fogu.json, the simulated mcu module, drivers/ (prepared copies)
+//   t/NAME.fg, t/lib/    the test and its own modules (prepared copies)
+// and runs `fogu t/_run_NAME.fg` with FOGU_LIBS pointing at libs/.
+// "Prepared" is what prep.fg does: the chip's `bytes` and handle types under
+// their host names. Used by run.fg (command line) and drivers.test.fg (fogu test).
+import fs from "fogu:fs"
+import path from "fogu:path"
+import process from "fogu:process"
+import { toHost } from "./prep.fg"
+
+// The simulated mcu module: mcu.fg and every sim_*.fg of this folder.
+
+// The library's folder: the nearest one at or above the working folder that
+// has fogu.json and drivers/.
+export fn libRoot() {
+    let dir = fs.cwd()
+    for i in 0..8 {
+        if fs.isFile(path.join(dir, "fogu.json")) && fs.isDir(path.join(dir, "drivers")) {
+            return dir
+        }
+        dir = path.dirname(dir)
+    }
+    return nil, error("run this inside the mcu library (no fogu.json with drivers/ at or above the working folder)")
+}
+
+// The interpreter that runs the tests: $FOGU_BIN, else this process's own
+// executable (Linux), else `fogu` from the PATH.
+fn foguBin() {
+    const named = Fogu.env.FOGU_BIN
+    if named != nil && named != "" {
+        return named
+    }
+    const exe = `/proc/${process.pid}/exe`
+    if fs.exists(exe) {
+        const [r, err] = process.run("readlink", [exe])
+        if err == nil && r.ok && r.stdout.trim() != "" {
+            return r.stdout.trim()
+        }
+    }
+    return "fogu"
+}
+
+fn copyPrepared(src, dst) {
+    fs.writeText(dst, toHost(fs.readText(src)?))?
+    return true, nil
+}
+
+// Builds the folder; returns { root, tmp, fogu }.
+export fn prepare() {
+    const root = libRoot()?
+    const tmp = path.join(fs.tempDir(), `fogu-mcu-host-${process.pid}`)
+    if fs.exists(tmp) {
+        fs.removeAll(tmp)?
+    }
+    const lib = path.join(tmp, "libs", "mcu")
+    fs.mkdir(path.join(lib, "drivers"))?
+    fs.mkdir(path.join(tmp, "t", "lib"))?
+    fs.writeText(path.join(lib, "fogu.json"), "{ \"name\": \"mcu\", \"version\": \"0.0.0\", \"entry\": \"mcu.fg\" }\n")?
+    for f in fs.list(path.join(root, "tests", "host"))? {
+        if f == "mcu.fg" || (f.starts_with("sim_") && f.ends_with(".fg")) {
+            fs.copy(path.join(root, "tests", "host", f), path.join(lib, f))?
+        }
+    }
+    for f in fs.list(path.join(root, "drivers"))? {
+        if f.ends_with(".fg") {
+            copyPrepared(path.join(root, "drivers", f), path.join(lib, "drivers", f))?
+        }
+    }
+    const shared = path.join(root, "tests", "drivers", "lib")
+    if fs.isDir(shared) {
+        for f in fs.list(shared)? {
+            if f.ends_with(".fg") {
+                copyPrepared(path.join(shared, f), path.join(tmp, "t", "lib", f))?
+            }
+        }
+    }
+    return { root: root, tmp: tmp, fogu: foguBin() }, nil
+}
+
+export fn cleanup(ctx) {
+    fs.removeAll(ctx.tmp)
+}
+
+// "// boards: pico uno" in a test limits it to those runners ("host" is this
+// one); a test without that line runs everywhere.
+fn boardsOf(src) {
+    for line in src.lines() {
+        if line.starts_with("// boards:") {
+            return line.slice(10).trim().split(" ")
+        }
+    }
+    return nil
+}
+
+// The tests that run on the host, sorted.
+export fn names(ctx) {
+    let out = []
+    const dir = path.join(ctx.root, "tests", "drivers")
+    for f in fs.list(dir)? {
+        if !f.ends_with(".fg") {
+            continue
+        }
+        const boards = boardsOf(fs.readText(path.join(dir, f))?)
+        if boards == nil || boards.contains("host") {
+            out.push(f.slice(0, f.len() - 3))
+        }
+    }
+    return out, nil
+}
+
+fn significant(text, isExpected) {
+    let out = []
+    for raw in text.replace("\r", "").split("\n") {
+        if raw == "" || raw.starts_with("[emulator]") {
+            continue
+        }
+        if isExpected && raw.starts_with("# ") {
+            continue
+        }
+        out.push(raw)
+    }
+    return out
+}
+
+// Runs one test; returns { name, ok, lines, diff } where `diff` lists the
+// lines that differ ("< expected", "> got").
+export fn runOne(ctx, name) {
+    const dir = path.join(ctx.root, "tests", "drivers")
+    const t = path.join(ctx.tmp, "t")
+    copyPrepared(path.join(dir, name + ".fg"), path.join(t, name + ".fg"))?
+    let scenario = path.join(dir, name + ".json")
+    if !fs.exists(scenario) {
+        scenario = "-"
+    }
+    let expected = path.join(dir, name + ".host.expected")
+    if !fs.exists(expected) {
+        expected = path.join(dir, name + ".expected")
+    }
+    const wrapper = `import mcu from "mcu"\nconst m = import("./${name}.fg")\nif typeof(m) == "error" {\n    print("[host] " + m.message)\n}\nmcu.simReport()\n`
+    fs.writeText(path.join(t, `_run_${name}.fg`), wrapper)?
+    const env = { FOGU_LIBS: path.join(ctx.tmp, "libs"), MCU_SCENARIO: scenario }
+    const r = process.run(ctx.fogu, [`_run_${name}.fg`], { cwd: t, env: env })?
+    const got = significant(r.stdout, false)
+    if !r.ok {
+        got.push(`[host] the program stopped (exit ${r.code})`)
+        for l in significant(r.stderr, false) {
+            got.push("[host] " + l)
+        }
+    }
+    const want = significant(fs.readText(expected)?, true)
+    let diff = []
+    let i = 0
+    while i < want.len() || i < got.len() {
+        let w = nil
+        let g = nil
+        if i < want.len() {
+            w = want[i]
+        }
+        if i < got.len() {
+            g = got[i]
+        }
+        if w != g {
+            if w != nil {
+                diff.push(`${i + 1} < ${w}`)
+            }
+            if g != nil {
+                diff.push(`${i + 1} > ${g}`)
+            }
+        }
+        i += 1
+    }
+    return { name: name, ok: diff.len() == 0, lines: got.len(), diff: diff }, nil
+}

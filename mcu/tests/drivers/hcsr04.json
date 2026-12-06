@@ -1,0 +1,9 @@
+{
+  "gpio": [
+    { "kind": "hcsr04", "trig": "PB0", "echo": "PB1",
+      "echo_us": [5830, 5830, 5830, 116, 23324, 1060, 1166, 5830, 1750, 1166, 0, 1750, 0, 0, 1750, 5830] },
+    { "kind": "hcsr04", "trig": "PB3", "echo": "PB4", "echo_us": 38000 },
+    { "kind": "stuck", "pin": "PC3", "high": true }
+  ],
+  "log": true
+}

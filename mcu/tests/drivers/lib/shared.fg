@@ -1,0 +1,6 @@
+// A module imported by another module and by the program.
+export let calls = 0
+
+export fn count() {
+    calls += 1
+}

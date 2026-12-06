@@ -1,0 +1,137 @@
+// mcu/drivers/ina219 — Texas Instruments INA219 high-side current and power
+// monitor over I2C.
+//
+//   import mcu from "mcu"
+//   import ina219 from "mcu/drivers/ina219"
+//
+//   const bus = mcu.i2c()
+//   if !ina219.begin(bus, 0x40, 100) { print("no INA219") }   // 100 mΩ: the R100 shunt of the usual boards
+//   loop {
+//       if ina219.read() {
+//           print(ina219.busVoltage(), ina219.current(), ina219.power())   // mV, µA, mW
+//       }
+//       mcu.delay(1s)
+//   }
+//
+// Units: bus voltage in millivolts, shunt voltage in microvolts, current in
+// microamperes, power in milliwatts.
+//
+// The current is computed here from the shunt voltage and the shunt's
+// resistance (I = V / R), not by the chip's own current register, so nothing
+// has to be calibrated: give begin() the resistance in milliohms. The chip
+// runs in its power-on configuration: 32 V bus range, ±320 mV shunt range
+// (±3.2 A with a 100 mΩ shunt), 12 bits, continuous conversion (a new value
+// about every millisecond).
+//
+// One device at a time (begin() selects it; for several monitors call
+// begin() with the other address before reading it).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x40
+
+const REG_CONFIG = 0
+const REG_SHUNT = 1
+const REG_BUS = 2
+
+let bus: i2c = nil
+let addr: uint8 = 0x40
+let shunt = 100
+let outBus = 0
+let outShunt = 0
+let outOverflow = false
+
+// Bus voltage in mV from the bus voltage register: bits 15..3, 4 mV each.
+export fn convertBus(reg: int): int {
+    return (reg >> 3) * 4
+}
+
+// Shunt voltage in µV from the shunt voltage register: signed, 10 µV each.
+export fn convertShunt(reg: int): int {
+    return int16(reg) * 10
+}
+
+// Current in µA through a shunt of `milliohms` with `microvolts` across it
+// (0 when `milliohms` is not positive). Made for what the chip can measure:
+// up to ±327680 µV, with a shunt of 1 mΩ or more.
+export fn currentOf(microvolts: int, milliohms: int): int {
+    if milliohms <= 0 {
+        return 0
+    }
+    // µV * 1000 / mΩ, without passing 32 bits
+    return bits.mulDiv(microvolts, 1000, milliohms)
+}
+
+// Selects the monitor on `i2cBus` at `address` (0x40..0x4F) with a shunt of
+// `shuntMilliohms`, and resets it to its power-on configuration (0x399F).
+// False when nothing answers there, or what answers does not have that
+// configuration after the reset (another chip).
+export fn begin(i2cBus: i2c, address: int, shuntMilliohms: int): bool {
+    bus = i2cBus
+    addr = address
+    shunt = shuntMilliohms
+    if !bus.write(addr, [REG_CONFIG, 0x80, 0x00]) {
+        return false
+    }
+    mcu.delay(1ms)
+    const c = bus.writeRead(addr, [REG_CONFIG], 2)
+    return c.len() == 2 && c[0] == 0x39 && c[1] == 0x9F
+}
+
+// Writes the configuration register (datasheet table 3), e.g. 0x199F for the
+// 16 V bus range, or 0x219F for the ±40 mV shunt range with the 32 V bus range.
+export fn configure(config: int): bool {
+    return bus.write(addr, [REG_CONFIG, (config >> 8) & 0xFF, config & 0xFF])
+}
+
+// Reads the shunt and the bus voltage. False when the chip does not answer;
+// the last good values stay.
+export fn read(): bool {
+    const s = bus.writeRead(addr, [REG_SHUNT], 2)
+    if s.len() < 2 {
+        return false
+    }
+    const b = bus.writeRead(addr, [REG_BUS], 2)
+    if b.len() < 2 {
+        return false
+    }
+    outShunt = convertShunt(bits.u16(s[0], s[1]))
+    const reg = bits.u16(b[0], b[1])
+    outBus = convertBus(reg)
+    // bit 0 of the bus voltage register: the chip's power / current math overflowed
+    outOverflow = (reg & 1) != 0
+    return true
+}
+
+// Voltage of the bus (the load side of the shunt) at the last read(), in mV.
+export fn busVoltage(): int {
+    return outBus
+}
+
+// Voltage across the shunt at the last read(), in µV (negative when the
+// current flows from IN- to IN+).
+export fn shuntVoltage(): int {
+    return outShunt
+}
+
+// Current at the last read(), in µA.
+export fn current(): int {
+    return currentOf(outShunt, shunt)
+}
+
+// Power taken by the load at the last read(), in mW (bus voltage × current).
+export fn power(): int {
+    const ua = current()
+    // mV * µA / 1000000, in two exact steps while the current is below 60 A;
+    // above, mA * mV / 1000 without the product (mulDiv: 32764 * 1000 fits)
+    if ua > 60000000 || ua < -60000000 {
+        return bits.mulDiv(ua / 1000, outBus, 1000)
+    }
+    return bits.mulDiv(ua, outBus, 1000) / 1000
+}
+
+// True when the chip flagged a math overflow at the last read().
+export fn overflow(): bool {
+    return outOverflow
+}

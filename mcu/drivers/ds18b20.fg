@@ -1,0 +1,303 @@
+// mcu/drivers/ds18b20 — Maxim DS18B20 temperature sensor (-55 to +125 °C,
+// 9 to 12 bits) on a 1-Wire bus: one sensor per pin, addressed with Skip ROM.
+//
+//   import mcu from "mcu"
+//   import ds18b20 from "mcu/drivers/ds18b20"
+//
+//   if !ds18b20.begin(mcu.pin("GP4")) { print("no DS18B20, error", ds18b20.error()) }
+//   loop {
+//       if ds18b20.read() {                        // converts (750 ms at 12 bits) and reads
+//           print(ds18b20.temperature())           // 2506 = 25.06 °C, -1013 = -10.13 °C
+//       } else {
+//           print("DS18B20 error", ds18b20.error())    // 1 no sensor, 2 line low, 4 CRC, …
+//       }
+//       mcu.delay(1s)
+//   }
+//
+// Wiring: GND, VDD to 3.3 V or 5 V, DQ to the pin, and a 4.7 kΩ resistor
+// from DQ to VDD. The sensor must be powered through VDD: parasite power
+// (VDD tied to GND) needs a strong pull-up during the conversion, which
+// this driver does not make. Several sensors: one pin each, begin() again
+// to switch (the ROM search for several sensors on one pin is not here).
+//
+// Units: temperature in hundredths of a degree Celsius (the sensor's step
+// is 1/16 °C at 12 bits: 6.25 hundredths, rounded to the nearest).
+//
+// Without waiting: start() begins a conversion and returns at once; later
+// (conversionMs() later at most, or when ready() says so) fetch() reads it.
+//
+// A reading of exactly 8500 right after power-up is the sensor's reset
+// value, not a temperature: no conversion has finished since power came on
+// (a sensor that loses power during every conversion shows it forever).
+//
+// Timing: the 1-Wire slots are made with pin calls and microsecond waits by
+// mcu/drivers/onewire, which measures the chip's pin timing in begin() and
+// refuses (TOO_SLOW) when it cannot meet the read slot. Read that module's
+// header for what is expected to work on which chip; in short: logic tested
+// on the host simulator only, RP2040 and STM32 expected to work, ESP and
+// ATmega328P unverified with small margins, nothing run on hardware. Every
+// scratchpad read is CRC-checked and tried a second time when the CRC is
+// wrong, so a disturbed slot shows up as a slower or a failed read, not as
+// a wrong temperature (1 disturbed read in 256 passes an 8-bit CRC).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+import onewire from "mcu/drivers/onewire"
+
+// error(): why the last call failed. 1 to 3 are those of mcu/drivers/onewire.
+export const OK = 0
+export const NO_DEVICE = 1        // nothing answered the reset pulse
+export const BUS_LOW = 2          // the line is held low: a short, or no pull-up
+export const TOO_SLOW = 3         // begin(): this chip / program cannot make a read slot in time
+export const CRC = 4              // the data came with a wrong CRC, twice
+export const NO_DATA = 5          // a device answered the reset, then sent nothing (all ones)
+export const WRONG_FAMILY = 6     // begin(): not a DS18B20 (family code 0x28); see family()
+export const RANGE = 7            // a temperature outside -55..+125 °C with a right CRC
+
+const FAMILY_DS18B20 = 0x28
+
+const SKIP_ROM = 0xCC
+const READ_ROM = 0x33
+const CONVERT_T = 0x44
+const READ_SCRATCHPAD = 0xBE
+const WRITE_SCRATCHPAD = 0x4E
+
+let pad = mcu.bytes(9)            // the scratchpad: temperature low, high, TH, TL, configuration, 3 reserved, CRC
+let rom = mcu.bytes(8)            // family code, 6 bytes of serial number, CRC
+let res: uint8 = 12
+let outT = 0
+let outRaw = 0
+let err = 0
+
+// Reads `n` bytes into `into`. 0: fine (the last byte is the CRC of the
+// others), CRC or NO_DATA otherwise. All zeros is refused too: its CRC is 0,
+// which "matches", and no 1-Wire device sends that.
+fn readBlock(into: bytes, n: int): int {
+    let allOnes = true
+    let allZeros = true
+    for i in 0..n {
+        const v = onewire.readByte()
+        into[i] = v
+        if v != 0xFF {
+            allOnes = false
+        }
+        if v != 0 {
+            allZeros = false
+        }
+    }
+    if allOnes {
+        return NO_DATA
+    }
+    if allZeros || onewire.crc8(into, 0, n - 1) != into[n - 1] {
+        return CRC
+    }
+    return OK
+}
+
+// Reset, Skip ROM, Read Scratchpad → pad, and the resolution from its
+// configuration byte. Tried twice when the CRC is wrong. False with err set.
+fn readPad(): bool {
+    for attempt in 0..2 {
+        if !onewire.reset() {
+            err = onewire.error()
+            return false
+        }
+        onewire.writeByte(SKIP_ROM)
+        onewire.writeByte(READ_SCRATCHPAD)
+        err = readBlock(pad, 9)
+        if err == OK {
+            res = 9 + ((pad[4] >> 5) & 3)
+            return true
+        }
+        if err == NO_DATA {
+            return false
+        }
+    }
+    return false
+}
+
+// Hundredths of a degree from the sensor's 16-bit value (two's complement,
+// 1/16 °C per step), rounded to the nearest, halves away from zero. The
+// datasheet's table: 0x0191 (+25.0625 °C) → 2506, 0xFF5E (-10.125 °C) →
+// -1013, 0x07D0 → 12500, 0xFC90 → -5500.
+export fn convert(raw16: int): int {
+    const v = bits.signed(raw16 & 0xFFFF, 16)
+    // |v| <= 32768: v * 25 fits easily
+    return bits.divRound(v * 25, 4)
+}
+
+// Selects the sensor on pin `p`: checks the pin's timing, reads the
+// sensor's ROM code (it must be a DS18B20, family 0x28) and its scratchpad
+// (for the resolution). False with error() set; nothing else works then.
+// Takes about 15 ms.
+export fn begin(p: pin): bool {
+    err = OK
+    outT = 0
+    outRaw = 0
+    res = 12
+    if !onewire.begin(p) {
+        err = TOO_SLOW
+        return false
+    }
+    let got = CRC
+    for attempt in 0..2 {
+        if got == CRC {
+            if !onewire.reset() {
+                err = onewire.error()
+                return false
+            }
+            onewire.writeByte(READ_ROM)
+            got = readBlock(rom, 8)
+        }
+    }
+    if got != OK {
+        err = got
+        return false
+    }
+    if rom[0] != FAMILY_DS18B20 {
+        err = WRONG_FAMILY
+        return false
+    }
+    return readPad()
+}
+
+// Starts a temperature conversion and returns at once; fetch() reads the
+// result conversionMs() later. False with error() set when no sensor answers.
+export fn start(): bool {
+    if !onewire.reset() {
+        err = onewire.error()
+        return false
+    }
+    onewire.writeByte(SKIP_ROM)
+    onewire.writeByte(CONVERT_T)
+    err = OK
+    return true
+}
+
+// After start(): true when the conversion is over (the sensor answers read
+// slots with 0 while it converts). Also true when no sensor is there: the
+// fetch() that follows reports that.
+export fn ready(): bool {
+    return onewire.readBit()
+}
+
+// The longest a conversion takes at the sensor's resolution, in ms:
+// 94 (9 bits), 188, 375, 750 (12 bits, the sensor's default).
+export fn conversionMs(): int {
+    if res == 9 {
+        return 94
+    }
+    if res == 10 {
+        return 188
+    }
+    if res == 11 {
+        return 375
+    }
+    return 750
+}
+
+// Reads the scratchpad → temperature() and raw(). False with error() set
+// (the last good value stays). Before the conversion is over it gives the
+// previous temperature. Takes about 8 ms.
+export fn fetch(): bool {
+    if !readPad() {
+        return false
+    }
+    let raw = bits.s16(pad[1], pad[0])
+    // below 12 bits the low 1, 2 or 3 bits are undefined (datasheet): cleared
+    raw = raw & ~((1 << (12 - res)) - 1)
+    if raw < -880 || raw > 2000 {
+        err = RANGE
+        return false
+    }
+    outRaw = raw
+    outT = convert(raw)
+    err = OK
+    return true
+}
+
+// One measurement: start(), the wait for the conversion (conversionMs():
+// 750 ms at 12 bits; handlers run meanwhile), fetch(). False with error() set.
+export fn read(): bool {
+    if !start() {
+        return false
+    }
+    mcu.delayMs(conversionMs())
+    return fetch()
+}
+
+// Temperature of the last good fetch() / read(), in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// The same as the sensor gave it: sixteenths of a degree, signed.
+export fn raw(): int {
+    return outRaw
+}
+
+// Sets the resolution, 9 to 12 bits (0.5, 0.25, 0.125, 0.0625 °C; the
+// conversion takes 94, 188, 375, 750 ms). It is written to the sensor's
+// scratchpad together with the alarm bytes TH / TL read from it, and read
+// back; it is NOT copied to the sensor's EEPROM, so a power cycle restores
+// the stored resolution. False for other values, or with error() set when
+// the sensor does not take it.
+export fn setResolution(bitCount: int): bool {
+    if bitCount < 9 || bitCount > 12 {
+        return false
+    }
+    if !readPad() {
+        return false
+    }
+    const config = ((bitCount - 9) << 5) | 0x1F
+    const th = pad[2]
+    const tl = pad[3]
+    if !onewire.reset() {
+        err = onewire.error()
+        return false
+    }
+    onewire.writeByte(SKIP_ROM)
+    onewire.writeByte(WRITE_SCRATCHPAD)
+    onewire.writeByte(th)
+    onewire.writeByte(tl)
+    onewire.writeByte(config)
+    if !readPad() {
+        return false
+    }
+    if pad[4] != config {
+        err = CRC
+        return false
+    }
+    err = OK
+    return true
+}
+
+// The resolution in bits (9..12), from the sensor's configuration byte.
+export fn resolution(): int {
+    return res
+}
+
+// The family code read by begin() (0x28 for a DS18B20; 0x10 is a DS18S20,
+// whose temperature format differs and which this driver refuses).
+export fn family(): int {
+    return rom[0]
+}
+
+// Byte `i` (0..7) of the sensor's ROM code read by begin(): the family
+// code, six bytes of serial number, the CRC.
+export fn romByte(i: int): int {
+    if i < 0 || i > 7 {
+        return -1
+    }
+    return rom[i]
+}
+
+// Why the last call failed: OK, NO_DEVICE, BUS_LOW, TOO_SLOW, CRC, NO_DATA,
+// WRONG_FAMILY or RANGE.
+export fn error(): int {
+    return err
+}
+
+// Not in this driver: several sensors on one pin (Search ROM / Match ROM),
+// parasite power, the alarm search, and Copy Scratchpad (saving TH / TL and
+// the resolution in the sensor's EEPROM).

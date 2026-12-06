@@ -1,0 +1,47 @@
+// robotics/filters/complementary — the complementary filter: gyro integration
+// for the short term, accelerometer angle for the long term.
+//
+//   import { Complementary, accelAngles } from "robotics/filters/complementary"
+//   let f = new Complementary(0.98)
+//   const [roll, pitch] = accelAngles(ax, ay, az)           // degrees
+//   const angle = f.update(roll, gyroXDps, dt)
+
+import math from "fogu:math"
+import { atan2, RAD } from "../math/trig.fg"
+
+// [roll, pitch] in degrees from the gravity vector (any unit).
+export fn accelAngles(ax: float, ay: float, az: float): list {
+    const roll = atan2(ay, az) * RAD
+    const pitch = atan2(-ax, math.sqrt(ay * ay + az * az)) * RAD
+    return [roll, pitch]
+}
+
+// The alpha that gives a time constant `tau` seconds at sample period `dt`.
+export fn alphaFor(tau: float, dt: float): float { return tau / (tau + dt) }
+
+export struct Complementary {
+    alpha = 0.98
+    angle = 0.0
+    primed = false
+
+    new(alpha: float = 0.98) {
+        this.alpha = alpha
+    }
+
+    // angle = alpha * (angle + rate * dt) + (1 - alpha) * accelAngle
+    update(accelAngle: float, gyroRate: float, dt: float): float {
+        if !this.primed {
+            this.angle = accelAngle
+            this.primed = true
+            return this.angle
+        }
+        this.angle = this.alpha * (this.angle + gyroRate * dt) + (1.0 - this.alpha) * accelAngle
+        return this.angle
+    }
+
+    value(): float { return this.angle }
+
+    reset() {
+        this.primed = false
+    }
+}

@@ -1,0 +1,355 @@
+// robotics/motion/stepper — stepper motor control with acceleration: a faithful
+// port of AccelStepper (Mike McCauley), which implements David Austin's
+// "Generate stepper-motor speed profiles in real time", plus closed-form
+// trapezoidal and minimum-jerk (S-curve) profiles.
+//
+// Time is passed in explicitly (microseconds), so the same code runs against
+// a real clock or a simulated one.
+//
+//   import { Stepper, driverOutput } from "robotics/motion/stepper"
+//   let m = new Stepper(driverOutput(stepPin, dirPin))     // STEP/DIR driver (A4988, DRV8825…)
+//   m.setMaxSpeed(800)                // steps per second
+//   m.setAcceleration(400)            // steps per second²
+//   m.moveTo(3200)
+//   while m.run(micros()) { }         // or sleep until m.nextStepTime()
+//
+// On a host computer the step rate is limited by the transport (a GPIO write
+// through sysfs or Firmata takes far longer than on a microcontroller): use
+// this for slow axes, or to plan moves that a motion controller executes.
+
+import math from "fogu:math"
+import { level } from "../core/bus.fg"
+
+export const CW = 1
+export const CCW = -1
+
+// Coil patterns [pin1, pin2, pin3, pin4] of AccelStepper's FULL4WIRE and
+// HALF4WIRE modes.
+const FULL4 = [[1, 0, 1, 0], [0, 1, 1, 0], [0, 1, 0, 1], [1, 0, 0, 1]]
+const HALF4 = [
+    [1, 0, 0, 0], [1, 0, 1, 0], [0, 0, 1, 0], [0, 1, 1, 0], [0, 1, 0, 0], [0, 1, 0, 1], [0, 0, 0, 1],
+    [1, 0, 0, 1]
+]
+
+// Levels of the four coil pins at a step position (full-step, 4 wires).
+export fn fullStepPattern(position: int): list { return FULL4[((position % 4) + 4) % 4] }
+
+// Levels of the four coil pins at a step position (half-step, 8 phases).
+export fn halfStepPattern(position: int): list { return HALF4[((position % 8) + 8) % 8] }
+
+// Step output for a STEP/DIR driver: sets the direction pin, then pulses
+// the step pin. `invertDir` swaps the direction level.
+export fn driverOutput(stepPin, dirPin, invertDir: bool = false) {
+    return (position, direction) => {
+        let d = direction == CW
+        if invertDir { d = !d }
+        dirPin.write(level(d))
+        stepPin.write(1)
+        stepPin.write(0)
+    }
+}
+
+// Step output for a 4-wire motor driven through an H-bridge / ULN2003.
+export fn fullStepOutput(pin1, pin2, pin3, pin4) {
+    const pins = [pin1, pin2, pin3, pin4]
+    return (position, direction) => {
+        const p = fullStepPattern(position)
+        for i in 0..4 { pins[i].write(p[i]) }
+    }
+}
+
+// Half-step output (28BYJ-48 with ULN2003: pass the pins as IN1, IN3, IN2, IN4).
+export fn halfStepOutput(pin1, pin2, pin3, pin4) {
+    const pins = [pin1, pin2, pin3, pin4]
+    return (position, direction) => {
+        const p = halfStepPattern(position)
+        for i in 0..4 { pins[i].write(p[i]) }
+    }
+}
+
+// The AccelStepper state machine. Positions are in steps, speeds in steps
+// per second (positive = clockwise), times in microseconds.
+export struct Stepper {
+    onStep = nil              // (position, direction) -> any
+    currentPos = 0
+    targetPos = 0
+    speed = 0.0               // current speed, steps/s (signed)
+    maxSpeed = 1.0
+    acceleration = 0.0
+    stepInterval = 0          // µs between steps; 0 = stopped
+    lastStepTime = 0
+    direction = -1
+    n = 0                     // step counter of the speed ramp
+    c0 = 0.0                  // initial step interval, µs
+    cn = 0.0                  // last step interval, µs
+    cmin = 1.0                // interval at max speed, µs
+
+    new(onStep = nil) {
+        this.onStep = onStep
+        this.cmin = 1.0
+        this.setAcceleration(1.0)
+    }
+
+    distanceToGo(): int { return this.targetPos - this.currentPos }
+    targetPosition(): int { return this.targetPos }
+    currentPosition(): int { return this.currentPos }
+    isRunning(): bool { return !(this.speed == 0.0 && this.targetPos == this.currentPos) }
+
+    // Sets the target (absolute, in steps) and recomputes the ramp.
+    moveTo(absolute: int) {
+        if this.targetPos != absolute {
+            this.targetPos = absolute
+            this.computeNewSpeed()
+        }
+    }
+
+    // Sets the target relative to the current position.
+    move(relative: int) { this.moveTo(this.currentPos + relative) }
+
+    // Redefines where the motor is; also stops it (speed 0).
+    setCurrentPosition(position: int) {
+        this.targetPos = position
+        this.currentPos = position
+        this.n = 0
+        this.stepInterval = 0
+        this.speed = 0.0
+    }
+
+    setMaxSpeed(speed) {
+        let s = float(speed)
+        if s < 0.0 { s = -s }
+        if this.maxSpeed != s {
+            this.maxSpeed = s
+            this.cmin = 1000000.0 / s
+            // Recompute n from the current speed and adjust the speed if accelerating.
+            if this.n > 0 {
+                this.n = int((this.speed * this.speed) / (2.0 * this.acceleration))
+                this.computeNewSpeed()
+            }
+        }
+    }
+
+    setAcceleration(acceleration) {
+        let a = float(acceleration)
+        if a == 0.0 { return nil }
+        if a < 0.0 { a = -a }
+        if this.acceleration != a {
+            // Recompute n per equation 17 and c0 per equation 7, with the correction of equation 15.
+            if this.acceleration != 0.0 { this.n = int(this.n * (this.acceleration / a)) }
+            this.c0 = 0.676 * math.sqrt(2.0 / a) * 1000000.0
+            this.acceleration = a
+            this.computeNewSpeed()
+        }
+        return nil
+    }
+
+    // Constant speed for runSpeed(), limited to ±maxSpeed.
+    setSpeed(speed) {
+        let s = float(speed)
+        if s == this.speed { return nil }
+        if s > this.maxSpeed { s = this.maxSpeed }
+        if s < -this.maxSpeed { s = -this.maxSpeed }
+        if s == 0.0 {
+            this.stepInterval = 0
+        } else {
+            let iv = 1000000.0 / s
+            if iv < 0.0 { iv = -iv }
+            this.stepInterval = int(iv)
+            if s > 0.0 {
+                this.direction = CW
+            } else {
+                this.direction = CCW
+            }
+        }
+        this.speed = s
+        return nil
+    }
+
+    // The next step interval of the acceleration ramp (Austin's algorithm).
+    computeNewSpeed(): int {
+        const distanceTo = this.distanceToGo()
+        const stepsToStop = int((this.speed * this.speed) / (2.0 * this.acceleration))
+
+        if distanceTo == 0 && stepsToStop <= 1 {
+            // At the target and it is time to stop.
+            this.stepInterval = 0
+            this.speed = 0.0
+            this.n = 0
+            return 0
+        }
+
+        if distanceTo > 0 {
+            // The target is clockwise from here; n > 0 while accelerating, < 0 while decelerating.
+            if this.n > 0 {
+                if stepsToStop >= distanceTo || this.direction == CCW { this.n = -stepsToStop }
+            } else if this.n < 0 {
+                if stepsToStop < distanceTo && this.direction == CW { this.n = -this.n }
+            }
+        } else if distanceTo < 0 {
+            if this.n > 0 {
+                if stepsToStop >= -distanceTo || this.direction == CW { this.n = -stepsToStop }
+            } else if this.n < 0 {
+                if stepsToStop < -distanceTo && this.direction == CCW { this.n = -this.n }
+            }
+        }
+
+        if this.n == 0 {
+            // First step from stopped.
+            this.cn = this.c0
+            if distanceTo > 0 {
+                this.direction = CW
+            } else {
+                this.direction = CCW
+            }
+        } else {
+            // Subsequent step; works for acceleration (n > 0) and deceleration (n < 0).
+            this.cn = this.cn - ((2.0 * this.cn) / ((4.0 * this.n) + 1.0))
+            if this.cn < this.cmin { this.cn = this.cmin }
+        }
+        this.n += 1
+        this.stepInterval = int(this.cn)
+        this.speed = 1000000.0 / this.cn
+        if this.direction == CCW { this.speed = -this.speed }
+        return this.stepInterval
+    }
+
+    // Takes one step when it is due at the current speed; true when it stepped.
+    runSpeed(nowMicros: int): bool {
+        if this.stepInterval == 0 { return false }
+        if nowMicros - this.lastStepTime >= this.stepInterval {
+            if this.direction == CW {
+                this.currentPos += 1
+            } else {
+                this.currentPos -= 1
+            }
+            if this.onStep != nil { this.onStep(this.currentPos, this.direction) }
+            this.lastStepTime = nowMicros
+            return true
+        }
+        return false
+    }
+
+    // Call as often as possible: steps when due, following the acceleration
+    // ramp towards the target. True while the motor still has to move.
+    run(nowMicros: int): bool {
+        if this.runSpeed(nowMicros) { this.computeNewSpeed() }
+        return this.speed != 0.0 || this.distanceToGo() != 0
+    }
+
+    // Constant-speed stepping (setSpeed) until the target is reached; no ramps.
+    runSpeedToPosition(nowMicros: int): bool {
+        if this.targetPos == this.currentPos { return false }
+        if this.targetPos > this.currentPos {
+            this.direction = CW
+        } else {
+            this.direction = CCW
+        }
+        return this.runSpeed(nowMicros)
+    }
+
+    // Decelerates to a stop as quickly as the acceleration allows.
+    stop() {
+        if this.speed != 0.0 {
+            const stepsToStop = int((this.speed * this.speed) / (2.0 * this.acceleration)) + 1
+            if this.speed > 0.0 {
+                this.move(stepsToStop)
+            } else {
+                this.move(-stepsToStop)
+            }
+        }
+    }
+
+    // When the next step is due (µs), or nil when stopped — lets a host
+    // sleep instead of polling `run`.
+    nextStepTime() {
+        if this.stepInterval == 0 { return nil }
+        return this.lastStepTime + this.stepInterval
+    }
+}
+
+// Closed-form trapezoidal move over `distance` with speed and acceleration
+// limits (a triangle when the distance is too short to reach `maxSpeed`).
+export struct TrapezoidProfile {
+    distance = 0.0
+    sign = 1.0
+    peak = 0.0                // speed actually reached
+    accel = 0.0
+    tAccel = 0.0              // duration of each ramp, s
+    tCruise = 0.0
+    duration = 0.0            // total time, s
+
+    new(distance, maxSpeed, acceleration) {
+        let d = float(distance)
+        this.sign = 1.0
+        if d < 0.0 {
+            d = -d
+            this.sign = -1.0
+        }
+        this.distance = d
+        this.accel = float(acceleration)
+        let v = float(maxSpeed)
+        if v * v / this.accel > d { v = math.sqrt(d * this.accel) }       // triangular
+        this.peak = v
+        this.tAccel = v / this.accel
+        this.tCruise = 0.0
+        if v > 0.0 { this.tCruise = (d - v * v / this.accel) / v }
+        this.duration = 2.0 * this.tAccel + this.tCruise
+    }
+
+    // `{ position, velocity, acceleration }` at time `t` seconds (clamped).
+    at(tv): map {
+        let t = float(tv)
+        if t <= 0.0 { return { position: 0.0, velocity: 0.0, acceleration: 0.0 } }
+        if t >= this.duration {
+            return { position: this.sign * this.distance, velocity: 0.0, acceleration: 0.0 }
+        }
+        const a = this.accel
+        if t < this.tAccel {
+            return { position: this.sign * 0.5 * a * t * t, velocity: this.sign * a * t, acceleration: this.sign * a }
+        }
+        const dAccel = 0.5 * a * this.tAccel * this.tAccel
+        if t < this.tAccel + this.tCruise {
+            return {
+                position: this.sign * (dAccel + this.peak * (t - this.tAccel)),
+                velocity: this.sign * this.peak, acceleration: 0.0
+            }
+        }
+        const r = this.duration - t
+        return {
+            position: this.sign * (this.distance - 0.5 * a * r * r), velocity: this.sign * a * r,
+            acceleration: -this.sign * a
+        }
+    }
+}
+
+// Minimum-jerk S-curve (quintic polynomial): zero velocity and acceleration
+// at both ends. The duration is the shortest that respects both limits:
+// peak velocity = 1.875 d / T, peak acceleration = 5.7735 d / T².
+export struct SCurveProfile {
+    distance = 0.0
+    duration = 0.0
+
+    new(distance, maxSpeed, acceleration) {
+        this.distance = float(distance)
+        let d = this.distance
+        if d < 0.0 { d = -d }
+        const tv = 1.875 * d / float(maxSpeed)
+        const ta = math.sqrt(5.773502691896258 * d / float(acceleration))
+        this.duration = tv
+        if ta > tv { this.duration = ta }
+    }
+
+    at(tv): map {
+        if this.duration <= 0.0 { return { position: this.distance, velocity: 0.0, acceleration: 0.0 } }
+        let s = float(tv) / this.duration
+        if s < 0.0 { s = 0.0 }
+        if s > 1.0 { s = 1.0 }
+        const d = this.distance
+        const T = this.duration
+        return {
+            position: d * s * s * s * (10.0 - 15.0 * s + 6.0 * s * s),
+            velocity: d / T * 30.0 * s * s * (1.0 - s) * (1.0 - s),
+            acceleration: d / (T * T) * 60.0 * s * (1.0 - s) * (1.0 - 2.0 * s)
+        }
+    }
+}

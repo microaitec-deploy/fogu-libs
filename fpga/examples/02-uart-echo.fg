@@ -1,0 +1,115 @@
+// UART echo: every byte received on rx is sent back on tx (8N1).
+//
+//   fogu examples/02-uart-echo.fg                  simulate: send "Hi!" and read the echo
+//   fogu examples/02-uart-echo.fg icebreaker       write build/uart_echo.v and .pcf,
+//                                                  and build if the tools are installed
+//   fogu examples/02-uart-echo.fg icebreaker flash
+//
+// On the board: open the serial port at 115200 baud and type.
+
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { board } from "../boards.fg"
+import { build, flash, missing } from "../toolchain.fg"
+import { uartTx, uartRx } from "../components.fg"
+
+fn uartEcho(clkHz, baud) {
+    let m = new Module("uart_echo")
+    const clk = m.input("clk")
+    const rx = m.input("rx")
+    const tx = m.output("tx")
+    const rxData = m.wire("rx_data", 8)
+    const rxValid = m.wire("rx_valid")
+    const txReady = m.wire("tx_ready")
+    const held = m.reg("held", 8)               // the byte waiting to be sent
+    const pending = m.reg("pending")
+    m.instance(uartRx({ clkHz: clkHz, baud: baud }), "u_rx", { clk: clk, rst: 0, rx: rx, data: rxData, valid: rxValid })
+    m.instance(uartTx({ clkHz: clkHz, baud: baud }), "u_tx", { clk: clk, rst: 0, data: held, valid: pending, ready: txReady, tx: tx })
+    m.sync(clk, fn(b) {
+        b.when(rxValid, fn(c) {
+            c.set(held, rxData)
+            c.set(pending, 1)
+        }).elif(pending.and(txReady), fn(c) {
+            c.set(pending, 0)
+        })
+    })
+    return m
+}
+
+// Simulation at 10 clock cycles per bit. The test bench below plays the PC:
+// it drives rx bit by bit and decodes what comes back on tx.
+const cyclesPerBit = 10
+const sim = simulate(uartEcho(1000, 100), { trace: true })?
+sim.set("rx", 1)
+sim.tick(20)
+
+let echoed = []
+let rxBits = []             // tx samples being collected by the decoder
+let wait = -1               // cycles until the next sample; -1: waiting for a start bit
+fn watch() {
+    const level = sim.get("tx")
+    if wait < 0 {
+        if level == 0 { wait = cyclesPerBit + cyclesPerBit / 2 - 1 }        // middle of bit 0
+        return
+    }
+    if wait > 0 {
+        wait -= 1
+        return
+    }
+    rxBits.push(level)
+    wait = cyclesPerBit - 1
+    if len(rxBits) == 9 {                                                   // 8 data bits and the stop bit
+        let byte = 0
+        for i in 0..8 { byte |= rxBits[i] << i }
+        echoed.push(byte)
+        rxBits = []
+        wait = -1
+    }
+}
+
+fn send(byte) {
+    let levels = [0]
+    for i in 0..8 { levels.push((byte >> i) & 1) }
+    levels.push(1)
+    for level in levels {
+        sim.set("rx", level)
+        for i in 0..cyclesPerBit {
+            sim.tick()
+            watch()
+        }
+    }
+}
+
+for byte in bytes("Hi!") { send(byte) }
+for i in 0..300 {
+    sim.tick()
+    watch()
+}
+print("sent:   Hi!")
+print("echoed:", bytes(echoed).text())
+
+if len(Fogu.args) == 0 {
+    print("give a board name to build, e.g.: fogu examples/02-uart-echo.fg icebreaker")
+    Fogu.exit(0)
+}
+const name = Fogu.args[0]
+const b = board(name)?
+if b.pins["uart_tx"] == nil {
+    print(`${name} has no USB-serial pins in its table: map rx and tx yourself, e.g. { rx: "pin1", tx: "pin2" }`)
+    Fogu.exit(1)
+}
+const top = uartEcho(b.clockHz, 115200)
+const pins = { clk: "clk", rx: "uart_rx", tx: "uart_tx" }
+const lacking = missing(name)?
+if len(lacking.build) > 0 {
+    const r = build(top, name, pins, { dryRun: true })?
+    print(`wrote ${r.verilog} and ${r.constraints}`)
+    print(`not built: these tools are not installed: ${lacking.build.join(", ")}`)
+    Fogu.exit(0)
+}
+const r = build(top, name, pins)?
+print(`built ${r.bitstream}`)
+if len(Fogu.args) > 1 && Fogu.args[1] == "flash" {
+    flash(name, r.bitstream)?
+    print("flashed")
+}

@@ -1,0 +1,59 @@
+import face from "../main.fg"
+// Detection, crops and the database on plain embeddings: no recognition model needed.
+// The expected output comes from the old built-in fogu:face module.
+import image from "fogu:image"
+
+const photo = "fixtures/solvay.jpg"
+const found = face.detect(photo)?
+print(len(found), found[0], found[len(found) - 1])
+print(face.detect(photo, { minSize: 60, threshold: 8.0, step: 2 })?.slice(0, 3))
+
+// a fogu:image Image works like a path
+const img = image.open(photo)?
+const same = face.detect(img)?
+print(len(same), same == found)
+print(len(face.detect(img.crop(0, 0, 400, 300))?))
+print(face.detect(image.new(10, 10, "white"))?)
+
+// crops are fogu:image Images
+const c = face.crop(photo, nil, { size: 160 })?
+print(c.width, c.height)
+c.save("crop.tmp.png")?
+print(image.info("crop.tmp.png")?)
+const d = face.crop(img, found[3])?
+print(d.width, d.height, d.getPixel(10, 10))
+const e = face.crop(photo, found[3], { margin: 0 })?
+print(e.width, e.height)
+print(face.crop(photo, { x: 5, y: 5, width: 30, height: 20 }, { margin: 0.5 })?.width)
+
+// operational errors are values
+const [v, err] = face.detect("fixtures/missing.jpg")
+print(v, err.message)
+const [_c, err2] = face.crop(image.new(64, 64, "gray"))
+print(err2.message)
+const [_e, err3] = face.compare("fixtures/missing.jpg", [1, 2])
+print(err3.message)
+
+// similarity on embeddings
+print(face.threshold, face.similarity([1, 0], [1, 1]), face.similarity([0, 0], [1, 1]))
+print(face.compare([1, 2, 3], [1, 2, 3.5])?, face.compare([1, 0], [0, 1])?)
+print(face.compare([1, 0], [1, 1], { threshold: 0.8 })?)
+
+// the database on embeddings
+const db = face.db()
+print(db.size, db.names, db.threshold)
+db.add("ana", [1, 0, 0.1])?
+db.add("ana", [0.9, 0.1, 0])?
+db.add("bob", [0, 1, 0])?
+print(db.size, db.names)
+print(db.identify([1, 0.05, 0])?, db.identify([0.1, 1, 0])?, db.identify([0, 0, 1])?)
+db.save("faces.tmp.json")?
+db.remove("ana")
+print(db.size, db.names, db.identify([1, 0, 0])?)
+db.load("faces.tmp.json")?
+print(db.size, db.names, db.identify([1, 0, 0])?)
+const strict = face.db({ threshold: 0.99 })
+strict.add("x", [1, 0])?
+print(strict.threshold, strict.identify([1, 0.2])?, strict.identify([1, 0.01])?)
+const [_l, err4] = db.load("fixtures/missing.json")
+print(err4.message)

@@ -1,0 +1,13 @@
+// Driver test: PCF8574 on a simulated chip (pcf8574.json) whose pins read
+// 0x7F: P7 is pulled low from outside.
+import mcu from "mcu"
+import pcf8574 from "mcu/drivers/pcf8574"
+
+const bus = mcu.i2c()
+print("begin", pcf8574.begin(bus, 0x20))
+print("write", pcf8574.write(0, false), pcf8574.write(3, false), pcf8574.write(0, true), pcf8574.write(8, true))
+print("read", pcf8574.readPort(), pcf8574.read(7), pcf8574.read(0), pcf8574.read(8))
+print("port", pcf8574.writePort(0x0F), pcf8574.write(7, true), pcf8574.write(0, false), pcf8574.writePort(0x1A5), pcf8574.write(-1, false))
+// nothing at 0x21: every call fails, none stops the program
+print("absent", pcf8574.begin(bus, 0x21), pcf8574.readPort(), pcf8574.read(0), pcf8574.write(0, false), pcf8574.writePort(0))
+print("done")

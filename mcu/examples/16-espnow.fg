@@ -1,0 +1,34 @@
+// 16. ESP-NOW: boards talk to each other without a Wi-Fi network. Flash this on
+// two ESP boards: pressing BOOT on one toggles the LED of the others, and each
+// board prints what it hears (with the sender's address and signal level).
+//
+//   fogu mcu run examples/16-espnow.fg --board esp32-2432s028 --port COM4
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+let on = false
+const now = mcu.espnow.start({ channel: 1 })
+print("this board is", mcu.wifi.mac())
+
+now.onReceive((m) => {
+    print("from", m.from(), `(${m.rssi()} dBm):`, m.text())
+    if m.text() == "toggle" {
+        on = !on
+        led.write(on)
+    }
+})
+
+mcu.button().onPress(() => {
+    print("sent:", now.broadcast("toggle"))
+})
+
+let n = 0
+mcu.every(5s, () => {
+    n += 1
+    now.broadcast("hello ", n)
+})
+
+loop {
+    mcu.delay(1s)
+}

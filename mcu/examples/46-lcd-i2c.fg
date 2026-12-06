@@ -1,0 +1,20 @@
+// 46 - A 16 x 2 character LCD (HD44780) with a PCF8574 I2C backpack.
+// Wiring: VCC to 5 V, GND, SDA, SCL (on a 3.3 V board use a level shifter);
+// the backpack is at 0x27 (0x3F with a PCF8574A). Turn its trimmer for contrast.
+import mcu from "mcu"
+import lcd from "mcu/drivers/lcd"
+
+const bus = mcu.i2c()
+if !lcd.begin(bus, 0x27, 16, 2) {
+    print("no LCD at 0x27")
+}
+// a custom character in slot 0: a thermometer
+lcd.createChar(0, [0x04, 0x0A, 0x0A, 0x0A, 0x0E, 0x1F, 0x1F, 0x0E])
+lcd.text(0, 0, "Fogu on the chip")
+
+loop {
+    lcd.text(0, 1, `up ${mcu.millis() / 1000} s   `)
+    lcd.cursor(15, 1)
+    lcd.writeCode(0)
+    mcu.delay(1s)
+}

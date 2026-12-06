@@ -1,0 +1,42 @@
+// 70 - A stepper motor behind a step / direction driver (A4988, DRV8825, TMC2209…).
+// Wiring (Uno): driver STEP -> D2, DIR -> D3, EN -> D4 (optional; active low),
+// driver GND -> GND, driver VDD -> 5 V (logic supply); the motor's two coils on
+// 1A/1B and 2A/2B, the motor supply (8..35 V for an A4988) on VMOT/GND with a
+// 100 µF capacitor next to the driver. On an A4988 join RESET and SLEEP. Set
+// the driver's current limit before you connect the motor, and never pull the
+// motor's plug while the driver has power.
+// Other boards: only the pin names change — Pico "GP2" / "GP3" / "GP4", STM32
+// "PA8" / "PA9" / "PA10", ESP "GPIO4" / "GPIO5" / "GPIO6".
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import stepper from "mcu/drivers/stepper"
+
+stepper.begin(mcu.pin("D2"), mcu.pin("D3"))
+stepper.enablePin(mcu.pin("D4"))
+stepper.speed(400)                  // steps per second: 2 turns per second of a 200-step motor
+stepper.acceleration(800)           // steps per second²: full speed after half a second
+
+// one turn there and back, waiting for each (a 200-step motor in full steps)
+stepper.move(200)
+mcu.delay(500ms)
+stepper.move(-200)
+print("back at", stepper.position())
+mcu.delay(500ms)
+
+// without blocking: a target, and tick() as often as possible. Here the
+// program stops the motor after one second, wherever it is; a real one would
+// read a limit switch or the console in this loop.
+stepper.target(2000)
+const started = mcu.millis()
+let stopping = false
+loop {
+    if !stepper.tick() {
+        break
+    }
+    if !stopping && mcu.elapsed(started) >= 1000 {
+        stepper.stop()              // slows down with the same ramp
+        stopping = true
+    }
+}
+print("stopped at", stepper.position())
+stepper.disable()                   // coils off: the motor turns freely and stays cool

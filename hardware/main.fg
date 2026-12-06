@@ -1,0 +1,23 @@
+// hardware — serial ports, Modbus (TCP/RTU, client and server), raw USB and
+// HDMI-CEC for Fogu, on a native Rust core reached through fogu:ffi.
+//
+// Import the parts you need:
+//
+//   import serial from "hardware/serial"
+//   import modbus from "hardware/modbus"
+//   import usb from "hardware/usb"
+//   import hdmi from "hardware/hdmi"
+//
+// or this entry, which gathers them: `import hw from "hardware"` →
+// `hw.serial.open(...)`, `hw.modbus.connect(...)`, `hw.usb.list()`, `hw.hdmi.open()`.
+
+import serialm from "./serial.fg"
+import modbusm from "./modbus.fg"
+import usbm from "./usb.fg"
+import hdmim from "./hdmi.fg"
+
+export const serial = serialm
+export const modbus = modbusm
+export const usb = usbm
+export const hdmi = hdmim
+export const version = "0.2.0"

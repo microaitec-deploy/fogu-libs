@@ -1,0 +1,36 @@
+// 03 — convert documents that are already in memory: downloaded over HTTP
+// or built as a string.
+//
+//   fogu examples/03-from-bytes.fg [url]
+//
+// With a url it downloads that document (needs network). Without one it
+// serves examples/data on 127.0.0.1 with fogu:web and downloads from there,
+// so the example runs offline.
+import anydoc from "anydoc"
+import http from "fogu:http"
+import web from "fogu:web"
+
+let url = ""
+if len(Fogu.args) > 0 {
+    url = Fogu.args[0]
+} else {
+    const app = web.app()
+    app.static("/files", "examples/data")
+    app.listen(18731)?
+    url = "http://127.0.0.1:18731/files/slides.pptx"
+}
+
+// 1. bytes from HTTP: the content says the format, `filename` is a fallback
+const res = http.get(url)?
+if !res.ok {
+    print("download failed:", res.status)
+    Fogu.exit(1)
+}
+const data = res.bytes()
+print(typeof(data), len(data), "bytes, format:", anydoc.detectBytes(data))
+print(anydoc.convertBytes(data, { filename: "download.pptx" })?)
+
+// 2. text you already have: CSV has no signature, so name the format
+const csv = "city,temp\nLisbon,21\nOslo,9\n"
+print(anydoc.convertBytes(csv, "csv")?)
+Fogu.exit(0)

@@ -1,0 +1,23 @@
+// Driver test: ADS1115 on a simulated register set (ads1115.json) whose
+// conversion result depends on the configuration the driver writes.
+import mcu from "mcu"
+import ads1115 from "mcu/drivers/ads1115"
+
+const bus = mcu.i2c()
+print("begin", ads1115.begin(bus, 0x48))
+print("a0", ads1115.read(0), ads1115.raw(), ads1115.millivolts(), ads1115.microvolts())
+print("gain", ads1115.gain(6144), ads1115.gain(5000))
+print("a2", ads1115.read(2), ads1115.raw(), ads1115.millivolts(), ads1115.microvolts())
+print("a0-a1", ads1115.gain(256), ads1115.readDifference(0, 1), ads1115.raw(), ads1115.millivolts(), ads1115.microvolts())
+print("bad", ads1115.read(4), ads1115.read(-1), ads1115.readDifference(1, 0), ads1115.readDifference(3, 3), ads1115.raw())
+// the other multiplexer codes (still ±0.256 V): A1, A3, A0 - A3, A1 - A3, A2 - A3
+print("mux", ads1115.read(1), ads1115.read(3), ads1115.readDifference(0, 3), ads1115.readDifference(1, 3), ads1115.readDifference(2, 3))
+// the conversion alone: full scale of every range, one count of the finest
+print("mv", ads1115.toMillivolts(32767, 0), ads1115.toMillivolts(32767, 1), ads1115.toMillivolts(-32768, 2), ads1115.toMillivolts(16384, 3), ads1115.toMillivolts(16384, 4), ads1115.toMillivolts(16384, 5))
+print("uv", ads1115.toMicrovolts(1, 0), ads1115.toMicrovolts(8, 0), ads1115.toMicrovolts(32767, 1), ads1115.toMicrovolts(-32768, 5), ads1115.toMicrovolts(16, 5))
+// range codes outside 0..5 must not stop the program: 6 and 7 are ±0.256 V, a negative one ±6.144 V
+print("codes", ads1115.toMillivolts(16384, 7), ads1115.toMicrovolts(16, 6), ads1115.toMillivolts(16384, -1), ads1115.toMicrovolts(8, -3))
+// a converter that never reports "done" (bit 15 of the config stays 0): read gives up, the value stays
+print("busy", ads1115.begin(bus, 0x4A), ads1115.read(0), ads1115.raw())
+print("absent", ads1115.begin(bus, 0x49), ads1115.read(0), ads1115.readDifference(0, 1))
+print("done")

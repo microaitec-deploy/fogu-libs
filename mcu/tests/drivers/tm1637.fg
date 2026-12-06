@@ -1,0 +1,25 @@
+// Driver test: tm1637 on a simulated TM1637 (tm1637.json; CLK on PB0, DIO on
+// PB1) that decodes the two-wire transfers, acknowledges every byte and logs
+// each transfer with what the four digits show. Then a display that is not
+// there (nothing on PB4 / PB5): no acknowledge.
+// boards: host
+// not on: pico uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import tm1637 from "mcu/drivers/tm1637"
+
+print("no begin", tm1637.number(1), tm1637.brightness(3), tm1637.clear())
+print("begin", tm1637.begin(mcu.pin("PB0"), mcu.pin("PB1")))
+print("numbers", tm1637.number(1234), tm1637.number(-12), tm1637.number(0), tm1637.number(9999), tm1637.number(-999))
+print("out of range", tm1637.number(10000), tm1637.number(-1000))
+print("clock", tm1637.clock(12, 34, true), tm1637.clock(7, 5, false), tm1637.colon(true), tm1637.colon(false))
+print("bad clock", tm1637.clock(100, 0, true), tm1637.clock(0, -1, true))
+print("hex", tm1637.hex(0xBEEF), tm1637.hex(0x10000), tm1637.hex(-1))
+print("raw", tm1637.raw(tm1637.MINUS, tm1637.DOT, 0xFF, tm1637.BLANK), tm1637.raw(256, 0, 0, 0), tm1637.raw(0, 0, 0, -1))
+print("digit", tm1637.digit(0, tm1637.glyph(5)), tm1637.digit(3, tm1637.glyph(10)), tm1637.digit(4, 0), tm1637.digit(-1, 0), tm1637.digit(0, 256))
+print("glyph", tm1637.glyph(0), tm1637.glyph(8), tm1637.glyph(15), tm1637.glyph(16), tm1637.glyph(-1))
+print("brightness", tm1637.brightness(0), tm1637.brightness(8), tm1637.brightness(-1), tm1637.power(false), tm1637.power(true))
+print("faster", tm1637.bitDelay(5), tm1637.bitDelay(0), tm1637.bitDelay(1001), tm1637.clear())
+
+// no display on these pins: nothing pulls DIO low after a byte
+print("absent", tm1637.begin(mcu.pin("PB4"), mcu.pin("PB5")), tm1637.number(1), tm1637.brightness(3))
+print("done")

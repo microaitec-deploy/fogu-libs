@@ -1,0 +1,52 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out and compares the
+// output, then the third-party interoperability check (interop.fg: Paho and
+// mosquitto clients, skipped when they are not installed).
+//
+//   fogu tests/run.fg            (from libs/mqtt-broker; runs the files with the same fogu, FOGU_BIN picks another)
+//   fogu tests/bench.fg 100000   throughput
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+const env = { FOGU_BIN: bin }
+let failed = 0
+let passed = 0
+const names = fs.list(dir)?
+names.sort()
+for name in names {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    const src = path.join(dir, stem + ".fg")
+    if !fs.exists(src) {
+        continue
+    }
+    const t0 = clock()
+    const r = process.run(bin, [stem + ".fg"], { cwd: dir, env: env })?
+    const want = fs.readText(path.join(dir, name))?.replace("\r\n", "\n")
+    const got = r.stdout.replace("\r\n", "\n")
+    const secs = int((clock() - t0) * 10.0)
+    if got == want && r.code == 0 {
+        passed += 1
+        print(`ok   ${stem} (${secs / 10}.${secs % 10}s)`)
+    } else {
+        failed += 1
+        print("FAIL", stem)
+        print(r.stdout + r.stderr)
+    }
+}
+const r = process.run(bin, ["interop.fg"], { cwd: dir, env: env })?
+print("---- interop")
+print((r.stdout + r.stderr).trim())
+if r.code == 0 {
+    passed += 1
+} else {
+    failed += 1
+}
+print(`${passed} passed, ${failed} failed`)
+if failed > 0 {
+    Fogu.exit(1)
+}

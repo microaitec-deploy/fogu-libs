@@ -1,0 +1,11 @@
+// Driver test: DS1307 with nothing on the bus (ds1307-absent.json has no
+// device): every call fails as a value, none stops the program.
+import mcu from "mcu"
+import ds1307 from "mcu/drivers/ds1307"
+
+const bus = mcu.i2c()
+print("begin", ds1307.begin(bus), "lost power", ds1307.lostPower())
+print("read", ds1307.read(), ds1307.year(), ds1307.month(), ds1307.day(), ds1307.hour(), ds1307.minute(), ds1307.second())
+print("set", ds1307.set(2026, 11, 18, 9, 41, 7), "halt", ds1307.halt(), "square wave", ds1307.squareWave(1), "output", ds1307.output(true))
+print("ram", ds1307.readRam(0, 4).len(), ds1307.writeRam(0, [1, 2, 3]))
+print("done")

@@ -1,0 +1,32 @@
+// 6. Do two things at different rates without blocking: blink the LED every
+// 200 ms and print a status line every 2 s, by comparing mcu.millis() with the
+// time each job last ran (no delay in the loop, so the button stays responsive).
+//
+//   fogu mcu build examples/06-non-blocking.fg --board bluepill
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const button = mcu.button().inputPullUp()
+
+const blinkEvery: u8 = 200
+const reportEvery: u16 = 2000
+let lastBlink = 0
+let lastReport = 0
+let blinks = 0
+let loops = 0
+
+loop {
+    const now = mcu.millis()
+    loops += 1
+    if now - lastBlink >= blinkEvery {
+        lastBlink = now
+        led.toggle()
+        blinks += 1
+    }
+    if now - lastReport >= reportEvery {
+        lastReport = now
+        print(`t=${now} ms blinks=${blinks} loops=${loops} button=${!button.read()}`)
+        loops = 0
+    }
+}

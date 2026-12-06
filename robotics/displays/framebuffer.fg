@@ -1,0 +1,453 @@
+// robotics/displays/framebuffer — a monochrome framebuffer in the style of
+// Adafruit GFX: pixels, lines, rectangles, circles, triangles, bitmaps and
+// text in the 5x7 font.
+//
+// The memory layout is the one of SSD1306/SH1106 controllers (pages of 8
+// rows; byte = one column of 8 pixels, bit 0 on top), so `buf` can be sent
+// to those displays as it is. Colours: 1 = on, 0 = off, 2 = invert.
+//
+//   import { Framebuffer } from "robotics/displays/framebuffer"
+//   let fb = new Framebuffer(128, 64)
+//   fb.rect(0, 0, 128, 64)
+//   fb.text("21.5 C", 4, 4)
+//   fb.line(0, 63, 127, 20)
+//   print(fb.toAscii())
+
+import { columns } from "./font5x7.fg"
+
+const POW = [1, 2, 4, 8, 16, 32, 64, 128]
+const FONT = columns()
+
+export const ON = 1
+export const OFF = 0
+export const INVERT = 2
+
+fn iabs(x: int): int {
+    if x < 0 { return -x }
+    return x
+}
+
+export struct Framebuffer {
+    width = 0
+    height = 0
+    pages = 0
+    buf = nil             // buffer of width * pages bytes
+    cursorX = 0
+    cursorY = 0
+    textSize = 1
+    textColor = 1
+    wrap = true
+
+    new(width: int, height: int) {
+        this.width = width
+        this.height = height
+        this.pages = (height + 7) / 8
+        this.buf = bytes(width * this.pages)
+    }
+
+    // Fills the whole screen with colour 0 or 1 and homes the cursor.
+    clear(color: int = 0) {
+        if color == 1 {
+            this.buf.fill(255)
+        } else {
+            this.buf.fill(0)
+        }
+        this.cursorX = 0
+        this.cursorY = 0
+        return this
+    }
+
+    // Sets one pixel; coordinates outside the screen are ignored.
+    pixel(x: int, y: int, color: int = 1) {
+        if x < 0 || y < 0 || x >= this.width || y >= this.height { return nil }
+        const i = x + (y / 8) * this.width
+        const p = POW[y % 8]
+        const b = this.buf[i]
+        const set = (b / p) % 2 == 1
+        if color == 1 {
+            if !set { this.buf[i] = b + p }
+        } else if color == 0 {
+            if set { this.buf[i] = b - p }
+        } else if set {
+            this.buf[i] = b - p
+        } else {
+            this.buf[i] = b + p
+        }
+        return nil
+    }
+
+    // 1 or 0; 0 outside the screen.
+    getPixel(x: int, y: int): int {
+        if x < 0 || y < 0 || x >= this.width || y >= this.height { return 0 }
+        return (this.buf[x + (y / 8) * this.width] / POW[y % 8]) % 2
+    }
+
+    hline(x: int, y: int, w: int, color: int = 1) {
+        for i in 0..w { this.pixel(x + i, y, color) }
+        return this
+    }
+
+    vline(x: int, y: int, h: int, color: int = 1) {
+        for i in 0..h { this.pixel(x, y + i, color) }
+        return this
+    }
+
+    // Bresenham line, both end points included.
+    line(x0: int, y0: int, x1: int, y1: int, color: int = 1) {
+        let ax = x0
+        let ay = y0
+        let bx = x1
+        let by = y1
+        const steep = iabs(by - ay) > iabs(bx - ax)
+        if steep {
+            let t = ax
+            ax = ay
+            ay = t
+            t = bx
+            bx = by
+            by = t
+        }
+        if ax > bx {
+            let t = ax
+            ax = bx
+            bx = t
+            t = ay
+            ay = by
+            by = t
+        }
+        const dx = bx - ax
+        const dy = iabs(by - ay)
+        let err = dx / 2
+        let ystep = -1
+        if ay < by { ystep = 1 }
+        let y = ay
+        let x = ax
+        while x <= bx {
+            if steep {
+                this.pixel(y, x, color)
+            } else {
+                this.pixel(x, y, color)
+            }
+            err -= dy
+            if err < 0 {
+                y += ystep
+                err += dx
+            }
+            x += 1
+        }
+        return this
+    }
+
+    // Outline of a rectangle of w x h pixels.
+    rect(x: int, y: int, w: int, h: int, color: int = 1) {
+        if w <= 0 || h <= 0 { return this }
+        this.hline(x, y, w, color)
+        if h > 1 { this.hline(x, y + h - 1, w, color) }
+        if h > 2 {
+            this.vline(x, y + 1, h - 2, color)
+            if w > 1 { this.vline(x + w - 1, y + 1, h - 2, color) }
+        }
+        return this
+    }
+
+    fillRect(x: int, y: int, w: int, h: int, color: int = 1) {
+        for j in 0..h { this.hline(x, y + j, w, color) }
+        return this
+    }
+
+    // Midpoint circle outline.
+    circle(x0: int, y0: int, r: int, color: int = 1) {
+        if r < 0 { return this }
+        if r == 0 {
+            this.pixel(x0, y0, color)
+            return this
+        }
+        // Collect the points first so colour 2 (invert) touches each pixel once.
+        let seen = {}
+        let pts = []
+        const add = (px, py) => {
+            const k = str(px) + "," + str(py)
+            if !seen.has(k) {
+                seen[k] = true
+                pts.push([px, py])
+            }
+        }
+        let f = 1 - r
+        let ddx = 1
+        let ddy = -2 * r
+        let x = 0
+        let y = r
+        add(x0, y0 + r)
+        add(x0, y0 - r)
+        add(x0 + r, y0)
+        add(x0 - r, y0)
+        while x < y {
+            if f >= 0 {
+                y -= 1
+                ddy += 2
+                f += ddy
+            }
+            x += 1
+            ddx += 2
+            f += ddx
+            add(x0 + x, y0 + y)
+            add(x0 - x, y0 + y)
+            add(x0 + x, y0 - y)
+            add(x0 - x, y0 - y)
+            add(x0 + y, y0 + x)
+            add(x0 - y, y0 + x)
+            add(x0 + y, y0 - x)
+            add(x0 - y, y0 - x)
+        }
+        for p in pts { this.pixel(p[0], p[1], color) }
+        return this
+    }
+
+    // Filled circle: the same outline as `circle`, with its inside.
+    fillCircle(x0: int, y0: int, r: int, color: int = 1) {
+        if r < 0 { return this }
+        // Half width of every row -r..r, from the midpoint algorithm.
+        let half = []
+        for i in 0..(2 * r + 1) { half.push(0) }
+        let f = 1 - r
+        let ddx = 1
+        let ddy = -2 * r
+        let x = 0
+        let y = r
+        half[r] = r
+        while x < y {
+            if f >= 0 {
+                y -= 1
+                ddy += 2
+                f += ddy
+            }
+            x += 1
+            ddx += 2
+            f += ddx
+            if x > half[r + y] { half[r + y] = x }
+            if x > half[r - y] { half[r - y] = x }
+            if y > half[r + x] { half[r + x] = y }
+            if y > half[r - x] { half[r - x] = y }
+        }
+        for i in 0..(2 * r + 1) { this.hline(x0 - half[i], y0 - r + i, 2 * half[i] + 1, color) }
+        return this
+    }
+
+    triangle(x0: int, y0: int, x1: int, y1: int, x2: int, y2: int, color: int = 1) {
+        this.line(x0, y0, x1, y1, color)
+        this.line(x1, y1, x2, y2, color)
+        this.line(x2, y2, x0, y0, color)
+        return this
+    }
+
+    // Filled triangle (scan lines between the edges).
+    fillTriangle(x0: int, y0: int, x1: int, y1: int, x2: int, y2: int, color: int = 1) {
+        const pts = [[x0, y0], [x1, y1], [x2, y2]].sort((a, b) => a[1] - b[1])
+        const ax = pts[0][0]
+        const ay = pts[0][1]
+        const bx = pts[1][0]
+        const by = pts[1][1]
+        const cx = pts[2][0]
+        const cy = pts[2][1]
+        if ay == cy {
+            let lo = ax
+            let hi = ax
+            for p in pts {
+                if p[0] < lo { lo = p[0] }
+                if p[0] > hi { hi = p[0] }
+            }
+            this.hline(lo, ay, hi - lo + 1, color)
+            return this
+        }
+        for y in ay..(cy + 1) {
+            // Long edge a-c, and the short edge of this half.
+            let xa = ax + (cx - ax) * (y - ay) / (cy - ay)
+            let xb = 0
+            if y < by || by == cy {
+                if by == ay {
+                    xb = bx
+                } else {
+                    xb = ax + (bx - ax) * (y - ay) / (by - ay)
+                }
+            } else {
+                xb = bx + (cx - bx) * (y - by) / (cy - by)
+            }
+            if xa > xb {
+                const t = xa
+                xa = xb
+                xb = t
+            }
+            this.hline(xa, y, xb - xa + 1, color)
+        }
+        return this
+    }
+
+    // Draws a 1-bit bitmap: rows of bytes, most significant bit on the left,
+    // each row padded to a whole byte (the Adafruit `drawBitmap` format).
+    // Only the set bits are drawn; pass `bg` to paint the clear ones too.
+    bitmap(x: int, y: int, data, w: int, h: int, color: int = 1, bg = nil) {
+        const stride = (w + 7) / 8
+        for j in 0..h {
+            for i in 0..w {
+                const b = data[j * stride + i / 8]
+                if (b / POW[7 - i % 8]) % 2 == 1 {
+                    this.pixel(x + i, y + j, color)
+                } else if bg != nil {
+                    this.pixel(x + i, y + j, bg)
+                }
+            }
+        }
+        return this
+    }
+
+    // One character of the 5x7 font with its top-left corner at (x, y).
+    char(x: int, y: int, code: int, color: int = 1, size: int = 1) {
+        let c = code
+        if c < 32 || c > 126 { c = 63 }
+        const at = (c - 32) * 5
+        for i in 0..5 {
+            const col = FONT[at + i]
+            for j in 0..7 {
+                if (col / POW[j]) % 2 == 1 {
+                    if size == 1 {
+                        this.pixel(x + i, y + j, color)
+                    } else {
+                        this.fillRect(x + i * size, y + j * size, size, size, color)
+                    }
+                }
+            }
+        }
+        return this
+    }
+
+    setCursor(x: int, y: int) {
+        this.cursorX = x
+        this.cursorY = y
+        return this
+    }
+
+    setTextSize(size: int) {
+        this.textSize = size
+        return this
+    }
+
+    setTextColor(color: int) {
+        this.textColor = color
+        return this
+    }
+
+    // Width in pixels of `s` on one line at the current text size.
+    textWidth(s: str): int {
+        const n = len(s)
+        if n == 0 { return 0 }
+        return (n * 6 - 1) * this.textSize
+    }
+
+    // Writes text at the cursor (or at x, y), 6 x 8 pixel cells times the
+    // text size; "\n" starts a new line and long lines wrap when `wrap` is on.
+    text(s: str, x = nil, y = nil) {
+        if x != nil { this.cursorX = x }
+        if y != nil { this.cursorY = y }
+        const startX = x ?? 0
+        const size = this.textSize
+        for ch in s.chars() {
+            if ch == "\n" {
+                this.cursorX = startX
+                this.cursorY += 8 * size
+                continue
+            }
+            if ch == "\r" { continue }
+            if this.wrap && this.cursorX + 5 * size > this.width {
+                this.cursorX = startX
+                this.cursorY += 8 * size
+            }
+            const b = bytes(ch)
+            let code = 63
+            if len(b) == 1 { code = b[0] }
+            this.char(this.cursorX, this.cursorY, code, this.textColor, size)
+            this.cursorX += 6 * size
+        }
+        return this
+    }
+
+    // Inverts every pixel.
+    invert() {
+        for i in 0..len(this.buf) { this.buf[i] = 255 - this.buf[i] }
+        return this
+    }
+
+    // Moves the picture by (dx, dy) pixels; what leaves the screen is lost
+    // and the uncovered area is cleared.
+    scroll(dx: int, dy: int) {
+        const old = this.buf.copy()
+        const w = this.width
+        this.buf.fill(0)
+        for y in 0..this.height {
+            const sy = y - dy
+            if sy < 0 || sy >= this.height { continue }
+            for x in 0..w {
+                const sx = x - dx
+                if sx < 0 || sx >= w { continue }
+                if (old[sx + (sy / 8) * w] / POW[sy % 8]) % 2 == 1 {
+                    const i = x + (y / 8) * w
+                    this.buf[i] = this.buf[i] + POW[y % 8]
+                }
+            }
+        }
+        return this
+    }
+
+    // Copies another framebuffer onto this one at (x, y).
+    blit(src, x: int, y: int, color: int = 1) {
+        for j in 0..src.height {
+            for i in 0..src.width {
+                if src.getPixel(i, j) == 1 { this.pixel(x + i, y + j, color) }
+            }
+        }
+        return this
+    }
+
+    // A copy of the display memory (SSD1306 page layout).
+    toBytes(): buffer { return this.buf.copy() }
+
+    // The bytes of one page (8 rows), left to right.
+    page(n: int): buffer { return this.buf.slice(n * this.width, (n + 1) * this.width) }
+
+    // The 8 pixels of row `y` starting at column `x` as a byte, leftmost
+    // pixel in the most significant bit (row-oriented displays: MAX7219).
+    rowByte(x: int, y: int): int {
+        let v = 0
+        for i in 0..8 { v = v * 2 + this.getPixel(x + i, y) }
+        return v
+    }
+
+    // Number of lit pixels.
+    count(): int {
+        let n = 0
+        for b in this.buf {
+            let x = b
+            while x > 0 {
+                n += x % 2
+                x = x / 2
+            }
+        }
+        return n
+    }
+
+    // The picture as text, one line per row.
+    toAscii(on: str = "#", off: str = "."): str {
+        let rows = []
+        for y in 0..this.height {
+            let s = ""
+            for x in 0..this.width {
+                if (this.buf[x + (y / 8) * this.width] / POW[y % 8]) % 2 == 1 {
+                    s = s + on
+                } else {
+                    s = s + off
+                }
+            }
+            rows.push(s)
+        }
+        return rows.join("\n")
+    }
+}

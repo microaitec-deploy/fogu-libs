@@ -1,0 +1,136 @@
+import { test, expect } from "fogu:test"
+import { I2CDevice, SPIDevice, toBytes, level, delayMs, millis, isVirtualTime } from "../core/bus.fg"
+import { MockI2C, MockSPI, MockPin, MockGPIO, RegisterDevice, CommandDevice } from "../core/mock.fg"
+
+test("register device: pointer, auto increment, write log", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x48, new RegisterDevice())
+    chip.set(0x10, [0xDE, 0xAD, 0xBE, 0xEF])
+    expect((bus.writeRead(0x48, [0x10], 4)?).hex()).toBe("deadbeef")
+    bus.write(0x48, [0x20, 1, 2, 3])?
+    expect(chip.get(0x21)).toBe(2)
+    expect(chip.writes).toEqual([[0x20, 1], [0x21, 2], [0x22, 3]])
+    expect((bus.read(0x48, 1)?).toList()).toEqual([0])      // pointer moved to 0x23
+    expect(bus.scan()).toEqual([0x48])
+    expect(bus.written(0x48)).toEqual([[0x10], [0x20, 1, 2, 3]])
+    return nil
+})
+
+test("missing device is a NACK error value", () => {
+    let bus = new MockI2C()
+    const [v, err] = bus.read(0x10, 1)
+    expect(v).toBeNil()
+    expect(err).toBeError()
+    expect(err.message).toBe("i2c: no device at 0x10 (NACK)")
+    bus.attach(0x10, new RegisterDevice())
+    bus.failNext = "arbitration lost"
+    const [_, werr] = bus.write(0x10, [0])
+    expect(werr).toBeError()
+    expect(bus.write(0x10, [0])).toBeNil()
+})
+
+test("I2CDevice register helpers", (): error => {
+    let bus = new MockI2C()
+    let chip = bus.attach(0x68, new RegisterDevice())
+    chip.set(0x00, [0x12, 0x34, 0xFF, 0xFE, 0x80])
+    let dev = new I2CDevice(bus, 0x68)
+    expect(dev.probe()).toBe(true)
+    expect(new I2CDevice(bus, 0x69).probe()).toBe(false)
+    expect(dev.readU8(0)?).toBe(0x12)
+    expect(dev.readU16BE(0)?).toBe(0x1234)
+    expect(dev.readU16LE(0)?).toBe(0x3412)
+    expect(dev.readI16BE(2)?).toBe(-2)
+    expect(dev.readI16LE(2)?).toBe(-257)
+    expect(dev.readI8(4)?).toBe(-128)
+    expect(dev.readU24BE(0)?).toBe(0x1234FF)
+    dev.writeU8(0x30, 0xAB)?
+    dev.writeU16BE(0x31, 0x0102)?
+    dev.writeU16LE(0x33, 0x0102)?
+    dev.writeReg(0x40, [9, 8])?
+    expect(chip.regs.slice(0x30, 0x35)).toEqual([0xAB, 1, 2, 2, 1])
+    expect(chip.get(0x41)).toBe(8)
+    dev.updateReg(0x30, 0x0F, 0x05)?
+    expect(chip.get(0x30)).toBe(0xA5)
+    const [_, err] = new I2CDevice(bus, 0x11).readU8(0)
+    expect(err).toBeError()
+    return nil
+})
+
+test("16-bit register pointers and hooks", (): error => {
+    let bus = new MockI2C()
+    const rom = bus.attach(0x50, new RegisterDevice(4096, 2))
+    bus.write(0x50, [0x01, 0x00, 0xAA, 0xBB])?
+    expect(rom.get(0x100)).toBe(0xAA)
+    expect((bus.writeRead(0x50, [0x01, 0x01], 1)?)[0]).toBe(0xBB)
+
+    let chip = bus.attach(0x20, new RegisterDevice())
+    chip.onWrite = (reg, value, d) => {
+        if reg == 0 && value == 0xB6 { d.set(1, 0x55) }
+    }
+    chip.onRead = (reg, d) => {
+        if reg == 7 { return 0x77 }
+        return nil
+    }
+    bus.write(0x20, [0, 0xB6])?
+    expect((bus.writeRead(0x20, [1], 1)?)[0]).toBe(0x55)
+    expect((bus.writeRead(0x20, [7], 1)?)[0]).toBe(0x77)
+    return nil
+})
+
+test("command device", (): error => {
+    let bus = new MockI2C()
+    const dev = bus.attach(0x44, new CommandDevice((cmd) => {
+        if cmd == [0x24, 0x00] { return [1, 2, 3] }
+        return nil
+    }))
+    bus.write(0x44, [0x24, 0x00])?
+    expect((bus.read(0x44, 4)?).toList()).toEqual([1, 2, 3, 0xFF])
+    expect(dev.commands).toEqual([[0x24, 0x00]])
+    return nil
+})
+
+test("spi mock and SPIDevice with chip select", (): error => {
+    let spi = new MockSPI((tx) => {
+        if tx[0] == 0x9F { return [0, 0xEF, 0x40, 0x18] }
+        return nil
+    })
+    let cs = new MockPin(10, 1)
+    let dev = new SPIDevice(spi, cs)
+    expect((dev.writeRead([0x9F], 3)?).toList()).toEqual([0xEF, 0x40, 0x18])
+    expect(cs.history).toEqual([0, 1])
+    dev.write([1, 2])?
+    expect(spi.sent()).toEqual([0x9F, 0, 0, 0, 1, 2])
+    spi.responses.push([7, 7])
+    spi.handler = nil
+    expect((spi.transfer([0, 0, 0])?).toList()).toEqual([7, 7, 0])
+    return nil
+})
+
+test("pins and helpers", (): error => {
+    let gpio = new MockGPIO()
+    const led = gpio.pin(13)
+    led.mode("out")
+    led.write(true)
+    led.write(0)
+    expect(led.history).toEqual([1, 0])
+    expect(gpio.pin(13).direction).toBe("out")
+    const btn = gpio.pin(2)
+    btn.mode("pullup")
+    expect(btn.read()?).toBe(1)
+    btn.drive(0)
+    expect(btn.read()?).toBe(0)
+    expect(toBytes(bytes([1, 2]))).toEqual([1, 2])
+    expect(toBytes(7)).toEqual([7])
+    expect(toBytes("A")).toEqual([65])
+    expect(level(true)).toBe(1)
+    expect(level(nil)).toBe(0)
+    return nil
+})
+
+test("virtual time: delays do not wait", () => {
+    new MockI2C()
+    expect(isVirtualTime()).toBe(true)
+    const t0 = millis()
+    delayMs(5000)
+    expect(millis() - t0).toBe(5000)
+})

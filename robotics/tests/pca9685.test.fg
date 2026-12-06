@@ -1,0 +1,81 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { PCA9685 } from "../sensors/pca9685.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x40, new RegisterDevice())
+    c.set(0x00, 0x11)                    // MODE1 after power-on: SLEEP | ALLCALL
+    return c
+}
+
+test("begin: prescaler written asleep, then restart with auto-increment", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let pwm = new PCA9685(bus)
+    // 25 MHz / (4096 * 50 Hz) = 122.07 -> prescale 121 -> 50.0288 Hz
+    expect(pwm.begin(50)?).toBeCloseTo(50.028816598360656, 1.0e-9)
+    expect(c.writes).toEqual([[0x01, 0x04], [0x00, 0x11], [0xFE, 121], [0x00, 0x01], [0x00, 0xA1]])
+    const n = len(c.writes)
+    expect(pwm.setFrequency(1000)?).toBeCloseTo(1017.2526041666666, 1.0e-9)
+    expect(c.writes.slice(n)).toEqual([[0x00, 0x31], [0xFE, 5], [0x00, 0x21], [0x00, 0xA1]])
+    // Limits of the prescaler.
+    pwm.setFrequency(10000)?
+    expect(pwm.prescale).toBe(3)
+    pwm.setFrequency(1)?
+    expect(pwm.prescale).toBe(255)
+    return nil
+})
+
+test("raw counters, duty cycle and full on / off bits", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let pwm = new PCA9685(bus)
+    pwm.begin(50)?
+    pwm.setPwm(3, 100, 0x0ABC)?
+    expect(c.regs.slice(0x12, 0x16)).toEqual([0x64, 0x00, 0xBC, 0x0A])
+    pwm.setDuty(2, 0.25)?
+    expect(c.regs.slice(0x0E, 0x12)).toEqual([0x00, 0x00, 0x00, 0x04])
+    pwm.setDuty(2, 0.0)?
+    expect(c.regs.slice(0x0E, 0x12)).toEqual([0x00, 0x00, 0x00, 0x10])
+    pwm.setDuty(2, 1.0)?
+    expect(c.regs.slice(0x0E, 0x12)).toEqual([0x00, 0x10, 0x00, 0x00])
+    pwm.setPwm(15, 0, 4095)?
+    expect(c.regs.slice(0x42, 0x46)).toEqual([0x00, 0x00, 0xFF, 0x0F])
+    pwm.setAll(0, 2048)?
+    expect(c.regs.slice(0xFA, 0xFE)).toEqual([0x00, 0x00, 0x00, 0x08])
+    const [_, err] = pwm.setPwm(16, 0, 0)
+    expect(err).toBeError()
+    return nil
+})
+
+test("servo pulses use the real frequency", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let pwm = new PCA9685(bus)
+    const [_, early] = pwm.servoPulse(0, 1500)
+    expect(early.message).toBe("pca9685: call begin() first")
+    pwm.begin(50)?
+    // 1500 us * 50.0288 Hz * 4096 / 1e6 = 307.38 ticks
+    expect(pwm.servoPulse(0, 1500)?).toBe(307)
+    expect(c.regs.slice(0x06, 0x0A)).toEqual([0x00, 0x00, 0x33, 0x01])
+    expect(pwm.servoAngle(1, 0.0)?).toBe(102)        // 500 us
+    expect(pwm.servoAngle(1, 180.0)?).toBe(512)      // 2500 us
+    expect(pwm.servoAngle(1, 45.0)?).toBe(205)       // 1000 us
+    expect(pwm.servoAngle(1, 270.0)?).toBe(512)      // clamped
+    expect(pwm.servoAngle(1, 90.0, 1000, 2000)?).toBe(307)
+    expect(c.regs.slice(0x0A, 0x0E)).toEqual([0x00, 0x00, 0x33, 0x01])
+    return nil
+})
+
+test("sleep and wake", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let pwm = new PCA9685(bus)
+    pwm.begin(50)?
+    pwm.sleep(true)?
+    expect(c.get(0x00)).toBe(0x31)
+    const n = len(c.writes)
+    pwm.sleep(false)?
+    expect(c.writes.slice(n)).toEqual([[0x00, 0x21], [0x00, 0xA1]])
+    return nil
+})

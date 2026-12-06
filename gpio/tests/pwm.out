@@ -1,0 +1,23 @@
+<Pwm pwmchip0/pwm0> 0 0 18
+1 kHz 25%: 1000000 250000 1000.0 0.25 true normal
+50 Hz keeps the ratio: 20000000 5000000 0.25
+servo 0: 1000000
+servo 90: 1500000
+servo 180 (0.5-2.5 ms): 2500000
+pulse 1.2 ms: 1200000
+duty 1: 1.0
+disabled: false
+set: 2000000 1000000 inversed
+duty 2: duty must be between 0 and 1 (got 2)
+GPIO12 shares channel 0: PWM channel 0 of pwmchip0 is busy
+GPIO17: GPIO17 has no hardware PWM (GPIO12/18 → channel 0, GPIO13/19 → channel 1); use gpio.softPwm(17) instead
+GPIO19 → channel 1
+explicit chip/channel: 0 2
+<SoftPwm 23> true 23
+cycles after 50 ms (> 10): true
+100% duty → level 1
+0% duty → level 0
+20 kHz: software PWM: the period must be at least 100 µs (10 kHz); use a hardware PWM channel for faster signals
+closed: level 0 pin used: false
+pin.pwm cycles > 2: true
+handles: 0

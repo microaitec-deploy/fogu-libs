@@ -1,0 +1,267 @@
+// mcu/drivers/dht — DHT11 and DHT22 (AM2302, AM2301) temperature and
+// humidity sensors on one plain pin, with their own one-wire protocol
+// (not Dallas 1-Wire).
+//
+//   import mcu from "mcu"
+//   import dht from "mcu/drivers/dht"
+//
+//   dht.begin(mcu.pin("GPIO4"), dht.DHT22)             // or dht.DHT11
+//   loop {
+//       if dht.read() {                                // waits for the sensor's minimum interval
+//           print(dht.temperature(), dht.humidity())   // 351 = 35.1 °C, 652 = 65.2 %RH
+//       } else {
+//           print("DHT error", dht.error())            // 1 no response, 2 timeout, 3 checksum, 4 range
+//       }
+//   }
+//
+// Wiring: VCC (3.3 to 5 V), GND, DATA to the pin, and a pull-up resistor of
+// 4.7 to 10 kΩ from DATA to VCC (the three-pin modules have it on board; the
+// driver also turns the pin's own pull-up on, which is too weak alone for
+// more than a short wire). With the sensor on 5 V and a 3.3 V board, pull
+// DATA up to 3.3 V instead.
+//
+// Units: temperature in tenths of a degree Celsius, humidity in tenths of a
+// percent, for both types (a DHT11 has whole degrees, some of them tenths).
+//
+// A read() takes about 5 ms (25 ms for a DHT11, whose start signal is 18 ms)
+// and waits first, if needed, for the sensor's minimum interval: 2 s between
+// reads of a DHT22, 1 s for a DHT11, 1 s after begin().
+//
+// Timing. The sensor sends 40 bits as high phases of 26-28 µs (a 0) or 70 µs
+// (a 1), each after a 50 µs low. read() polls the pin, takes mcu.micros() at
+// the two edges of each high phase and calls more than 49 µs a 1. The error
+// of that measurement is one turn of the polling loop plus the clock's step:
+//   RP2040, STM32, ESP32, ESP32-C3: well under 1 µs a turn, 1 µs clock: a
+//     margin of about 20 µs on both sides. Expected to work.
+//   ATmega328P (16 MHz): the clock steps by 4 µs, a turn is estimated at 3 to
+//     5 µs and a mcu.micros() at 4 to 6 µs, from the runtime's source (not
+//     measured): a 0 should read at most about 40 µs, a 1 at least about
+//     58 µs. Expected to work, with a margin of about 10 µs, in a program
+//     WITHOUT event handlers (mcu.every, onPress, …) and without tasks. With
+//     handlers every loop turn also polls them, an estimated 8 µs or more,
+//     and the margin is gone: expect failed reads (TIMEOUT, CHECKSUM) then.
+// On every chip: a handler that falls due during the 5 ms of a frame runs
+// inside it, the 1 ms tick and console interrupts take a few µs each, and a
+// task of the same or a higher priority can take the CPU; each can spoil a
+// frame. A spoiled frame nearly always fails the checksum or a timeout and
+// read() returns false, but the checksum is only 8 bits: about 1 spoiled
+// frame in 256 passes it. Values outside the sensor's range are refused as
+// well. NOT verified on hardware, on any chip: the host simulator checks the
+// protocol logic (edges, bit order, threshold, checksum, timeouts) on a
+// virtual clock, not the chips' speed.
+//
+// One sensor at a time (begin() selects it).
+
+import mcu from "mcu"
+
+export const DHT11 = 11
+export const DHT22 = 22
+
+// error(): why the last read() / decode() failed.
+export const OK = 0
+export const NO_RESPONSE = 1      // the line is low before the start, or the sensor does not answer it
+export const TIMEOUT = 2          // the answer stopped in the middle
+export const CHECKSUM = 3         // 40 bits came, the fifth byte is not the sum of the first four
+export const RANGE = 4            // the checksum is right but the values are not ones the sensor can send
+
+// A high phase longer than this many µs is a 1: halfway between the longest
+// 0 (30 µs) and the shortest 1 (68 µs) of the AM2302 datasheet.
+const ONE_ABOVE_US = 49
+
+// How long a wait for one edge may take. The longest phase of a frame is
+// 80 µs, and the sensor answers the start within 200 µs.
+const PHASE_TIMEOUT_US = 1000
+
+let dq: pin = nil
+let kind: uint8 = 22
+let outT = 0
+let outH = 0
+let err: uint8 = 0
+let lastMs = 0
+let waitMs: uint16 = 1000
+let frame = mcu.bytes(5)
+
+// Microseconds since `t0` (a mcu.micros() value), right across the clock's
+// wrap: both are reduced to 31 bits, so the subtraction cannot overflow.
+fn since(t0: int): int {
+    return ((mcu.micros() & 0x7FFFFFFF) - (t0 & 0x7FFFFFFF)) & 0x7FFFFFFF
+}
+
+// Waits while the line reads `level`. False when it still does
+// PHASE_TIMEOUT_US after `t0` (a mcu.micros() value). The clock is looked at
+// only every 256th turn, which keeps a turn short: a phase of a frame ends
+// long before that on the ATmega328P, where reading the clock is slow.
+fn waitWhile(level: bool, t0: int): bool {
+    let n = 0
+    while dq.read() == level {
+        n += 1
+        if (n & 255) == 0 && since(t0) > PHASE_TIMEOUT_US {
+            return false
+        }
+    }
+    return true
+}
+
+// The five bytes of a frame (as the sensor sent them) → temperature() and
+// humidity(), for the type given to begin(). False with error() CHECKSUM or
+// RANGE; the last good values stay.
+//   DHT22: humidity high, low (0.1 %), temperature high, low (0.1 °C; bit 15
+//          is the sign, the other 15 bits the magnitude), sum.
+//   DHT11: humidity, its tenths, temperature, its tenths, sum.
+export fn decode(d: bytes): bool {
+    if d.len() < 5 || ((d[0] + d[1] + d[2] + d[3]) & 0xFF) != d[4] {
+        err = CHECKSUM
+        return false
+    }
+    let h = 0
+    let t = 0
+    if kind == DHT11 {
+        // a DHT11 that marks a temperature below zero in bit 7 of the fourth
+        // byte is not decoded (see the note at the end of this file): RANGE
+        if d[0] > 100 || d[1] > 9 || d[2] > 60 || d[3] > 9 {
+            err = RANGE
+            return false
+        }
+        h = d[0] * 10 + d[1]
+        t = d[2] * 10 + d[3]
+    } else {
+        h = (d[0] << 8) | d[1]
+        t = ((d[2] & 0x7F) << 8) | d[3]
+        if (d[2] & 0x80) != 0 {
+            t = -t
+        }
+        if h > 1000 || t < -400 || t > 800 {
+            err = RANGE
+            return false
+        }
+    }
+    outH = h
+    outT = t
+    err = OK
+    return true
+}
+
+// Selects the sensor on pin `p`: `type` is DHT11 or DHT22 (also for the
+// AM2302 / AM2301 / DHT21, which speak like a DHT22). The pin becomes an
+// input with its pull-up. False for another type. It does not talk to the
+// sensor (the first read() does, 1 s later at the earliest: the sensor
+// needs that long after power-up).
+export fn begin(p: pin, type: int): bool {
+    if type != DHT11 && type != DHT22 {
+        return false
+    }
+    dq = p
+    kind = type
+    dq.inputPullUp()
+    lastMs = mcu.millis()
+    waitMs = 1000
+    err = OK
+    return true
+}
+
+// One measurement: start signal, 40 bits, checksum → temperature() and
+// humidity(). False with error() set when it fails; the last good values
+// stay. It first waits until the sensor may be asked again (see the header),
+// so it can take up to 2 s; handlers run during that wait. Without a sensor
+// it fails with NO_RESPONSE about 1 ms after the start signal.
+export fn read(): bool {
+    const gone = mcu.elapsed(lastMs)
+    if gone >= 0 && gone < waitMs {
+        mcu.delayMs(waitMs - gone)
+    }
+    lastMs = mcu.millis()
+    if kind == DHT11 {
+        waitMs = 1000
+    } else {
+        waitMs = 2000
+    }
+    // idle, the pull-up holds the line high
+    if !dq.read() {
+        err = NO_RESPONSE
+        return false
+    }
+    // the start signal: low for at least 18 ms (DHT11) / 1 ms (DHT22), then release
+    dq.low()
+    dq.output()
+    if kind == DHT11 {
+        mcu.delay(20ms)
+    } else {
+        mcu.delay(2ms)
+    }
+    dq.inputPullUp()
+    // the sensor answers 20 to 200 µs later with 80 µs low and 80 µs high;
+    // by 40 µs the line has risen and that low has not ended yet
+    mcu.delayUs(40)
+    let t = mcu.micros()
+    if !waitWhile(true, t) {
+        err = NO_RESPONSE
+        return false
+    }
+    t = mcu.micros()
+    if !waitWhile(false, t) {
+        err = TIMEOUT
+        return false
+    }
+    t = mcu.micros()
+    if !waitWhile(true, t) {
+        err = TIMEOUT
+        return false
+    }
+    // 40 bits, the high bit of each byte first: 50 µs low, then the timed
+    // high phase. `t` is the clock at the last edge seen.
+    t = mcu.micros()
+    // the bits go to `got`; frame changes only when all 40 have arrived
+    let got = mcu.bytes(5)
+    for i in 0..5 {
+        let v = 0
+        for k in 0..8 {
+            if !waitWhile(false, t) {
+                err = TIMEOUT
+                return false
+            }
+            const t1 = mcu.micros()
+            if !waitWhile(true, t1) {
+                err = TIMEOUT
+                return false
+            }
+            t = mcu.micros()
+            v = v << 1
+            // (t - t1) across the clock's wrap, as in since()
+            if (((t & 0x7FFFFFFF) - (t1 & 0x7FFFFFFF)) & 0x7FFFFFFF) > ONE_ABOVE_US {
+                v = v | 1
+            }
+        }
+        got[i] = v
+    }
+    for i in 0..5 {
+        frame[i] = got[i]
+    }
+    return decode(frame)
+}
+
+// Temperature of the last good read(), in 0.1 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// Relative humidity of the last good read(), in 0.1 %.
+export fn humidity(): int {
+    return outH
+}
+
+// Why the last read() / decode() failed: OK, NO_RESPONSE, TIMEOUT, CHECKSUM or RANGE.
+export fn error(): int {
+    return err
+}
+
+// The five bytes of the last frame that arrived complete (whatever its checksum).
+export fn data(): bytes {
+    return frame
+}
+
+// Not in this driver:
+// - DHT11 temperatures below 0 °C. Newer DHT11 measure down to -20 °C and
+//   flag the sign in bit 7 of the fourth byte; how the magnitude is then to
+//   be read differs between the datasheet revisions and the libraries in
+//   use, so such a frame is refused (RANGE) rather than guessed at.
+// - DHT12 / AM2320 over I2C (another interface).

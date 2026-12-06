@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MQTT live dashboard</title>
+<!-- MQTT.js from a CDN: speaks MQTT over WebSocket -->
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; background: #fafafa; color: #222; }
+  table { border-collapse: collapse; min-width: 22rem; }
+  td, th { border-bottom: 1px solid #ddd; padding: .4rem .8rem; text-align: left; }
+  #status { font-weight: 600; }
+  button { margin-top: 1rem; padding: .4rem 1rem; }
+</style>
+</head>
+<body>
+<h1>MQTT live dashboard</h1>
+<p>Broker: <code id="url"></code> · <span id="status">connecting…</span></p>
+<table>
+  <thead><tr><th>Topic</th><th>Value</th><th>Updated</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<button id="ping">Publish cmd/ping</button>
+
+<script>
+  // ws://<this host>:8083/mqtt by default; ?ws=ws://host:port/mqtt to change it
+  const url = new URLSearchParams(location.search).get("ws")
+    || `ws://${location.hostname || "127.0.0.1"}:8083/mqtt`;
+  document.getElementById("url").textContent = url;
+  const status = document.getElementById("status");
+  const rows = document.getElementById("rows");
+  const cells = {};
+
+  const client = mqtt.connect(url, { clientId: "browser-" + Math.random().toString(16).slice(2, 8) });
+  client.on("connect", () => {
+    status.textContent = "connected";
+    client.subscribe("sensors/#");
+  });
+  client.on("close", () => { status.textContent = "disconnected"; });
+  client.on("error", (err) => { status.textContent = "error: " + err.message; });
+  client.on("message", (topic, payload) => {
+    if (!cells[topic]) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td></td><td></td><td></td>";
+      tr.cells[0].textContent = topic;
+      rows.appendChild(tr);
+      cells[topic] = tr;
+    }
+    cells[topic].cells[1].textContent = payload.toString();
+    cells[topic].cells[2].textContent = new Date().toLocaleTimeString();
+  });
+  document.getElementById("ping").onclick = () => {
+    client.publish("cmd/ping", "from the browser at " + new Date().toLocaleTimeString());
+  };
+</script>
+</body>
+</html>

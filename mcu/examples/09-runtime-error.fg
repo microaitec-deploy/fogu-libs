@@ -1,0 +1,17 @@
+// 9. What a runtime error looks like. Fogu's int is 32-bit and overflow stops
+// the program (as in Fogu), with the Fogu line printed on the console:
+//   [fogu] runtime error at 09-runtime-error.fg:LINE: ... (program stopped)
+// Doubling from 1 overflows after 31 steps.
+//
+//   fogu mcu run examples/09-runtime-error.fg     (NUCLEO)
+
+import mcu from "mcu"
+
+let x = 1
+let step = 0
+loop {
+    print(`step ${step}: ${x}`)
+    x = x * 2
+    step += 1
+    mcu.delay(100ms)
+}

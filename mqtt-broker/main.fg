@@ -1,0 +1,94 @@
+// mqtt-broker — an MQTT 3.1.1 / 5 broker that runs inside a Fogu program
+// (TCP, TLS, WebSocket), with an inline client and hooks. Native core in
+// Rust (libs/mqtt-broker/native) reached through fogu:ffi.
+//
+//   import mqttd from "mqtt-broker"
+//
+//   const b = mqttd.start({ tcp: "0.0.0.0:1883", ws: "0.0.0.0:8083", users: { dev: "secret" } })?
+//   const c = b.inline()
+//   c.publish("sensors/t1", "21.5", { qos: 1, retain: true })?
+//   const sub = c.subscribe("cmd/#")?
+//   sub.each(fn(msg) { print(msg.topic, msg.payload) })
+//   b.on("connect", fn(e) { print("client", e.clientId) })
+//   print(b.stats())
+//   b.close()
+
+import native from "./_native.fg"
+import { invoke, Broker, InlineClient, Subscription, Message } from "./_objects.fg"
+
+export const version = "0.1.0"
+
+// start({ tcp = "127.0.0.1:1883", tls, ws, wss, users, allowAnonymous, acl,
+//         auth, intercept, queue, maxQueued, maxPacketSize, maxClients,
+//         maxKeepAlive, hookTimeout }) → Broker · error
+//
+// - tcp / ws: "host:port", a port number (127.0.0.1), ":port" (every
+//   interface) or false (off). Port 0 picks a free port (see b.tcp, b.port).
+// - tls / wss: { addr, cert, key } (PEM files).
+// - users: { name: password }. allowAnonymous: default true without users
+//   and without an `auth` hook.
+// - acl: { user | "*" | "anonymous": { publish: [filters], subscribe: [filters] } };
+//   `%u` / `%c` stand for the user name / client id. Without acl everything is allowed.
+// - auth: fn(e) → bool (same as b.authorize), intercept: fn(msg) (b.intercept).
+// - queue: inline subscription queue size (10000); maxQueued: QoS 1/2 messages
+//   kept per offline persistent session (1000); hookTimeout (5s).
+export fn start(opts = nil) {
+    let o = {}
+    let auth = nil
+    let intercept = nil
+    if opts != nil {
+        for k, v in opts {
+            if k == "auth" {
+                auth = v
+            } else if k == "intercept" {
+                intercept = v
+            } else {
+                o[k] = v
+            }
+        }
+    }
+    if auth != nil {
+        o.authHook = true
+    }
+    const m = invoke("broker.start", [o])?
+    let b = new Broker(m)
+    if auth != nil {
+        b.authorize(auth)?
+    }
+    if intercept != nil {
+        b.intercept(intercept)?
+    }
+    return b
+}
+
+// matches(filter, topic) → bool — MQTT topic matching (`+` one level, `#` the rest)
+export fn matches(filter, topic) {
+    return invoke("matches", [filter, topic])
+}
+
+// validFilter(filter) → bool
+export fn validFilter(filter) {
+    return invoke("validFilter", [filter])
+}
+
+// The native library: load() → true · error, libraryPath(), setLibrary(path),
+// nativeVersion(), handles() (live native objects: brokers + subscriptions).
+export fn load() {
+    return native.load()
+}
+
+export fn libraryPath() {
+    return native.libraryPath()
+}
+
+export fn setLibrary(p) {
+    return native.setLibrary(p)
+}
+
+export fn nativeVersion() {
+    return invoke("version", [])
+}
+
+export fn handles() {
+    return native.count()
+}

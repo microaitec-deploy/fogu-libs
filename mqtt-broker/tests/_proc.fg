@@ -1,0 +1,12 @@
+// client(spec) → its output lines: runs _client.fg in another process.
+import process from "fogu:process"
+import json from "fogu:json"
+
+export fn client(spec) {
+    const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+    const r = process.run(bin, [Fogu.asset("tests/_client.fg"), json.stringify(spec)])?
+    if r.stderr != "" {
+        return (r.stdout + r.stderr).trim().lines()
+    }
+    return r.stdout.trim().lines()
+}

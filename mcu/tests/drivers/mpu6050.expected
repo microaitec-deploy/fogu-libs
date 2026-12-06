@@ -1,0 +1,57 @@
+# raw 0x4000, 0xE000 (-8192), 0x0800 at 16384 counts/g: 1000, -500, 125 mg
+# raw 131, -13100, 32767 at 131 counts per °/s: 1.000, -100.000, 250.129 °/s
+# raw temperature -521: -521 / 340 + 36.53 = 35.00 °C
+begin true
+read true 1000 -500 125 1000 -100000 250129 3500
+# at 4096 counts/g: 4000, -2000, 500 mg; at 32.8 counts per °/s: 3.993, -399.390, 998.993 °/s
+range true true 4000 -2000 500 3993 -399390 998993
+bad range false false
+# MPU-6500 (WHO_AM_I 0x70): raw temperature 0 is 21.00 °C; 1 g on z, 1 °/s around z
+mpu6500 true true 1000 1000 2100
+# -32768, 32767, 1 at ±2 g: -2000, 1999.9 (1999), 0.06 (0) mg; -32768, 1, -1 at ±250 °/s: -250137, 7, -7 m°/s
+decode true -2000 1999 0 -250137 7 -7
+# 8192, -8192 at 8192 counts/g: 1000, -1000 mg; 131, -131 at 65.5: 2.000, -2.000 °/s
+4 g true true 1000 -1000 2000 -2000
+# 2048, -2048, -1 at 2048 counts/g: 1000, -1000, -0.49 (0) mg; 131, -131, -32768 at 16.4:
+# 7.9878, -7.9878, -1998.0488 °/s; raw temperature -3339: -3339 / 333.87 + 21 = 11.00 °C
+16 g true true 1000 -1000 0 7987 -7987 -1998048 1100
+short false 1000
+# raw temperature -32768: -32768 / 340 + 36.53 = -59.846 °C
+mpu6050 again true true -5984
+other chip false absent false false false
+done
+[i2c] W 0x68: 75
+[i2c] R 0x68: 68
+[i2c] W 0x68: 6B 01
+[i2c] W 0x68: 1A 03
+[i2c] W 0x68: 1B 00
+[i2c] W 0x68: 1C 00
+[i2c] W 0x68: 3B
+[i2c] R 0x68: 40 00 E0 00 08 00 FD F7 00 83 CC D4 7F FF
+[i2c] W 0x68: 1B 10
+[i2c] W 0x68: 1C 10
+[i2c] W 0x68: 3B
+[i2c] R 0x68: 40 00 E0 00 08 00 FD F7 00 83 CC D4 7F FF
+[i2c] W 0x69: 75
+[i2c] R 0x69: 70
+[i2c] W 0x69: 6B 01
+[i2c] W 0x69: 1A 03
+[i2c] W 0x69: 1B 00
+[i2c] W 0x69: 1C 00
+[i2c] W 0x69: 3B
+[i2c] R 0x69: 00 00 00 00 40 00 00 00 00 00 00 00 00 83
+[i2c] W 0x69: 1B 08
+[i2c] W 0x69: 1C 08
+[i2c] W 0x69: 1B 18
+[i2c] W 0x69: 1C 18
+[i2c] W 0x68: 75
+[i2c] R 0x68: 68
+[i2c] W 0x68: 6B 01
+[i2c] W 0x68: 1A 03
+[i2c] W 0x68: 1B 00
+[i2c] W 0x68: 1C 00
+[i2c] W 0x6A: 75
+[i2c] R 0x6A: 12
+[i2c] NACK 0x6B
+[i2c] NACK 0x6B
+[i2c] NACK 0x6B

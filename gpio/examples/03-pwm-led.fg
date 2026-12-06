@@ -1,0 +1,38 @@
+// 03 — Fade an LED in and out with PWM.
+//
+// Hardware PWM on GPIO18 (pin 12) needs `dtoverlay=pwm-2chan` in
+// /boot/firmware/config.txt (then reboot). Without it the example falls back
+// to software PWM, which works on any pin.
+//
+//   fogu examples/03-pwm-led.fg [cycles]          on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/03-pwm-led.fg  simulated
+import gpio from "gpio"
+import time from "fogu:time"
+
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const cycles = int(arg(0, "2"))
+let [led, err] = gpio.pwm(18, { freq: 1000, duty: 0 })
+if err != nil {
+    print("hardware PWM unavailable:", err.message)
+    print("using software PWM instead")
+    led = gpio.softPwm(18, { freq: 200, duty: 0 })?
+}
+print(led.toString())
+for c in 0..cycles {
+    for step in 0..21 {
+        led.duty(float(step) / 20.0)?
+        time.delay(40ms)
+    }
+    for step in 0..21 {
+        led.duty(float(20 - step) / 20.0)?
+        time.delay(40ms)
+    }
+    print(`cycle ${c + 1}:`, led.info()?)
+}
+led.close()

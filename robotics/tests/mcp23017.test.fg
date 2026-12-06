@@ -1,0 +1,72 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { MCP23017 } from "../sensors/mcp23017.fg"
+
+test("begin restores the power-on configuration", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x20, new RegisterDevice())
+    c.set(0x14, [0xAA, 0xBB])
+    let io = new MCP23017(bus)
+    io.begin()?
+    expect(c.regs.slice(0x00, 0x02)).toEqual([0xFF, 0xFF])       // IODIRA/B
+    expect(c.regs.slice(0x0C, 0x0E)).toEqual([0x00, 0x00])       // GPPUA/B
+    expect(c.regs.slice(0x14, 0x16)).toEqual([0x00, 0x00])       // OLATA/B
+    return nil
+})
+
+test("pin modes, writes and reads on both ports", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x20, new RegisterDevice())
+    let io = new MCP23017(bus)
+    io.begin()?
+    const led = io.pin(8)                // GPB0
+    led.mode("out")?
+    led.write(1)?
+    expect(c.get(0x01)).toBe(0xFE)       // IODIRB
+    expect(c.get(0x15)).toBe(0x01)       // OLATB
+    io.pin(15).mode("out")?
+    io.pin(15).write(true)?
+    led.write(0)?
+    expect(c.get(0x01)).toBe(0x7E)
+    expect(c.get(0x15)).toBe(0x80)
+
+    const button = io.pin(3)             // GPA3
+    button.mode("pullup")?
+    expect(c.get(0x00)).toBe(0xFF)       // IODIRA unchanged
+    expect(c.get(0x0C)).toBe(0x08)       // GPPUA
+    button.mode("in")?
+    expect(c.get(0x0C)).toBe(0x00)
+    c.set(0x12, [0x08, 0x80])            // GPIOA, GPIOB as the pins see them
+    expect(button.read()?).toBe(1)
+    expect(io.pin(2).read()?).toBe(0)
+    expect(io.pin(15).read()?).toBe(1)
+    expect(io.readAll()?).toBe(0x8008)
+
+    io.writeAll(0xA55A)?
+    expect(c.regs.slice(0x14, 0x16)).toEqual([0x5A, 0xA5])
+    const [_, e1] = io.pin(16).write(1)
+    const [_2, e2] = button.mode("pwm")
+    expect(e1).toBeError()
+    expect(e2).toBeError()
+    return nil
+})
+
+test("polarity and interrupt registers", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x21, new RegisterDevice())
+    let io = new MCP23017(bus, 0x21)
+    io.begin()?
+    io.setInverted(1, true)?
+    io.enableInterrupt(9)?
+    c.set(0x08, [0xFF, 0xFF])
+    io.enableInterrupt(0)?
+    expect(c.get(0x02)).toBe(0x02)       // IPOLA
+    expect(c.get(0x05)).toBe(0x02)       // GPINTENB
+    expect(c.get(0x04)).toBe(0x01)       // GPINTENA
+    expect(c.get(0x08)).toBe(0xFE)       // INTCONA: compare with the previous value
+    c.set(0x0E, [0x01, 0x02])
+    c.set(0x10, [0x34, 0x12])
+    expect(io.interruptFlags()?).toBe(0x0201)
+    expect(io.interruptCapture()?).toBe(0x1234)
+    return nil
+})

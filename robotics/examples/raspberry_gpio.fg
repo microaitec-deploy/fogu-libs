@@ -1,0 +1,41 @@
+// Blinks a GPIO line and fades a hardware PWM channel on a Linux board
+// (Raspberry Pi and similar) through sysfs.
+//
+//   sudo fogu examples/raspberry_gpio.fg 17      GPIO number (default 17)
+//
+// Needs /sys/class/gpio (see the notes in core/sysfs.fg); the PWM part runs
+// only when /sys/class/pwm/pwmchip0 exists (dtoverlay=pwm on a Pi).
+// NOTE: this example was written against the kernel documentation and the
+// tests run on a fake sysfs tree; it has not been run on a board.
+
+import fs from "fogu:fs"
+import time from "fogu:time"
+import { SysfsGpio, SysfsPwm } from "../core/sysfs.fg"
+
+let gpio = new SysfsGpio()
+if !gpio.available() {
+    print("this machine has no /sys/class/gpio (not a Linux board, or sysfs GPIO disabled)")
+    Fogu.exit(0)
+}
+
+let line = 17
+if len(Fogu.args) > 0 { line = int(Fogu.args[0]) }
+const led = gpio.pin(line)
+led.mode("out")?
+for i in 0..10 {
+    led.write(i % 2 == 0)?
+    time.delay(250ms)
+}
+led.unexport()?
+
+if fs.exists("/sys/class/pwm/pwmchip0") {
+    let pwm = new SysfsPwm(0, 0)
+    pwm.begin()?
+    pwm.setFrequency(1000.0)?
+    pwm.enable(true)?
+    for step in 0..21 {
+        pwm.setDuty(step / 20.0)?
+        time.delay(50ms)
+    }
+    pwm.end()?
+}

@@ -1,0 +1,70 @@
+// robotics/sensors/lm75 — LM75 / LM75A / LM75B / TMP75 / DS1775 temperature
+// sensor and thermostat, I2C address 0x48..0x4F.
+//
+// The temperature register is a left-justified two's complement word: 9 bits
+// (0.5 C) on the LM75, 11 bits (0.125 C) on the LM75A/B, 12 bits on the TMP75.
+// Dividing the signed word by 256 is right for all of them.
+//
+//   import { LM75 } from "robotics/sensors/lm75"
+//   let s = new LM75(bus, 0x48)
+//   print(s.temperature()?)
+//   s.setThermostat(75.0, 80.0)?            // hysteresis, over-temperature shutdown
+
+import math from "fogu:math"
+import { I2CDevice } from "../core/bus.fg"
+import { writeBit, toUnsigned } from "../core/bits.fg"
+
+export const REG_TEMP = 0x00
+export const REG_CONFIG = 0x01
+export const REG_THYST = 0x02
+export const REG_TOS = 0x03
+
+// Degrees Celsius from the signed 16-bit register value.
+export fn decodeTemperature(raw: int): float { return raw / 256.0 }
+
+// The THYST / TOS word (9 bits, 0.5 C steps) for a temperature.
+export fn encodeLimit(celsius): int {
+    const halves = math.floor(float(celsius) * 2.0 + 0.5)
+    return toUnsigned(halves * 128, 16)
+}
+
+export struct LM75 {
+    dev = nil
+
+    new(bus, addr: int = 0x48) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    temperature() {
+        const raw = this.dev.readI16BE(REG_TEMP)?
+        return decodeTemperature(raw), nil
+    }
+
+    config() { return this.dev.readU8(REG_CONFIG) }
+
+    // Shutdown mode (config bit 0): about 1 uA, the registers stay readable.
+    shutdown(on: bool = true) {
+        const cfg = this.dev.readU8(REG_CONFIG)?
+        return this.dev.writeU8(REG_CONFIG, writeBit(cfg, 0, on))
+    }
+
+    // The OS output: comparator (false) or interrupt (true) mode, config bit 1.
+    setInterruptMode(on: bool) {
+        const cfg = this.dev.readU8(REG_CONFIG)?
+        return this.dev.writeU8(REG_CONFIG, writeBit(cfg, 1, on))
+    }
+
+    // Thermostat thresholds in C (power-on defaults: 75 and 80).
+    setThermostat(hysteresis, overTemperature) {
+        this.dev.writeU16BE(REG_THYST, encodeLimit(hysteresis))?
+        this.dev.writeU16BE(REG_TOS, encodeLimit(overTemperature))?
+        return nil
+    }
+
+    // { hysteresis, overTemperature } in C.
+    thermostat() {
+        const hyst = this.dev.readI16BE(REG_THYST)?
+        const tos = this.dev.readI16BE(REG_TOS)?
+        return { hysteresis: hyst / 256.0, overTemperature: tos / 256.0 }, nil
+    }
+}

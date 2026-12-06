@@ -1,0 +1,21 @@
+# 0 columns, 41 columns, 5 rows, 21 columns on 4 rows
+no begin false false false false false
+bad size false false false false
+begin true true
+# "Fogu 42 and more" is cut after the 13 characters that fit from column 3
+text true true
+outside false false false
+# slot 8 does not exist; a character is 8 rows, not 3
+char true true true false false
+show true true true
+done
+# HD44780 datasheet, figure 24 (4-bit initialization): 3, 3, 3, then 2;
+# function set 28 (4 bits, 2 lines, 5 x 8), display off 08, clear 01, entry mode 06, display on 0C.
+# Then: row 0 column 0 (80), row 1 column 3 (C3), character memory slot 0 (40),
+# row 0 column 15 (8F), display + underline cursor (0E), home (02) and "J" over the "H".
+# No timing line: the model saw nothing outside the datasheet's limits.
+[lcd] 8-bit nibbles: 3 3 3 2; commands: 28 08 01 06 0C 80 C3 40 8F 0E 02
+[lcd] 4-bit=true two-lines=true display=true cursor=true blink=false
+[lcd] char 0: 04 0E 0E 0E 1F 00 04 00
+[lcd] |Jello          ₀|
+[lcd] |   Fogu 42 and m|

@@ -1,0 +1,43 @@
+// datascience/ml — machine learning with smartcore (pure Rust, no Python):
+// classification, regression and clustering, train/test split, metrics,
+// scaling and model files (the same JSON format as the old fogu:ml).
+//
+//   import ml from "datascience/ml"
+//   const model = ml.train("forest", X, y, { trees: 30, seed: 1 })?
+//   print(model.predict([5.0, 3.4, 1.5])?, model.score(X, y)?)
+//
+// `X` is a list of rows or a 2-D datascience/array. Models and scalers live in
+// native memory: `model.free()` releases one.
+
+import native from "./_native.fg"
+import { invoke } from "./_objects.fg"
+
+fn call(name, xs) {
+    return invoke("ml." + name, xs, false)
+}
+
+// train(kind, X, y, options) → Model · error
+export fn train(...xs) { return call("train", xs) }
+// load(path) → Model · error
+export fn load(...xs) { return call("load", xs) }
+// split(X, y, { test = 0.25, seed, shuffle = true }) → { xTrain, xTest, yTrain, yTest }
+export fn split(...xs) { return invoke("ml.split", xs, true) }
+export fn accuracy(...xs) { return call("accuracy", xs) }
+export fn confusion(...xs) { return call("confusion", xs) }
+export fn report(...xs) { return call("report", xs) }
+export fn mse(...xs) { return call("mse", xs) }
+export fn mae(...xs) { return call("mae", xs) }
+export fn r2(...xs) { return call("r2", xs) }
+// scaler(X, { method = "standard" | "minmax" }) → Scaler
+export fn scaler(...xs) { return call("scaler", xs) }
+
+export const models = ["logistic", "knn", "tree", "forest", "naiveBayes", "svm", "linear", "ridge", "forestRegressor", "kmeans"]
+
+// ---------- native library and handles (same as datascience/array) ----------
+// (`ml.load` loads a model, so opening the library early is `ml.loadLibrary()`)
+
+export fn loadLibrary() { return native.load() }
+export fn setLibrary(p) { return native.setLibrary(p) }
+export fn libraryPath() { return native.libraryPath() }
+export fn handles() { return native.count() }
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }

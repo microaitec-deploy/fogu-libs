@@ -1,0 +1,86 @@
+import { test, expect } from "fogu:test"
+import { encode, encodeList, decode, frame, maxEncodedLength, CobsStream } from "../protocols/cobs.fg"
+
+fn range(a: int, b: int): list {
+    let out = []
+    for i in a..b { out.push(i) }
+    return out
+}
+
+fn roundTrip(data: list) {
+    const enc = encodeList(data)
+    expect(enc.contains(0)).toBe(false)
+    const [dec, err] = decode(enc)
+    expect(err).toBeNil()
+    expect(dec.toList()).toEqual(data)
+}
+
+// The examples of the Wikipedia article / the paper.
+test("reference vectors", () => {
+    expect(encodeList([0x00])).toEqual([0x01, 0x01])
+    expect(encodeList([0x00, 0x00])).toEqual([0x01, 0x01, 0x01])
+    expect(encodeList([0x00, 0x11, 0x00])).toEqual([0x01, 0x02, 0x11, 0x01])
+    expect(encodeList([0x11, 0x22, 0x00, 0x33])).toEqual([0x03, 0x11, 0x22, 0x02, 0x33])
+    expect(encodeList([0x11, 0x22, 0x33, 0x44])).toEqual([0x05, 0x11, 0x22, 0x33, 0x44])
+    expect(encodeList([0x11, 0x00, 0x00, 0x00])).toEqual([0x02, 0x11, 0x01, 0x01, 0x01])
+    expect(encodeList([])).toEqual([0x01])
+    expect(encode([0x11, 0x00, 0x22]).hex()).toBe("02110222")
+    expect(frame([0x11, 0x00, 0x22]).hex()).toBe("0211022200")
+})
+
+test("long runs: 254 and 255 non-zero bytes", () => {
+    // 01..FE -> FF 01..FE
+    expect(encodeList(range(1, 255))).toEqual([0xFF].concat(range(1, 255)))
+    // 00..FE -> 01 FF 01..FE
+    expect(encodeList(range(0, 255))).toEqual([0x01, 0xFF].concat(range(1, 255)))
+    // 01..FF -> FF 01..FE 02 FF
+    expect(encodeList(range(1, 256))).toEqual([0xFF].concat(range(1, 255)).concat([0x02, 0xFF]))
+    // 02..FF 00 -> FF 02..FF 01 01
+    expect(encodeList(range(2, 256).concat([0]))).toEqual([0xFF].concat(range(2, 256)).concat([0x01, 0x01]))
+    // 03..FF 00 01 -> FE 03..FF 02 01
+    expect(encodeList(range(3, 256).concat([0, 1]))).toEqual([0xFE].concat(range(3, 256)).concat([0x02, 0x01]))
+})
+
+test("round trips", () => {
+    roundTrip([])
+    roundTrip([0])
+    roundTrip([0, 0, 0])
+    roundTrip([1, 2, 3])
+    roundTrip(range(1, 255))
+    roundTrip(range(0, 255))
+    roundTrip(range(1, 256))
+    roundTrip(range(2, 256).concat([0]))
+    roundTrip(range(1, 255).concat(range(1, 255)).concat(range(1, 255)))
+    let big = []
+    for i in 0..1000 { big.push((i * 7) % 256) }
+    roundTrip(big)
+    expect(len(encodeList(big)) <= maxEncodedLength(1000)).toBe(true)
+    expect(maxEncodedLength(254)).toBe(255)
+    expect(maxEncodedLength(255)).toBe(257)
+    expect(maxEncodedLength(0)).toBe(1)
+})
+
+test("decode errors are values", () => {
+    const [a, e1] = decode([0x03, 0x11])
+    expect(a).toBeNil()
+    expect(e1.message).toBe("cobs: truncated packet")
+    const [_b, e2] = decode([0x03, 0x00, 0x11])
+    expect(e2.message).toBe("cobs: zero byte inside an encoded packet")
+    const [_c, e3] = decode([0x00])
+    expect(e3).toBeError()
+})
+
+test("stream of zero-delimited packets", () => {
+    let rx = new CobsStream()
+    const wire = frame([1, 0, 2]).concat(frame("hi"), [0x05, 0x01, 0x00], frame([0]))
+    let got = []
+    let i = 0
+    while i < len(wire) {
+        let end = i + 3
+        if end > len(wire) { end = len(wire) }
+        for p in rx.feed(wire.slice(i, end)) { got.push(p.toList()) }
+        i = end
+    }
+    expect(got).toEqual([[1, 0, 2], [104, 105], [0]])
+    expect(rx.errors).toBe(1)
+})

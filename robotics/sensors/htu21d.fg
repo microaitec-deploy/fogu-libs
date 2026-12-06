@@ -1,0 +1,103 @@
+// robotics/sensors/htu21d — HTU21D(F), Si7021 and SHT21 humidity and temperature
+// sensors (same command set), I2C address 0x40.
+//
+// Uses the "no hold master" commands: trigger, wait, read. The CRC
+// (x^8 + x^5 + x^4 + 1, init 0) and the status bits are verified.
+//
+//   import { HTU21D } from "robotics/sensors/htu21d"
+//   let s = new HTU21D(bus)
+//   s.begin()?
+//   print(s.temperature()?, s.humidity()?, s.compensatedHumidity()?)
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit, writeBit } from "../core/bits.fg"
+import { Crc } from "../math/crc.fg"
+
+export const CMD_TEMP_NOHOLD = 0xF3
+export const CMD_HUM_NOHOLD = 0xF5
+export const CMD_WRITE_USER = 0xE6
+export const CMD_READ_USER = 0xE7
+export const CMD_SOFT_RESET = 0xFE
+
+let CRC = new Crc(8, 0x31, 0x00)
+
+// CRC-8 of the data bytes, as sent by the sensor after each word.
+export fn checksum(data): int { return CRC.compute(data) }
+
+// Temperature in C from the 16-bit word (status bits are ignored).
+export fn convertTemperature(raw: int): float { return -46.85 + 175.72 * (raw - raw % 4) / 65536.0 }
+
+// Relative humidity in % from the 16-bit word.
+export fn convertHumidity(raw: int): float { return -6.0 + 125.0 * (raw - raw % 4) / 65536.0 }
+
+export struct HTU21D {
+    dev = nil
+
+    new(bus, addr: int = 0x40) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Soft reset; returns the user register (0x02 after reset on an HTU21D).
+    begin() {
+        this.reset()?
+        return this.userRegister()
+    }
+
+    reset() {
+        this.dev.write([CMD_SOFT_RESET])?
+        this.dev.delay(15)
+        return nil
+    }
+
+    userRegister() {
+        const b = this.dev.writeRead([CMD_READ_USER], 1)?
+        return b[0], nil
+    }
+
+    // The on-chip heater (user register bit 2), for diagnostics.
+    setHeater(on: bool) {
+        const reg = this.userRegister()?
+        return this.dev.write([CMD_WRITE_USER, writeBit(reg, 2, on)])
+    }
+
+    // True when the supply voltage is below 2.25 V (user register bit 6).
+    batteryLow() {
+        const reg = this.userRegister()?
+        return bit(reg, 6), nil
+    }
+
+    measure(cmd: int, waitMs: int, humidity: bool) {
+        this.dev.write([cmd])?
+        this.dev.delay(waitMs)
+        const b = this.dev.read(3)?
+        if checksum([b[0], b[1]]) != b[2] { return nil, error("htu21d: CRC mismatch") }
+        if bit(b[1], 1) != humidity { return nil, error("htu21d: unexpected measurement type") }
+        return b[0] * 256 + b[1], nil
+    }
+
+    // Temperature in C (14 bit, up to 50 ms).
+    temperature() {
+        const raw = this.measure(CMD_TEMP_NOHOLD, 50, false)?
+        return convertTemperature(raw), nil
+    }
+
+    // Relative humidity in % (12 bit, up to 16 ms).
+    humidity() {
+        const raw = this.measure(CMD_HUM_NOHOLD, 16, true)?
+        return convertHumidity(raw), nil
+    }
+
+    // Humidity corrected for temperature (HTU21D datasheet: -0.15 %RH/C from 25 C).
+    compensatedHumidity() {
+        const t = this.temperature()?
+        const h = this.humidity()?
+        return h + (25.0 - t) * -0.15, nil
+    }
+
+    // { temperature, humidity }.
+    read() {
+        const t = this.temperature()?
+        const h = this.humidity()?
+        return { temperature: t, humidity: h }, nil
+    }
+}

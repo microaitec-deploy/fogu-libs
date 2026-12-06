@@ -1,0 +1,98 @@
+// robotics/sensors/compass — maths shared by the magnetometer drivers
+// (HMC5883L, QMC5883L…): heading, tilt compensation and min/max
+// (hard-iron offset + per-axis scale) calibration.
+//
+//   import { heading, MagCalibration } from "robotics/sensors/compass"
+//   let cal = new MagCalibration()
+//   // …rotate the sensor through every orientation while feeding samples:
+//   cal.add(m.x, m.y, m.z)
+//   const c = cal.apply(m.x, m.y, m.z)
+//   print(heading(c.x, c.y, -21.5))        // degrees, 0 = magnetic north + declination
+
+import math from "fogu:math"
+import { atan2, sin, cos, RAD, DEG } from "../math/trig.fg"
+
+// Compass heading in degrees [0, 360) from the horizontal field components;
+// `declination` (degrees, east positive) converts magnetic to true north.
+export fn heading(x, y, declination = 0.0): float {
+    let h = atan2(y, x) * RAD + declination
+    while h < 0.0 { h += 360.0 }
+    while h >= 360.0 { h -= 360.0 }
+    return h
+}
+
+// Heading with the sensor tilted: `roll` and `pitch` in degrees, from an
+// accelerometer (x forward, y right, z down convention of the usual
+// application notes).
+export fn tiltHeading(mx, my, mz, roll, pitch, declination = 0.0): float {
+    const r = roll * DEG
+    const p = pitch * DEG
+    const xh = mx * cos(p) + my * sin(r) * sin(p) + mz * cos(r) * sin(p)
+    const yh = my * cos(r) - mz * sin(r)
+    return heading(xh, yh, declination)
+}
+
+// The eight-wind name of a heading ("N", "NE", …).
+export fn cardinal(deg): str {
+    const names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    let h = float(deg)
+    while h < 0.0 { h += 360.0 }
+    return names[math.floor(h / 45.0 + 0.5) % 8]
+}
+
+// Min/max calibration. The centre of each axis is the hard-iron offset;
+// the half ranges give per-axis scale factors (a diagonal soft-iron fix).
+export struct MagCalibration {
+    lo = []
+    hi = []
+    samples = 0
+
+    new() {
+        this.lo = [0.0, 0.0, 0.0]
+        this.hi = [0.0, 0.0, 0.0]
+        this.samples = 0
+    }
+
+    add(x, y, z) {
+        const v = [float(x), float(y), float(z)]
+        for i in 0..3 {
+            if this.samples == 0 || v[i] < this.lo[i] { this.lo[i] = v[i] }
+            if this.samples == 0 || v[i] > this.hi[i] { this.hi[i] = v[i] }
+        }
+        this.samples += 1
+    }
+
+    // Hard-iron offsets [x, y, z].
+    offset(): list {
+        let out = []
+        for i in 0..3 { out.push((this.hi[i] + this.lo[i]) / 2.0) }
+        return out
+    }
+
+    // Per-axis scale factors [x, y, z] (1.0 for an axis without range).
+    scale(): list {
+        let half = []
+        let sum = 0.0
+        for i in 0..3 {
+            half.push((this.hi[i] - this.lo[i]) / 2.0)
+            sum += half[i]
+        }
+        const avg = sum / 3.0
+        let out = []
+        for i in 0..3 {
+            if half[i] > 0.0 {
+                out.push(avg / half[i])
+            } else {
+                out.push(1.0)
+            }
+        }
+        return out
+    }
+
+    // A calibrated reading { x, y, z }.
+    apply(x, y, z) {
+        const o = this.offset()
+        const s = this.scale()
+        return { x: (x - o[0]) * s[0], y: (y - o[1]) * s[1], z: (z - o[2]) * s[2] }
+    }
+}

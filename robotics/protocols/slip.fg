@@ -1,0 +1,104 @@
+// robotics/protocols/slip — SLIP framing (RFC 1055), also used by ESP bootloaders.
+//
+//   import { encode, SlipStream } from "robotics/protocols/slip"
+//   port.write(encode([1, 0xC0, 2]))        // c0 01 db dc 02 c0
+//   let rx = new SlipStream()
+//   for packet in rx.feed(port.read()) { print(packet) }
+
+import { toBytes } from "../core/bus.fg"
+
+export const END = 0xC0
+export const ESC = 0xDB
+export const ESC_END = 0xDC
+export const ESC_ESC = 0xDD
+
+// One framed packet: END, escaped data, END.
+export fn encode(data): buffer {
+    let out: list<int> = [END]
+    for b in toBytes(data) {
+        if b == END {
+            out.push(ESC)
+            out.push(ESC_END)
+        } else if b == ESC {
+            out.push(ESC)
+            out.push(ESC_ESC)
+        } else {
+            out.push(b)
+        }
+    }
+    out.push(END)
+    return bytes(out)
+}
+
+// Decodes the body of one packet (END bytes at the borders are ignored).
+export fn decode(data) {
+    let out: list<u8> = []
+    let escaped = false
+    for b in toBytes(data) {
+        if escaped {
+            if b == ESC_END {
+                out.push(END)
+            } else if b == ESC_ESC {
+                out.push(ESC)
+            } else {
+                return nil, error("slip: invalid escape sequence")
+            }
+            escaped = false
+        } else if b == ESC {
+            escaped = true
+        } else if b != END {
+            out.push(b)
+        }
+    }
+    if escaped { return nil, error("slip: packet ends inside an escape sequence") }
+    return bytes(out), nil
+}
+
+// An empty byte list, stored packed (1 byte per element).
+fn emptyBytes(): list<u8> {
+    const b: list<u8> = []
+    return b
+}
+
+// Splits a byte stream into packets. Empty packets (back-to-back END bytes)
+// are dropped, as the RFC recommends.
+export struct SlipStream {
+    pending = []
+    escaped = false
+    bad = false
+    errors = 0
+
+    new() {
+        this.pending = emptyBytes()
+    }
+
+    feed(data): list {
+        let out = []
+        for b in toBytes(data) {
+            if b == END {
+                if this.bad || this.escaped {
+                    this.errors += 1
+                } else if len(this.pending) > 0 {
+                    out.push(bytes(this.pending))
+                }
+                this.pending = emptyBytes()
+                this.escaped = false
+                this.bad = false
+            } else if this.escaped {
+                this.escaped = false
+                if b == ESC_END {
+                    this.pending.push(END)
+                } else if b == ESC_ESC {
+                    this.pending.push(ESC)
+                } else {
+                    this.bad = true
+                }
+            } else if b == ESC {
+                this.escaped = true
+            } else {
+                this.pending.push(b)
+            }
+        }
+        return out
+    }
+}

@@ -1,0 +1,95 @@
+import { test, expect } from "fogu:test"
+import { Button } from "../input/button.fg"
+
+// Runs the button with a tick every `step` ms. `script` is a list of
+// [untilMs, pressed] segments; returns the events as "name@ms".
+fn play(b, script: list, step: int = 5): list {
+    let events = []
+    let t = 0
+    for seg in script {
+        while t < seg[0] {
+            const e = b.tick(seg[1], t)
+            if e != nil && e != "long" { events.push(e + "@" + str(t)) }
+            t += step
+        }
+    }
+    return events
+}
+
+test("single click is immediate when nothing else is expected", () => {
+    let b = new Button()
+    let n = 0
+    b.onClick = () => {
+        n += 1
+    }
+    // pressed 100..200: the release is accepted at 220 (debounce) and reported at once
+    const ev = play(b, [[100, false], [200, true], [1000, false]])
+    expect(ev).toEqual(["click@220"])
+    expect(n).toBe(1)
+    expect(b.isIdle()).toBe(true)
+})
+
+test("with a double-click handler a single click waits for clickMs", () => {
+    let b = new Button()
+    let log = []
+    b.onClick = () => log.push("c")
+    b.onDouble = () => log.push("d")
+    // release accepted at 220; click reported once 400 ms passed
+    expect(play(b, [[100, false], [200, true], [1000, false]])).toEqual(["click@620"])
+    // two presses: 100-200 and 300-400 -> double right after the second release is debounced
+    expect(play(b, [[100, false], [200, true], [300, false], [400, true], [1000, false]])).toEqual(["double@420"])
+    expect(log).toEqual(["c", "d"])
+})
+
+test("multi click reports the count", () => {
+    let b = new Button()
+    let got = 0
+    b.onMulti = (n) => {
+        got = n
+    }
+    const ev = play(b, [
+        [100, false], [150, true], [250, false], [300, true], [400, false], [450, true], [2000, false]
+    ])
+    // third release accepted at 470, window of 400 ms -> 870
+    expect(ev).toEqual(["multi@870"])
+    expect(got).toBe(3)
+    expect(b.clicks).toBe(3)
+})
+
+test("long press: start, during, stop with the held time", () => {
+    let b = new Button()
+    let during = 0
+    let held = 0
+    b.onLong = (ms) => {
+        during += 1
+    }
+    b.onLongStop = (ms) => {
+        held = ms
+    }
+    b.onClick = () => panic("no click on a long press")
+    // down accepted at 120; long press when held > 800 ms -> tick at 925; release accepted at 2020
+    const ev = play(b, [[100, false], [2000, true], [2100, false]])
+    expect(ev).toEqual(["longStart@925", "longStop@2020"])
+    // "long" ticks from 930 to 2015 inclusive, every 5 ms
+    expect(during).toBe((2015 - 930) / 5 + 1)
+    expect(held).toBe(1900)
+})
+
+test("bounces are ignored", () => {
+    let b = new Button()
+    // a 10 ms glitch (shorter than the 20 ms debounce) is not a click
+    expect(play(b, [[100, false], [110, true], [1000, false]])).toEqual([])
+    expect(b.isIdle()).toBe(true)
+    // contact bounce on release of a real press does not add clicks
+    b.maxClicks = 5
+    const ev = play(b, [[100, false], [300, true], [305, false], [310, true], [315, false], [2000, false]])
+    expect(ev).toEqual(["click@730"])
+})
+
+test("event style without callbacks, custom timing", () => {
+    let b = new Button(10, 200, 500)
+    b.maxClicks = 2
+    expect(play(b, [[50, false], [100, true], [150, false], [200, true], [600, false]], 1)).toEqual(["double@210"])
+    expect(play(b, [[700, false], [1300, true], [1400, false]], 1)).toEqual(["longStart@1211", "longStop@1310"])
+    expect(b.heldMs(1500)).toBe(0)
+})

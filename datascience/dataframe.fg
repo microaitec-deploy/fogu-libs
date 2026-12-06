@@ -1,0 +1,92 @@
+// datascience/dataframe — tables in the style of pandas: named columns,
+// expressions for filters and new columns, grouping, joins, statistics, SQL
+// (in-memory SQLite) and charts (fogu:plot).
+//
+//   import df from "datascience/dataframe"
+//   const sales = df.fromCsv("id,city,qty\n1,Lisboa,10\n2,Porto,30\n")?
+//   print(sales.filter("qty > 10").toString())
+//
+// `df.frame(...)` is the old `df.from(...)` (`from` is a keyword in Fogu and
+// cannot name an export). Frames live in native memory: `f.free()` releases one.
+
+import csv from "fogu:csv"
+import native from "./_native.fg"
+import { invoke } from "./_objects.fg"
+
+// frame(rows | { column: [values] }, { columns }) → DataFrame (the old df.from)
+export fn frame(...xs) { return invoke("df.from", xs, true) }
+
+// the delimiter of the header line, as the old module guessed it
+fn headerOf(text) {
+    const lines = text.lines()
+    if len(lines) == 0 {
+        return nil
+    }
+    const first = lines[0]
+    let best = ","
+    let most = -1
+    for d in [",", ";", "\t", "|"] {
+        const n = len(first.split(d)) - 1
+        if n >= most {
+            most = n
+            best = d
+        }
+    }
+    return first.split(best).map((s) => unquote(s.trim()))
+}
+
+fn unquote(s) {
+    let t = s
+    while t.starts_with("\"") {
+        t = t.slice(1)
+    }
+    while t.ends_with("\"") {
+        t = t.slice(0, len(t) - 1)
+    }
+    return t
+}
+
+fn csvFrame(text, opts) {
+    let o = opts
+    if typeof(o) != "map" {
+        o = {}
+    }
+    const rows = csv.parse(text, o)?
+    let cols = nil
+    if o.header == nil || o.header != false {
+        cols = headerOf(text)
+    }
+    if cols == nil {
+        return invoke("df.from", [rows], true)
+    }
+    return invoke("df.from", [rows, { columns: cols }], true)
+}
+
+// fromCsv(text, csvOptions) → DataFrame · error
+export fn fromCsv(text, opts = nil) {
+    if typeof(text) != "str" {
+        panic(`df.fromCsv: argument 1 must be str, got '${typeof(text)}'`)
+    }
+    return csvFrame(text, opts)
+}
+
+// readCsv(path, csvOptions) → DataFrame · error
+export fn readCsv(path, opts = nil) {
+    const text = invoke("df.readText", [path, "df.readCsv"], false)?
+    return csvFrame(text, opts)
+}
+
+// readJson(path) → DataFrame · error
+export fn readJson(...xs) { return invoke("df.readJson", xs, false) }
+
+// concat([frames]) → DataFrame (columns are unioned)
+export fn concat(...xs) { return invoke("df.concat", xs, true) }
+
+// ---------- native library and handles (same as datascience/array) ----------
+
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+export fn setLibrary(p) { return native.setLibrary(p) }
+export fn libraryPath() { return native.libraryPath() }
+export fn handles() { return native.count() }
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }

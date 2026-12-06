@@ -1,0 +1,19 @@
+   id  city    qty  price
+0   1  Lisboa   10    4.5
+1   2  Porto    30    0.8
+2   3  Lisboa   25    0.8
+3   4  Faro      5    4.5
+4   5  Porto    12    4.6
+[5 rows x 4 columns]
+   id  city    total
+0   1  Lisboa     45
+1   2  Porto      24
+2   4  Faro     22.5
+3   5  Porto    55.2
+[4 rows x 3 columns]
+   city    orders  total
+0  Porto        2   79.2
+1  Lisboa       2     65
+2  Faro         1   22.5
+[3 rows x 3 columns]
+[{avg: 4.5, city: Faro}, {avg: 2.65, city: Lisboa}, {avg: 2.6999999999999997, city: Porto}]

@@ -1,0 +1,40 @@
+// Decodes a stream of NMEA sentences arriving in arbitrary chunks, as they
+// would from a serial GPS (`serial.open("/dev/ttyUSB0", { baud: 9600 })`),
+// and measures the distance travelled.
+//
+//   fogu examples/gps_track.fg
+
+import { Gps, encode, distanceBetween, courseTo, cardinal } from "../protocols/nmea.fg"
+import { roundTo } from "../math/util.fg"
+
+// Three fixes one minute apart; `encode` adds the framing and checksum.
+const stream = encode("GPRMC,120000,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W")
++encode("GPGGA,120000,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")
++encode("GPRMC,120100,A,4807.110,N,01131.540,E,022.4,084.4,230394,003.1,W")
++"$GPRMC,corrupted*00\r\n"
++encode("GPRMC,120200,A,4807.182,N,01132.080,E,022.4,084.4,230394,003.1,W")
+
+let gps = new Gps()
+let last = nil
+let total = 0.0
+let i = 0
+// Feed 23 bytes at a time: sentences are split across reads.
+while i < len(stream) {
+    const before = gps.sentences
+    let end = i + 23
+    if end > len(stream) { end = len(stream) }
+    gps.feed(stream.slice(i, end))
+    i = end
+    if gps.sentences > before && gps.fix {
+        if last != nil && (last[0] != gps.lat || last[1] != gps.lon) {
+            const d = distanceBetween(last[0], last[1], gps.lat, gps.lon)
+            const c = courseTo(last[0], last[1], gps.lat, gps.lon)
+            total += d
+            print(`moved ${roundTo(d, 1)} m heading ${roundTo(c, 1)} (${cardinal(c)})`)
+        }
+        last = [gps.lat, gps.lon]
+    }
+}
+print(`position ${roundTo(gps.lat, 5)}, ${roundTo(gps.lon, 5)}  altitude ${gps.altitude} m  satellites ${gps.satellites}`)
+print(`speed ${roundTo(gps.speedKmh(), 1)} km/h  total ${roundTo(total, 1)} m`)
+print(`sentences ok ${gps.sentences}, bad checksum ${gps.failed}`)

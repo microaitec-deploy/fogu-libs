@@ -1,0 +1,68 @@
+// 03 — Users, passwords and per-topic ACLs.
+//
+//   fogu examples/03-auth-acl.fg
+//
+// - `users` turns anonymous access off (unless allowAnonymous: true).
+// - `acl` lists, per user ("*" = any user, "anonymous" = no user), which
+//   filters a client may publish to and subscribe to. %u = user name,
+//   %c = client id. A user without a rule may do nothing.
+import mqttd from "mqtt-broker"
+import mqtt from "fogu:mqtt"
+
+const b = mqttd.start({
+    tcp: "127.0.0.1:0",
+    users: { device: "dev-pass", dashboard: "dash-pass", admin: "admin-pass" },
+    acl: {
+        device: { publish: ["devices/%c/#"], subscribe: ["cmd/%c/#"] },
+        dashboard: { publish: [], subscribe: ["devices/#"] },
+        admin: { publish: ["#"], subscribe: ["#"] },
+    },
+})?
+
+// the last part of the error, without the address (the port changes)
+fn reason(err) {
+    const parts = err.message.split(": ")
+    return parts[len(parts) - 1]
+}
+
+// 1. who may connect
+const [_a, e1] = mqtt.connect(b.url, { clientId: "anon", timeout: 2s })
+print("anonymous:     ", reason(e1))
+const [_w, e2] = mqtt.connect(b.url, { clientId: "x", username: "device", password: "wrong", timeout: 2s })
+print("wrong password:", reason(e2))
+print("rejected so far:", b.stats().rejected)
+
+const sensor = mqtt.connect(b.url, { clientId: "sensor-7", username: "device", password: "dev-pass" })?
+const screen = mqtt.connect(b.url, { clientId: "screen", username: "dashboard", password: "dash-pass" })?
+const admin = mqtt.connect(b.url, { clientId: "ops", username: "admin", password: "admin-pass" })?
+
+// 2. subscribe ACL: a denied filter is refused in the SUBACK (no messages)
+screen.subscribe("devices/#", { qos: 1 })?
+screen.subscribe("cmd/#", { qos: 1 })?                // denied for "dashboard"
+sensor.subscribe("cmd/sensor-7/#", { qos: 1 })?       // allowed by cmd/%c/#
+while b.stats().subscriptions < 2 {
+    Fogu.sleep(5ms)
+}
+for id in ["sensor-7", "screen", "ops"] {
+    const c = b.clients().find((x) => x.clientId == id)
+    print(`${c.clientId} (${c.username}) subscriptions:`, c.subscriptions)
+}
+
+// 3. publish ACL: a denied publish is dropped (QoS 1 is still acknowledged)
+sensor.publish("devices/sensor-7/temp", "21.5", { qos: 1 })?   // allowed
+sensor.publish("devices/sensor-8/temp", "99", { qos: 1 })?     // another device's topic: dropped
+screen.publish("devices/screen/x", "1", { qos: 1 })?           // dashboard may not publish
+admin.publish("cmd/sensor-7/reboot", "now", { qos: 1 })?       // admin may do anything
+
+const s1 = screen.next(2s)
+print("screen got:", s1.topic, s1.data, "· then:", screen.next(300ms))
+const s2 = sensor.next(2s)
+print("sensor got:", s2.topic, s2.data)
+
+b.publish("cmd/screen/refresh", "1")?     // the inline client bypasses the ACL…
+print("screen gets cmd/screen/refresh?", screen.next(300ms) != nil)   // …but screen's SUBSCRIBE was denied
+
+sensor.close()
+screen.close()
+admin.close()
+b.close()

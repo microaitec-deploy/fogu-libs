@@ -1,0 +1,41 @@
+// 48 - DS1307 real-time clock ("Tiny RTC" module): set it once, print date and
+// time, and count the program's starts in the clock's battery-backed RAM.
+// Wiring: VCC to 5 V (the chip does not work at 3.3 V), GND, SDA, SCL (address 0x68);
+// a CR2032 keeps it running. The module pulls SDA and SCL up to 5 V: fine on an Uno,
+// a 3.3 V board needs a level shifter.
+import mcu from "mcu"
+import ds1307 from "mcu/drivers/ds1307"
+
+const bus = mcu.i2c()
+if !ds1307.begin(bus) {
+    print("no DS1307 at 0x68")
+}
+if ds1307.lostPower() {
+    // first power-up, or the clock was halted: put today here
+    print("clock was stopped: setting it", ds1307.set(2026, 11, 18, 12, 0, 0))
+}
+
+// RAM position 0: a mark (0xA5) that position 1 holds a count; position 1: the starts
+const ram = ds1307.readRam(0, 2)
+if ram.len() == 2 {
+    let starts = 1
+    if ram[0] == 0xA5 && ram[1] < 255 {
+        starts = ram[1] + 1
+    }
+    print("start number", starts, "stored:", ds1307.writeRam(0, [0xA5, starts]))
+}
+
+// "07" for 7
+fn two(n: int): str {
+    if n < 10 {
+        return `0${n}`
+    }
+    return `${n}`
+}
+
+loop {
+    if ds1307.read() {
+        print(`${ds1307.year()}-${two(ds1307.month())}-${two(ds1307.day())} ${two(ds1307.hour())}:${two(ds1307.minute())}:${two(ds1307.second())}  weekday ${ds1307.weekday()}`)
+    }
+    mcu.delay(1s)
+}

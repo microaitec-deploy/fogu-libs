@@ -1,0 +1,31 @@
+// 08 — Read an MCP3008 analog-to-digital converter over SPI.
+//
+// Wiring: VDD + VREF → 3.3 V, AGND + DGND → GND, CLK → GPIO11 (pin 23),
+// DOUT → GPIO9 / MISO (pin 21), DIN → GPIO10 / MOSI (pin 19),
+// CS → GPIO8 / CE0 (pin 24). A potentiometer on CH0.
+// Enable SPI first: `sudo raspi-config nonint do_spi 0`.
+//
+//   fogu examples/08-spi-mcp3008.fg              on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/08-spi-mcp3008.fg  simulated (the mock
+//                                                 SPI is a loopback: reads 0)
+import gpio from "gpio"
+import time from "fogu:time"
+
+const adc = gpio.spi(0, 0, { speed: 1000000, mode: 0 })?
+
+// one conversion: start bit, single-ended + channel, then 10 bits back
+fn read(ch) {
+    const rx = adc.transfer([1, (8 + ch) * 16, 0])?
+    return (rx[1] % 4) * 256 + rx[2]
+}
+
+for i in 0..5 {
+    let values = []
+    for ch in 0..4 {
+        values.push(read(ch)?)
+    }
+    const v0 = float(values[0]) * 3.3 / 1023.0
+    print(`CH0-3: ${values}  CH0 = ${float(int(v0 * 100.0 + 0.5)) / 100.0} V`)
+    time.delay(200ms)
+}
+adc.close()

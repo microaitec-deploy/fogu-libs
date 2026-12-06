@@ -1,0 +1,125 @@
+// A structural lint of the generated Verilog, written in Fogu. It is not a
+// Verilog compiler: it checks that blocks and brackets are balanced, that
+// every name used in a module is declared in it (the files start with
+// `default_nettype none`, so an undeclared name is an error for real tools),
+// and that every instantiated module is defined.
+
+import { test, expect } from "fogu:test"
+import regex from "fogu:regex"
+import { Module, mux, cat } from "../hdl.fg"
+import { emit } from "../verilog.fg"
+import {
+    counter, shiftRegister, synchronizer, edgeDetector, debouncer, pwm, clockDivider, uartTx, uartRx,
+    spiMaster, i2cMaster, fifo, ramSinglePort, ramDualPort, sevenSegment, sevenSegmentMux, vgaTiming,
+} from "../components.fg"
+
+const WORDS = [
+    "module", "endmodule", "input", "output", "inout", "wire", "reg", "integer", "parameter", "localparam",
+    "assign", "always", "initial", "begin", "end", "if", "else", "case", "endcase", "default", "for",
+    "posedge", "negedge", "or",
+]
+
+fn count(text, word) {
+    return len(regex.findAll(text, `\\b${word}\\b`))
+}
+
+// Problems found in the text of one design (all its modules).
+fn lint(text) {
+    let problems = []
+    const code = text.lines().filter((l) => !l.trim().starts_with("//") && !l.trim().starts_with("`")).join("\n")
+    for pair in [["(", ")"], ["[", "]"], ["{", "}"]] {
+        if len(code.split(pair[0])) != len(code.split(pair[1])) { problems.push(`unbalanced ${pair[0]}${pair[1]}`) }
+    }
+    if count(code, "begin") != count(code, "end") { problems.push("unbalanced begin/end") }
+    if count(code, "case") != count(code, "endcase") { problems.push("unbalanced case/endcase") }
+    if count(code, "module") != count(code, "endmodule") { problems.push("unbalanced module/endmodule") }
+    const defined = regex.findAll(code, "(?m)^module (\\w+)").map((m) => m.groups[0])
+    for body in code.split("endmodule") {
+        if !body.contains("module ") { continue }
+        let declared = []
+        const decl = "(?:input wire|output wire|output reg|inout wire|wire|reg|integer|parameter|localparam)(?: \\[\\d+:\\d+\\])? (\\w+)"
+        for m in regex.findAll(body, decl) { declared.push(m.groups[0]) }
+        // Instances: "<module> [#(...)] <name> (" at the start of a line.
+        for m in regex.findAll(body, "(?m)^    (\\w+) (?:#\\(\\n(?:.*\\n)*?    \\) )?(\\w+) \\($") {
+            if !WORDS.contains(m.groups[0]) {
+                if !defined.contains(m.groups[0]) { problems.push(`instance of undefined module ${m.groups[0]}`) }
+                declared.push(m.groups[0])
+                declared.push(m.groups[1])
+            }
+        }
+        const name = regex.find(body, "module (\\w+)").groups[0]
+        declared.push(name)
+        // Port and parameter names of instances (".name(") belong to the child.
+        const stripped = regex.replaceAll(regex.replaceAll(body, "\\.\\w+\\(", "("), "\\d+'[bd]\\w+", "0")
+        for m in regex.findAll(stripped, "\\$?[A-Za-z_]\\w*") {
+            const w = m.text
+            if WORDS.contains(w) || w == "$signed" || declared.contains(w) { continue }
+            const p = `module ${name}: '${w}' is used but not declared`
+            if !problems.contains(p) { problems.push(p) }
+        }
+    }
+    return problems
+}
+
+test("the lint catches what it is meant to catch", () => {
+    expect(lint("module a (\n    input wire x\n);\n    assign y = x;\nendmodule\n")).toEqual(["module a: 'y' is used but not declared"])
+    expect(lint("module a (\n    input wire x\n);\n    always @* begin\nendmodule\n")).toEqual(["unbalanced begin/end"])
+    expect(lint("module a (\n    input wire x\n);\n    b u (\n        .p(x)\n    );\nendmodule\n")).toEqual(["instance of undefined module b"])
+    expect(lint("module a (\n    input wire x,\n    output wire y\n);\n    assign y = (x;\nendmodule\n")).toEqual(["unbalanced ()"])
+})
+
+test("every component passes the lint", () => {
+    const all = [
+        counter(), counter({ width: 12, max: 999 }), shiftRegister(), shiftRegister({ lsbFirst: true }),
+        synchronizer(), edgeDetector(), debouncer(), pwm(), clockDivider({ div: 12 }),
+        uartTx(), uartRx(), spiMaster(), spiMaster({ mode: 1 }), spiMaster({ mode: 2 }), spiMaster({ mode: 3 }),
+        i2cMaster(), fifo(), ramSinglePort({ init: [1, 2, 3] }), ramDualPort(),
+        sevenSegment(), sevenSegment({ activeLow: true }), sevenSegmentMux(), vgaTiming(),
+    ]
+    for m in all {
+        expect([m.name, lint(emit(m)?)]).toEqual([m.name, []])
+    }
+})
+
+test("a design that uses every construct passes the lint", () => {
+    let leaf = new Module("leaf")
+    const lclk = leaf.input("clk")
+    const lin = leaf.input("din", 8)
+    const gain = leaf.param("GAIN", 2, 8)
+    const lout = leaf.outputReg("dout", 8)
+    leaf.sync(lclk, fn(b) { b.set(lout, lin.mul(gain)) })
+
+    let top = new Module("everything")
+    const clk = top.input("clk")
+    const rst = top.input("rst_n")
+    const a = top.input("a", 8)
+    const n = top.input("n", 3)
+    const pad = top.inout("pad")
+    const y = top.output("y", 8)
+    const z = top.output("z", 16)
+    const flag = top.output("flag")
+    const scaled = top.wire("scaled", 8)
+    const st = top.fsm("state", ["IDLE", "RUN", "DONE"])
+    const acc = top.reg("acc", 8, { init: 7 })
+    const mem = top.memory("mem", 8, 8, { init: [1, 2] })
+    top.instance(leaf, "u_leaf", { clk: clk, din: a.add(acc), dout: scaled }, { GAIN: 5 })
+    top.tristate(pad, st.is("RUN"), 0)
+    top.assign(z, cat(a.sar(n), a.add(1).slice(6, 3).sext(8)))
+    top.assign(flag, a.slt(acc).or(pad).xor(a.redXor()))
+    top.comb(fn(b) {
+        b.set(y, mem.read(n))
+        b.switch(n).on([0, 1], fn(c) { c.set(y, scaled) }).on(2, fn(c) { c.set(y, mux(flag, a, acc)) })
+    })
+    top.sync(clk, { reset: rst, async: true, activeLow: true }, fn(b) {
+        b.write(mem, n, a)
+        st.cases(b, {
+            IDLE: fn(c) { c.when(a.ne(0), fn(d) { st.goto(d, "RUN") }) },
+            RUN: fn(c) {
+                c.set(acc, acc.add(a.shr(n)))
+                st.goto(c, "DONE")
+            },
+            DONE: fn(c) { st.goto(c, "IDLE") },
+        })
+    })
+    expect(lint(emit(top)?)).toEqual([])
+})

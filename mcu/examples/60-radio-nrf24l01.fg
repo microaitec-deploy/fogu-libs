@@ -1,0 +1,52 @@
+// 60 - nRF24L01+: two boards talk over 2.4 GHz radio (the job of the Arduino
+// RF24 library). Flash this program on both, one with SENDER true and one
+// with SENDER false: the sender sends a counter every second and says
+// whether the other one acknowledged it; the receiver prints what arrives.
+// Wiring (Uno): module VCC -> 3.3 V (NOT 5 V), GND -> GND, CE -> D9, CSN ->
+// D10, SCK -> D13, MOSI -> D11, MISO -> D12; IRQ stays open. A 10 uF
+// capacitor between VCC and GND at the module helps when the radio answers
+// but nothing is ever acknowledged.
+// Other boards: only the pin names change (SCK / MOSI / MISO: Pico GP18 /
+// GP19 / GP16, ESP32-C3 GPIO4 / GPIO6 / GPIO5, ESP32 GPIO18 / GPIO23 / GPIO19,
+// STM32 PA5 / PA7 / PA6; any free pins for CE and CSN).
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import nrf24l01 from "mcu/drivers/nrf24l01"
+
+const SENDER = true
+
+// The receiver's address: 5 bytes, the same on both boards.
+const ADDRESS = [0x31, 0x4E, 0x6F, 0x64, 0x65]
+
+const dev = mcu.spi({ cs: "D10", freq: 4000000 })
+if !nrf24l01.begin(dev, mcu.pin("D9"), 4) {       // packets of 4 bytes
+    print("no nRF24L01+ (check the wiring and the 3.3 V supply)")
+}
+
+if SENDER {
+    nrf24l01.setTxAddress(ADDRESS)
+    let n = 0
+    loop {
+        if nrf24l01.send([n >> 8, n & 0xFF]) {
+            print("sent", n, "retransmissions:", nrf24l01.retries())
+        } else if nrf24l01.failure() == nrf24l01.FAIL_NO_ACK {
+            print("sent", n, "- no acknowledgement (receiver off, out of range, or another channel)")
+        } else {
+            print("the radio does not answer")
+        }
+        n = (n + 1) & 0xFFFF
+        mcu.delay(1s)
+    }
+} else {
+    nrf24l01.setRxAddress(ADDRESS)
+    nrf24l01.listen()
+    loop {
+        if nrf24l01.available() {
+            const d = nrf24l01.receive()
+            if d.len() >= 2 {
+                print("received", (d[0] << 8) | d[1])
+            }
+        }
+        mcu.delay(10ms)
+    }
+}

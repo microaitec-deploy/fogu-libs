@@ -1,0 +1,198 @@
+// robotics/core/sysfs — GPIO and PWM of a Linux board (Raspberry Pi, BeagleBone,
+// Orange Pi…) through the kernel's sysfs files, using only `fogu:fs`.
+//
+//   /sys/class/gpio   export, gpioN/direction, gpioN/value, gpioN/edge
+//   /sys/class/pwm    pwmchipN/export, pwmchipN/pwmM/{period,duty_cycle,enable}
+//
+//   import { SysfsGpio, SysfsPwm } from "robotics/core/sysfs"
+//   let led = new SysfsGpio().pin(17)         // implements the Pin contract
+//   led.mode("out")?
+//   led.write(1)?
+//   let servo = new SysfsPwm(0, 0)             // pwmchip0, channel 0
+//   servo.begin()?
+//   servo.setFrequency(50.0)?
+//   servo.setPulseUs(1500)?
+//   servo.enable(true)?
+//
+// Notes: the process needs write access to these files (root, or the `gpio`
+// group with the usual udev rules). The sysfs GPIO interface is deprecated
+// in favour of the character device and is absent from some recent kernels
+// (`CONFIG_GPIO_SYSFS`); on a Raspberry Pi with kernel 6.6+ the line numbers
+// carry an offset (see /sys/kernel/debug/gpio). Internal pull-ups cannot be
+// set through sysfs. `root` can point somewhere else — the tests use a fake
+// tree.
+
+import fs from "fogu:fs"
+import time from "fogu:time"
+import { level } from "./bus.fg"
+
+export struct SysfsPin {
+    root = "/sys/class/gpio"
+    number = 0
+    dir = ""
+    exported = false
+    exportWaitMs = 500    // how long to wait for the kernel/udev after `export`
+
+    new(number: int, root: str = "/sys/class/gpio") {
+        this.number = number
+        this.root = root
+        this.dir = root + "/gpio" + str(number)
+    }
+
+    // Asks the kernel for the line (no-op when it is already there).
+    exportLine() {
+        if !fs.exists(this.dir) {
+            fs.writeText(this.root + "/export", str(this.number))?
+            // udev needs a moment to create the files and fix their permissions.
+            let waited = 0
+            while !fs.exists(this.dir + "/direction") && waited < this.exportWaitMs {
+                time.delay(10ms)
+                waited += 10
+            }
+            if !fs.exists(this.dir) {
+                return nil, error("sysfs: gpio" + str(this.number) + " did not appear after export")
+            }
+        }
+        this.exported = true
+        return nil
+    }
+
+    unexport() {
+        this.exported = false
+        if fs.exists(this.dir) { fs.writeText(this.root + "/unexport", str(this.number))? }
+        return nil
+    }
+
+    // "in" or "out". "pullup" is refused: sysfs cannot configure pulls (use
+    // an external resistor or the board's device tree / raspi-config).
+    mode(m: str) {
+        if m == "pullup" {
+            return nil, error("sysfs: internal pull-ups cannot be set through sysfs (gpio" + str(this.number) + ")")
+        }
+        if m != "in" && m != "out" { return nil, error("sysfs: unknown pin mode '" + m + "'") }
+        if !this.exported { this.exportLine()? }
+        fs.writeText(this.dir + "/direction", m)?
+        return nil
+    }
+
+    write(v) {
+        if !this.exported { this.exportLine()? }
+        fs.writeText(this.dir + "/value", str(level(v)))?
+        return nil
+    }
+
+    read() {
+        if !this.exported { this.exportLine()? }
+        const text = fs.readText(this.dir + "/value")?
+        if text.trim() == "1" { return 1, nil }
+        return 0, nil
+    }
+
+    // Interrupt edge for poll(2) users: "none", "rising", "falling", "both".
+    setEdge(edge: str) {
+        if !this.exported { this.exportLine()? }
+        fs.writeText(this.dir + "/edge", edge)?
+        return nil
+    }
+
+    setActiveLow(on: bool) {
+        if !this.exported { this.exportLine()? }
+        fs.writeText(this.dir + "/active_low", str(level(on)))?
+        return nil
+    }
+}
+
+export struct SysfsGpio {
+    root = "/sys/class/gpio"
+
+    new(root: str = "/sys/class/gpio") {
+        this.root = root
+    }
+
+    pin(n: int) { return new SysfsPin(n, this.root) }
+
+    // True when the kernel offers the sysfs GPIO interface.
+    available(): bool { return fs.exists(this.root + "/export") }
+}
+
+// One channel of a hardware PWM chip.
+export struct SysfsPwm {
+    root = "/sys/class/pwm"
+    chip = 0
+    channel = 0
+    dir = ""
+    periodNs = 0
+    dutyNs = 0
+    exportWaitMs = 500
+
+    new(chip: int = 0, channel: int = 0, root: str = "/sys/class/pwm") {
+        this.chip = chip
+        this.channel = channel
+        this.root = root
+        this.dir = root + "/pwmchip" + str(chip) + "/pwm" + str(channel)
+    }
+
+    // Exports the channel (no-op when it is already there).
+    begin() {
+        if !fs.exists(this.dir) {
+            fs.writeText(this.root + "/pwmchip" + str(this.chip) + "/export", str(this.channel))?
+            let waited = 0
+            while !fs.exists(this.dir + "/period") && waited < this.exportWaitMs {
+                time.delay(10ms)
+                waited += 10
+            }
+            if !fs.exists(this.dir) {
+                return nil, error("sysfs: pwmchip" + str(this.chip) + "/pwm" + str(this.channel) + " did not appear after export")
+            }
+        }
+        return nil
+    }
+
+    end() {
+        if fs.exists(this.dir) {
+            fs.writeText(this.dir + "/enable", "0")?
+            fs.writeText(this.root + "/pwmchip" + str(this.chip) + "/unexport", str(this.channel))?
+        }
+        return nil
+    }
+
+    // The kernel rejects a period shorter than the current duty cycle, so
+    // the duty is cleared first and restored in proportion.
+    setPeriodNs(ns: int) {
+        let ratio = 0.0
+        if this.periodNs > 0 { ratio = float(this.dutyNs) / this.periodNs }
+        if this.dutyNs > 0 { fs.writeText(this.dir + "/duty_cycle", "0")? }
+        fs.writeText(this.dir + "/period", str(ns))?
+        this.periodNs = ns
+        this.dutyNs = 0
+        if ratio > 0.0 { this.setDutyNs(int(ratio * ns + 0.5))? }
+        return nil
+    }
+
+    setDutyNs(ns: int) {
+        if this.periodNs == 0 { return nil, error("sysfs: set the PWM period before the duty cycle") }
+        if ns < 0 || ns > this.periodNs { return nil, error("sysfs: duty cycle out of range") }
+        fs.writeText(this.dir + "/duty_cycle", str(ns))?
+        this.dutyNs = ns
+        return nil
+    }
+
+    setFrequency(hz: float) { return this.setPeriodNs(int(1.0e9 / hz + 0.5)) }
+
+    // Duty as a fraction 0.0 .. 1.0.
+    setDuty(fraction: float) { return this.setDutyNs(int(fraction * this.periodNs + 0.5)) }
+
+    // High time in microseconds (servos: 1000..2000 at 50 Hz).
+    setPulseUs(us: int) { return this.setDutyNs(us * 1000) }
+
+    enable(on: bool) {
+        fs.writeText(this.dir + "/enable", str(level(on)))?
+        return nil
+    }
+
+    // "normal" or "inversed" (only while disabled).
+    setPolarity(p: str) {
+        fs.writeText(this.dir + "/polarity", p)?
+        return nil
+    }
+}

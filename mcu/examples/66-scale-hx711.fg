@@ -1,0 +1,36 @@
+// 66 - A scale: a load cell on an HX711 24-bit converter, in grams (the job
+// of the Arduino HX711 library).
+// Wiring (Uno): HX711 VCC -> 5 V, GND -> GND, DT (DOUT) -> D3, SCK (PD_SCK)
+// -> D2; the load cell's four wires to E+ / E- / A- / A+ (red, black, white,
+// green on most cells).
+// Other boards: only the pin names change (Pico "GP14" / "GP15", STM32
+// "PB0" / "PB1", ESP "GPIO4" / "GPIO5") and VCC goes to 3.3 V there, so that
+// DOUT matches the board's pins.
+// Calibration: start with the scale empty (it is tared at start), put a
+// known weight on it and read the "raw - offset" count this program prints;
+// put that count and the weight in grams into setScale() below.
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hx711 from "mcu/drivers/hx711"
+
+const COUNTS = 430000             // "raw - offset" with the known weight on the scale …
+const GRAMS: u16 = 1000                // … and that weight in grams
+
+if !hx711.begin(mcu.pin("D3"), mcu.pin("D2")) {       // DOUT, PD_SCK
+    print("no HX711: error", hx711.error(), "(1: DOUT never goes low; 3: DOUT stuck low)")
+}
+mcu.delay(400ms)                  // the chip's settling time after its reset
+if hx711.tare(8) {                // the empty scale is zero: the mean of 8 readings
+    print("tared at", hx711.offset())
+}
+hx711.setScale(COUNTS, GRAMS)
+
+loop {
+    if hx711.readAverage(4) {     // 4 readings: 0.4 s at the chip's 10 Hz
+        print(hx711.value(), "g   raw - offset:", hx711.raw() - hx711.offset())
+    } else if hx711.error() == hx711.TIMEOUT {
+        print("no reading: is the HX711 connected and powered?")
+    } else {
+        print("HX711 error", hx711.error())
+    }
+}

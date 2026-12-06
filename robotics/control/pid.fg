@@ -1,0 +1,135 @@
+// robotics/control/pid — PID controller with the behaviour of the Arduino PID
+// library (Brett Beauregard): fixed sample time, derivative on measurement
+// (no derivative kick), integral clamping (no windup), bumpless
+// manual -> automatic transfer, direct/reverse action and optional
+// proportional-on-measurement. Time is passed explicitly in milliseconds.
+//
+//   import { Pid } from "robotics/control/pid"
+//   let pid = new Pid(2.0, 5.0, 1.0)          // kp, ki, kd
+//   pid.setOutputLimits(0.0, 255.0)
+//   pid.setpoint = 60.0
+//   if pid.compute(temperature, nowMs) { heater.write(pid.output) }
+
+export const DIRECT = 0
+export const REVERSE = 1
+
+export struct Pid {
+    setpoint = 0.0
+    output = 0.0
+    kp = 0.0              // tunings as given by the user
+    ki = 0.0
+    kd = 0.0
+    wkp = 0.0             // working tunings (scaled by the sample time, signed by the direction)
+    wki = 0.0
+    wkd = 0.0
+    direction = 0
+    pOnE = true           // proportional on error (false: on measurement)
+    sampleMs = 100
+    outMin = 0.0
+    outMax = 255.0
+    automatic = true
+    outputSum = 0.0
+    lastInput = 0.0
+    lastTime = nil
+
+    new(kp: float, ki: float, kd: float, direction: int = 0, pOnE: bool = true) {
+        this.direction = direction
+        this.pOnE = pOnE
+        this.setTunings(kp, ki, kd)
+    }
+
+    setTunings(kp: float, ki: float, kd: float) {
+        if kp < 0.0 || ki < 0.0 || kd < 0.0 { panic("Pid: tunings must not be negative") }
+        this.kp = kp
+        this.ki = ki
+        this.kd = kd
+        const sec = this.sampleMs / 1000.0
+        this.wkp = kp
+        this.wki = ki * sec
+        this.wkd = kd / sec
+        if this.direction == REVERSE {
+            this.wkp = -this.wkp
+            this.wki = -this.wki
+            this.wkd = -this.wkd
+        }
+        return this
+    }
+
+    setSampleTime(ms: int) {
+        if ms <= 0 { panic("Pid: the sample time must be positive") }
+        const ratio = float(ms) / this.sampleMs
+        this.wki *= ratio
+        this.wkd = this.wkd / ratio
+        this.sampleMs = ms
+        return this
+    }
+
+    setOutputLimits(lo: float, hi: float) {
+        if lo >= hi { panic("Pid: output limits must be lo < hi") }
+        this.outMin = lo
+        this.outMax = hi
+        if this.automatic {
+            this.output = this.clamp(this.output)
+            this.outputSum = this.clamp(this.outputSum)
+        }
+        return this
+    }
+
+    setDirection(direction: int) {
+        if this.automatic && direction != this.direction {
+            this.wkp = -this.wkp
+            this.wki = -this.wki
+            this.wkd = -this.wkd
+        }
+        this.direction = direction
+        return this
+    }
+
+    // Manual (false) or automatic (true). Going to automatic starts from the
+    // current `output` and `input`, so the output does not jump.
+    setMode(automatic: bool, input: float = 0.0) {
+        if automatic && !this.automatic {
+            this.outputSum = this.clamp(this.output)
+            this.lastInput = input
+        }
+        this.automatic = automatic
+        return this
+    }
+
+    clamp(x: float): float {
+        if x > this.outMax { return this.outMax }
+        if x < this.outMin { return this.outMin }
+        return x
+    }
+
+    // Runs one step when a sample time has elapsed since the last one.
+    // Returns true when `output` was recomputed.
+    compute(input: float, nowMs: int): bool {
+        if !this.automatic { return false }
+        if this.lastTime == nil {
+            // First call: compute at once (the library starts one period in the past).
+            this.lastTime = nowMs - this.sampleMs
+        }
+        if nowMs - this.lastTime < this.sampleMs { return false }
+        const err = this.setpoint - input
+        const dInput = input - this.lastInput
+        this.outputSum += this.wki * err
+        if !this.pOnE { this.outputSum -= this.wkp * dInput }
+        this.outputSum = this.clamp(this.outputSum)
+        let out = 0.0
+        if this.pOnE { out = this.wkp * err }
+        out += this.outputSum - this.wkd * dInput
+        this.output = this.clamp(out)
+        this.lastInput = input
+        this.lastTime = nowMs
+        return true
+    }
+
+    // Forgets the accumulated state.
+    reset() {
+        this.outputSum = 0.0
+        this.lastInput = 0.0
+        this.lastTime = nil
+        this.output = 0.0
+    }
+}

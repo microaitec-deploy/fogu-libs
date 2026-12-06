@@ -1,0 +1,114 @@
+// robotics/storage/datetime — calendar arithmetic in pure Fogu for the RTC
+// drivers: date <-> UNIX seconds, weekday, leap years, text.
+//
+// A date-time is a map { year, month (1-12), day, hour, minute, second };
+// results also carry `weekday` (0 = Sunday). No time zones: the RTC keeps
+// whatever clock it was set to (UTC is the sane choice).
+//
+//   import { toUnix, fromUnix, iso } from "robotics/storage/datetime"
+//   toUnix({ year: 2026, month: 11, day: 16, hour: 12, minute: 0, second: 0 })   // 1794830400
+//   iso(fromUnix(1794830400))                                                    // 2026-11-16T12:00:00
+
+fn floorDiv(a: int, b: int): int {
+    const q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { return q - 1 }
+    return q
+}
+
+export fn isLeap(year: int): bool { return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 }
+
+const DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+export fn daysInMonth(year: int, month: int): int {
+    if month == 2 && isLeap(year) { return 29 }
+    return DAYS[month - 1]
+}
+
+// Days since 1970-01-01 of a civil date (proleptic Gregorian calendar).
+export fn daysFromCivil(year: int, month: int, day: int): int {
+    let y = year
+    if month <= 2 { y -= 1 }
+    const era = floorDiv(y, 400)
+    const yoe = y - era * 400
+    let mp = month - 3
+    if month <= 2 { mp = month + 9 }
+    const doy = (153 * mp + 2) / 5 + day - 1
+    const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+// [year, month, day] of a day number since 1970-01-01.
+export fn civilFromDays(days: int): list {
+    const z = days + 719468
+    const era = floorDiv(z, 146097)
+    const doe = z - era * 146097
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    const mp = (5 * doy + 2) / 153
+    const day = doy - (153 * mp + 2) / 5 + 1
+    let month = mp + 3
+    if mp >= 10 { month = mp - 9 }
+    let year = yoe + era * 400
+    if month <= 2 { year += 1 }
+    return [year, month, day]
+}
+
+// 0 = Sunday … 6 = Saturday.
+export fn weekday(year: int, month: int, day: int): int {
+    const r = (daysFromCivil(year, month, day) + 4) % 7
+    if r < 0 { return r + 7 }
+    return r
+}
+
+// 1 = 1 January.
+export fn dayOfYear(year: int, month: int, day: int): int {
+    return daysFromCivil(year, month, day) - daysFromCivil(year, 1, 1) + 1
+}
+
+// Seconds since 1970-01-01T00:00:00 of a date-time map (missing time fields are 0).
+export fn toUnix(dt: map): int {
+    const days = daysFromCivil(dt.year, dt.month, dt.day)
+    return days * 86400 + (dt.hour ?? 0) * 3600 + (dt.minute ?? 0) * 60 + (dt.second ?? 0)
+}
+
+// The date-time map of a UNIX time in seconds.
+export fn fromUnix(seconds: int): map {
+    const days = floorDiv(seconds, 86400)
+    const rem = seconds - days * 86400
+    const c = civilFromDays(days)
+    let wd = (days + 4) % 7
+    if wd < 0 { wd += 7 }
+    return {
+        year: c[0],
+        month: c[1],
+        day: c[2],
+        hour: rem / 3600,
+        minute: (rem % 3600) / 60,
+        second: rem % 60,
+        weekday: wd
+    }
+}
+
+// True when every field is in range (a real calendar date and time).
+export fn isValid(dt: map): bool {
+    if dt.month < 1 || dt.month > 12 || dt.day < 1 { return false }
+    if dt.day > daysInMonth(dt.year, dt.month) { return false }
+    const h = dt.hour ?? 0
+    const m = dt.minute ?? 0
+    const s = dt.second ?? 0
+    return h >= 0 && h < 24 && m >= 0 && m < 60 && s >= 0 && s < 60
+}
+
+fn pad(n: int, width: int = 2): str {
+    let s = str(n)
+    while len(s) < width { s = "0" + s }
+    return s
+}
+
+// "2026-11-16T12:00:00".
+export fn iso(dt: map): str {
+    return pad(dt.year, 4) + "-" + pad(dt.month) + "-" + pad(dt.day) + "T" + pad(dt.hour ?? 0) + ":" + pad(dt.minute ?? 0) + ":" + pad(dt.second ?? 0)
+}
+
+// The date-time `seconds` later (or earlier, when negative).
+export fn addSeconds(dt: map, seconds: int): map { return fromUnix(toUnix(dt) + seconds) }

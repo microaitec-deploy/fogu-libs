@@ -1,0 +1,136 @@
+// robotics/sensors/scd30 — Sensirion SCD30 NDIR CO2, temperature and humidity
+// sensor module, I2C address 0x61.
+//
+// Measurements are big-endian IEEE-754 floats sent as two CRC-protected
+// words each. The SCD30 needs clock stretching support (up to 30 ms) and a
+// bus speed of at most 100 kHz.
+//
+//   import { SCD30 } from "robotics/sensors/scd30"
+//   let s = new SCD30(bus)
+//   s.begin()?                              // continuous measurement, 2 s interval
+//   if s.dataReady()? {
+//       const m = s.read()?                 // { co2 (ppm), temperature (C), humidity (% RH) }
+//   }
+
+import { I2CDevice } from "../core/bus.fg"
+import { crc8Sensirion } from "../math/crc.fg"
+import { round } from "../math/util.fg"
+
+export const CMD_START = 0x0010
+export const CMD_STOP = 0x0104
+export const CMD_INTERVAL = 0x4600
+export const CMD_DATA_READY = 0x0202
+export const CMD_READ = 0x0300
+export const CMD_ASC = 0x5306
+export const CMD_FRC = 0x5204
+export const CMD_TEMP_OFFSET = 0x5403
+export const CMD_ALTITUDE = 0x5102
+export const CMD_FIRMWARE = 0xD100
+export const CMD_RESET = 0xD304
+
+// The bytes of a command followed by CRC-protected argument words.
+export fn frame(cmd: int, words: list = []): list {
+    let out = [cmd / 256, cmd % 256]
+    for w in words {
+        const hi = (w / 256) % 256
+        const lo = w % 256
+        out.push(hi)
+        out.push(lo)
+        out.push(crc8Sensirion([hi, lo]))
+    }
+    return out
+}
+
+export struct SCD30 {
+    dev = nil
+
+    new(bus, addr: int = 0x61) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    send(cmd: int, args: list = []) { return this.dev.write(frame(cmd, args)) }
+
+    // Sends a command and reads `n` CRC-checked words.
+    query(cmd: int, n: int) {
+        this.dev.write(frame(cmd))?
+        this.dev.delay(4)
+        const b = this.dev.read(n * 3)?
+        let out = []
+        for i in 0..n {
+            const hi = b[i * 3]
+            const lo = b[i * 3 + 1]
+            if crc8Sensirion([hi, lo]) != b[i * 3 + 2] { return nil, error("scd30: CRC mismatch") }
+            out.push(hi * 256 + lo)
+        }
+        return out, nil
+    }
+
+    // Reads the firmware version ("major.minor") and starts continuous
+    // measurement; `pressureMbar` (700..1400, 0 = off) enables pressure compensation.
+    begin(pressureMbar: int = 0) {
+        const fw = this.firmware()?
+        this.start(pressureMbar)?
+        return fw, nil
+    }
+
+    firmware() {
+        const w = this.query(CMD_FIRMWARE, 1)?
+        return str(w[0] / 256) + "." + str(w[0] % 256), nil
+    }
+
+    start(pressureMbar: int = 0) { return this.send(CMD_START, [pressureMbar]) }
+    stop() { return this.send(CMD_STOP) }
+
+    // Measurement interval in seconds (2..1800).
+    setInterval(seconds: int) {
+        if seconds < 2 || seconds > 1800 { return nil, error("scd30: interval must be 2..1800 s") }
+        return this.send(CMD_INTERVAL, [seconds])
+    }
+
+    interval() {
+        const w = this.query(CMD_INTERVAL, 1)?
+        return w[0], nil
+    }
+
+    dataReady() {
+        const w = this.query(CMD_DATA_READY, 1)?
+        return w[0] == 1, nil
+    }
+
+    // { co2 (ppm), temperature (C), humidity (% RH) }.
+    read() {
+        const w = this.query(CMD_READ, 6)?
+        const b = bytes(12)
+        for i in 0..6 { b.writeU16(i * 2, w[i], true) }
+        return { co2: b.readF32(0, true), temperature: b.readF32(4, true), humidity: b.readF32(8, true) }, nil
+    }
+
+    // Automatic self-calibration (needs regular fresh air over 7 days).
+    setAutoCalibration(on: bool) {
+        if on { return this.send(CMD_ASC, [1]) }
+        return this.send(CMD_ASC, [0])
+    }
+
+    // Forced recalibration against a known reference (400..2000 ppm).
+    forceRecalibration(ppm: int) {
+        if ppm < 400 || ppm > 2000 { return nil, error("scd30: reference must be 400..2000 ppm") }
+        return this.send(CMD_FRC, [ppm])
+    }
+
+    // Temperature offset in C (self-heating compensation, 0.01 C steps).
+    setTemperatureOffset(celsius) { return this.send(CMD_TEMP_OFFSET, [round(float(celsius) * 100.0)]) }
+
+    temperatureOffset() {
+        const w = this.query(CMD_TEMP_OFFSET, 1)?
+        return w[0] / 100.0, nil
+    }
+
+    // Altitude above sea level in metres (ignored while a pressure is set).
+    setAltitude(metres: int) { return this.send(CMD_ALTITUDE, [metres]) }
+
+    reset() {
+        this.send(CMD_RESET)?
+        this.dev.delay(2000)
+        return nil
+    }
+}

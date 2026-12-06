@@ -1,0 +1,16 @@
+# no device: lostPower() is true (the time is not to be trusted), the values stay
+# those of the start (2000-01-01 00:00:00), and each call is one refused address
+begin false lost power true
+read false 2000 1 1 0 0 0
+set false halt false square wave false output false
+ram 0 false
+done
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68
+[i2c] NACK 0x68

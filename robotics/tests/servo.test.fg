@@ -1,0 +1,86 @@
+import { test, expect } from "fogu:test"
+import { Servo, ServoMove, ease, moveAtSpeed, EASINGS } from "../motion/servo.fg"
+
+test("angle <-> pulse with Arduino defaults", () => {
+    let s = new Servo()
+    expect(s.pulseFor(0)).toBeCloseTo(544.0)
+    expect(s.pulseFor(180)).toBeCloseTo(2400.0)
+    expect(s.pulseFor(90)).toBeCloseTo(1472.0)
+    expect(s.pulseFor(250)).toBeCloseTo(2400.0)           // clamped
+    expect(s.pulseFor(-5)).toBeCloseTo(544.0)
+    expect(s.angleFor(1472)).toBeCloseTo(90.0)
+    expect(s.angleFor(s.pulseFor(37.5))).toBeCloseTo(37.5)
+})
+
+test("custom range, trim, reversed, duty and PCA9685 ticks", () => {
+    let s = new Servo(1000, 2000, -90, 90)
+    expect(s.pulseFor(0)).toBeCloseTo(1500.0)
+    expect(s.dutyFor(0)).toBeCloseTo(0.075)               // 1.5 ms of 20 ms
+    expect(s.ticksFor(0)).toBe(307)                       // 0.075 * 4096 = 307.2
+    expect(s.ticksFor(90)).toBe(410)                      // 0.1 * 4096 = 409.6
+    expect(s.ticksFor(-90, 60)).toBe(246)                 // 1000 µs * 60 Hz * 4096 / 1e6 = 245.76
+    s.trim = 20
+    expect(s.pulseFor(0)).toBeCloseTo(1520.0)
+    expect(s.angleFor(1520)).toBeCloseTo(0.0)
+    s.reversed = true
+    expect(s.pulseFor(90)).toBeCloseTo(1020.0)
+    expect(s.angleFor(1020)).toBeCloseTo(90.0)
+})
+
+test("write clamps, remembers and calls the output", () => {
+    let s = new Servo(500, 2500)
+    let sent = []
+    s.output = (us) => sent.push(us)
+    expect(s.write(200)).toBeCloseTo(2500.0)
+    expect(s.angle).toBeCloseTo(180.0)
+    s.write(45)
+    expect(sent).toEqual([2500.0, 1000.0])
+})
+
+test("easing curves: end points, known values, symmetry", () => {
+    for kind in EASINGS {
+        for suffix in ["In", "Out", "InOut"] {
+            const name = kind + suffix
+            expect(ease(name, 0)).toBe(0.0)
+            expect(ease(name, 1)).toBe(1.0)
+            expect(ease(name, -1)).toBe(0.0)
+            expect(ease(name, 2)).toBe(1.0)
+            // Out is the mirror image of In.
+            expect(ease(kind + "Out", 0.3)).toBeCloseTo(1.0 - ease(kind + "In", 0.7), 1.0e-12)
+            expect(ease(kind + "InOut", 0.5)).toBeCloseTo(0.5, 1.0e-12)
+        }
+    }
+    expect(ease("linear", 0.25)).toBe(0.25)
+    expect(ease("quadIn", 0.5)).toBeCloseTo(0.25)
+    expect(ease("quadOut", 0.5)).toBeCloseTo(0.75)
+    expect(ease("cubicIn", 0.5)).toBeCloseTo(0.125)
+    expect(ease("cubicInOut", 0.25)).toBeCloseTo(0.0625)
+    expect(ease("cubicInOut", 0.75)).toBeCloseTo(0.9375)
+    expect(ease("quartIn", 0.5)).toBeCloseTo(0.0625)
+    expect(ease("sineIn", 0.5)).toBeCloseTo(0.2928932188134524, 1.0e-12)
+    expect(ease("sineInOut", 0.25)).toBeCloseTo(0.1464466094067262, 1.0e-12)
+    expect(ease("circularIn", 0.6)).toBeCloseTo(0.2, 1.0e-12)
+    expect(ease("backIn", 0.5)).toBeCloseTo(-0.0876975, 1.0e-9)       // overshoots backwards
+    expect(ease("bounceOut", 0.5)).toBeCloseTo(0.765625, 1.0e-12)
+    expect(ease("bounceOut", 0.2)).toBeCloseTo(0.3025, 1.0e-12)
+    expect(ease("elasticOut", 0.5)).toBeCloseTo(1.015625, 1.0e-9)
+    expect(ease("elasticIn", 0.9)).toBeCloseTo(-0.25, 1.0e-9)
+})
+
+test("timed move", () => {
+    let m = new ServoMove(10, 110, 2000, "quadInOut")
+    expect(m.at(0)).toBeCloseTo(10.0)
+    expect(m.at(500)).toBeCloseTo(22.5)                   // quadInOut(0.25) = 0.125
+    expect(m.at(1000)).toBeCloseTo(60.0)
+    expect(m.at(2000)).toBeCloseTo(110.0)
+    expect(m.at(9999)).toBeCloseTo(110.0)
+    m.start(5000)
+    expect(m.update(5500)).toBeCloseTo(22.5)
+    expect(m.done).toBe(false)
+    expect(m.update(7000)).toBeCloseTo(110.0)
+    expect(m.done).toBe(true)
+    const back = moveAtSpeed(90, 0, 60)                   // 90° at 60°/s
+    expect(back.duration).toBe(1500)
+    expect(back.at(750)).toBeCloseTo(45.0)
+    expect(new ServoMove(0, 50, 0).at(0)).toBeCloseTo(50.0)
+})

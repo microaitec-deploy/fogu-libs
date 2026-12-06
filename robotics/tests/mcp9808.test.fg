@@ -1,0 +1,72 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { MCP9808, decodeTemperature, encodeLimit } from "../sensors/mcp9808.fg"
+
+// The MCP9808 has 16-bit registers selected by a pointer byte (no
+// auto-increment); the resolution register (8) is 8 bits wide.
+struct WordChip {
+    regs = {}
+    ptr = 0
+
+    new(regs) {
+        this.regs = regs
+    }
+
+    i2cWrite(data: list) {
+        this.ptr = data[0]
+        if len(data) == 3 { this.regs[str(this.ptr)] = data[1] * 256 + data[2] }
+        if len(data) == 2 { this.regs[str(this.ptr)] = data[1] }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        const w = this.regs.get(str(this.ptr), 0)
+        if n == 1 { return [w % 256] }
+        return [w / 256, w % 256]
+    }
+}
+
+fn chip() {
+    const regs16 = { "1": 0x0000, "5": 0xC194, "6": 0x0054, "7": 0x0400, "8": 0x03 }
+    // a tuple (`return a, b`): `const [c, regs] = chip()` splits only tuples (0.8.1)
+    return new WordChip(regs16), regs16
+}
+
+test("temperature decoding (datasheet equation 5-1)", () => {
+    expect(decodeTemperature(0x0194)).toBeCloseTo(25.25)
+    expect(decodeTemperature(0xC194)).toBeCloseTo(25.25)          // alert flags ignored
+    expect(decodeTemperature(0x1F58)).toBeCloseTo(-10.5)
+    expect(decodeTemperature(0x1FFF)).toBeCloseTo(-0.0625)
+    expect(decodeTemperature(0x07D0)).toBeCloseTo(125.0)
+    expect(encodeLimit(25.25)).toBe(0x0194)
+    expect(encodeLimit(-10.5)).toBe(0x1F58)
+    expect(encodeLimit(90)).toBe(0x05A0)
+})
+
+test("driver over the bus", (): error => {
+    let bus = new MockI2C()
+    const [c, regs] = chip()
+    bus.attach(0x18, c)
+    let s = new MCP9808(bus)
+    expect(s.begin()?).toBe(0x0400)
+    expect(s.temperature()?).toBeCloseTo(25.25)
+    const m = s.read()?
+    expect([m.critical, m.upper, m.lower]).toEqual([true, true, false])
+    expect(s.resolution()?).toBe(3)
+    s.setResolution(1)?
+    expect(regs["8"]).toBe(1)
+    s.shutdown()?
+    expect(regs["1"]).toBe(0x0100)
+    s.wake()?
+    expect(regs["1"]).toBe(0x0000)
+    s.setLimits(-10.5, 30, 90)?
+    expect([regs["3"], regs["2"], regs["4"]]).toEqual([0x1F58, 0x01E0, 0x05A0])
+    return nil
+})
+
+test("wrong ids", () => {
+    let bus = new MockI2C()
+    bus.attach(0x18, new WordChip({}))
+    const [_, err] = new MCP9808(bus).begin()
+    expect(err.message).toBe("mcp9808: unexpected ids 0x0000 / 0x0000")
+})

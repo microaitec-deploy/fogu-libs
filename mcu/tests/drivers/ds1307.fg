@@ -1,0 +1,40 @@
+// Driver test: DS1307 on a simulated register map (ds1307.json) that holds
+// 2026-11-18 09:41:07 with the clock-halt bit set, and DE AD BE EF at the
+// start of the RAM.
+import mcu from "mcu"
+import ds1307 from "mcu/drivers/ds1307"
+
+const bus = mcu.i2c()
+print("begin", ds1307.begin(bus), "lost power", ds1307.lostPower())
+print("read", ds1307.read(), ds1307.year(), ds1307.month(), ds1307.day(), ds1307.hour(), ds1307.minute(), ds1307.second(), "weekday", ds1307.weekday(), "unix", ds1307.unixTime())
+// setting the clock starts it; the chip then holds what was written
+print("set", ds1307.set(2024, 2, 29, 23, 59, 58), "lost power", ds1307.lostPower())
+print("read", ds1307.read(), ds1307.year(), ds1307.month(), ds1307.day(), ds1307.hour(), ds1307.minute(), ds1307.second(), "weekday", ds1307.weekday(), "unix", ds1307.unixTime())
+print("halt", ds1307.halt(), "lost power", ds1307.lostPower())
+// nothing is written for a date that does not exist
+print("bad set", ds1307.set(1999, 12, 31, 0, 0, 0), ds1307.set(2024, 13, 1, 0, 0, 0), ds1307.set(2024, 1, 1, 24, 0, 0), ds1307.set(2023, 2, 29, 0, 0, 0), ds1307.set(2024, 4, 31, 0, 0, 0), ds1307.set(2100, 1, 1, 0, 0, 0))
+print("square wave", ds1307.squareWave(1), ds1307.squareWave(32768), ds1307.squareWave(0), ds1307.squareWave(1000), "output", ds1307.output(true), ds1307.output(false))
+
+// the RAM: three bytes over the start, then 20 bytes up to the last position (two transfers)
+const w = ds1307.writeRam(0, [1, 2, 3])
+const r = ds1307.readRam(0, 6)
+print("ram", w, r.len(), r[0], r[1], r[2], r[3], r[4], r[5])
+let big = mcu.bytes(0)
+for i in 0..20 {
+    big.push(100 + i)
+}
+const w2 = ds1307.writeRam(36, big)
+const r2 = ds1307.readRam(52, 4)
+print("ram end", w2, r2.len(), r2[0], r2[3])
+print("bad ram", ds1307.readRam(56, 1).len(), ds1307.readRam(50, 7).len(), ds1307.readRam(0, 33).len(), ds1307.readRam(-1, 2).len(), ds1307.writeRam(55, [1, 2]), ds1307.writeRam(-1, [1]), ds1307.writeRam(0, mcu.bytes(0)))
+
+// the conversion alone: 12-hour form (12 PM, 12 AM, 7 PM), registers that are not a time
+print("12h", ds1307.decode([0, 0, 0x72, 1, 1, 1, 0]), ds1307.hour(), ds1307.decode([0, 0, 0x52, 1, 1, 1, 0]), ds1307.hour(), ds1307.decode([0x59, 0x59, 0x67, 7, 0x31, 0x12, 0x99]), ds1307.hour(), ds1307.year(), ds1307.weekday())
+print("not a time", ds1307.decode([0x60, 0, 0, 1, 1, 1, 0]), ds1307.decode([0, 0x1A, 0, 1, 1, 1, 0]), ds1307.decode([0, 0, 0x24, 1, 1, 1, 0]), ds1307.decode([0, 0, 0x53, 1, 1, 1, 0]), ds1307.decode([0, 0, 0, 1, 0, 1, 0]), ds1307.decode([0, 0, 0, 1, 1, 0x13, 0]), ds1307.decode([0, 0, 0, 1, 0x31, 0x04, 0x24]), ds1307.decode([0, 0, 0, 1, 0x29, 0x02, 0x23]), ds1307.decode([0, 0, 0, 1, 1]))
+print("kept", ds1307.year(), ds1307.month(), ds1307.day(), ds1307.hour())
+// the last second an int can hold, and the one after it
+print("2038", ds1307.decode([0x07, 0x14, 0x03, 2, 0x19, 0x01, 0x38]), ds1307.unixTime(), ds1307.decode([0x08, 0x14, 0x03, 2, 0x19, 0x01, 0x38]), ds1307.unixTime(), ds1307.decode([0x06, 0x14, 0x03, 2, 0x19, 0x01, 0x38]), ds1307.unixTime())
+print("days", ds1307.daysSince1970(1970, 1, 1), ds1307.daysSince1970(2000, 1, 1), ds1307.daysSince1970(2000, 3, 1), ds1307.daysSince1970(2037, 12, 31), ds1307.weekdayOf(2000, 1, 1), ds1307.weekdayOf(2099, 12, 31))
+// dates the functions refuse: -1 days, weekday 0
+print("refused", ds1307.daysSince1970(1969, 12, 31), ds1307.daysSince1970(2000, 13, 1), ds1307.daysSince1970(2000, 0, 1), ds1307.weekdayOf(1969, 12, 31), ds1307.weekdayOf(2000, 13, 1))
+print("done")

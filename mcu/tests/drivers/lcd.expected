@@ -1,0 +1,54 @@
+# 0 columns, 41 columns, 0 rows, 5 rows, 21 columns on 4 rows
+bad size false false false false false
+begin 20x4 true
+text true true true true true
+outside false false false false
+begin 16x4 true true true true
+# "x" in row 1 of a display of one row is refused
+begin 8x1 true true false true
+begin 16x2 true
+text true true
+# slot 8 does not exist; a character is 8 rows, not 3
+char true true true false false
+show true true
+absent false false false false false false false false false
+done
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+[i2c] NACK 0x24
+# the 16 x 2 display. HD44780 datasheet, figure 24 (4-bit initialization): 3, 3, 3, then 2;
+# function set 28 (4 bits, 2 lines, 5 x 8), display off 08, clear 01, entry mode 06, display on 0C.
+# Then: row 0 column 0 (80), row 1 column 3 (C3), character memory slot 0 (40),
+# row 0 column 15 (8F), display + underline cursor (0E)
+[lcd] 8-bit nibbles: 3 3 3 2; commands: 28 08 01 06 0C 80 C3 40 8F 0E
+[lcd] 4-bit=true two-lines=true display=true cursor=true blink=false backlight=false
+[lcd] char 0: 04 0E 0E 0E 1F 00 04 00
+[lcd] |Hello          ₀|
+[lcd] |   Fogu 42      |
+# the 20 x 4 display: row 2 starts at address 0x14 (94), row 3 column 15 is 0x40 + 20 + 15 = 0x63 (E3),
+# row 0 column 18 is 92, row 1 starts at 0x40 (C0); "12345678" is cut after the 5 characters that fit
+[lcd] 8-bit nibbles: 3 3 3 2; commands: 28 08 01 06 0C 94 E3 92 C0
+[lcd] 4-bit=true two-lines=true display=true cursor=false blink=false backlight=true
+[lcd] |                  ab|
+[lcd] |r1                  |
+[lcd] |row 2               |
+[lcd] |               12345|
+# the 16 x 4 display: row 2 starts at 0x10 (90), row 3 column 15 is 0x40 + 16 + 15 = 0x5F (DF);
+# display + blinking block (0D)
+[lcd] 8-bit nibbles: 3 3 3 2; commands: 28 08 01 06 0C 90 DF 0D
+[lcd] 4-bit=true two-lines=true display=true cursor=false blink=true backlight=true
+[lcd] |                |
+[lcd] |                |
+[lcd] |c               |
+[lcd] |               d|
+# the 8 x 1 display: function set 20 (4 bits, 1 line); column 2 (82); "one row" is cut after 6 characters;
+# display off (08): the text stays in the memory
+[lcd] 8-bit nibbles: 3 3 3 2; commands: 20 08 01 06 0C 82 08
+[lcd] 4-bit=true two-lines=false display=false cursor=false blink=false backlight=true
+[lcd] |  one ro|

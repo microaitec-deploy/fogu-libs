@@ -1,0 +1,21 @@
+// 06 — Sweep a hobby servo with hardware PWM (50 Hz, 1-2 ms pulses).
+//
+// Wiring: servo signal (orange/yellow) → GPIO18 (pin 12); servo + (red) →
+// an external 5 V supply (not the Pi's 5 V pin for anything bigger than a
+// micro servo); servo - (brown) → GND shared with the Pi.
+// Needs `dtoverlay=pwm-2chan` in /boot/firmware/config.txt (then reboot).
+// Software PWM jitters too much for servos, so there is no fallback here.
+//
+//   fogu examples/06-servo.fg                on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/06-servo.fg  simulated
+import gpio from "gpio"
+import time from "fogu:time"
+
+const servo = gpio.pwm(18, { freq: 50 })?
+for angle in [0, 45, 90, 135, 180, 90] {
+    servo.servo(angle)?          // many servos want servo(angle, 500us, 2500us)
+    const info = servo.info()?
+    print(`angle ${angle}° → pulse ${info.pulse / 1000} µs`)
+    time.delay(400ms)
+}
+servo.close()

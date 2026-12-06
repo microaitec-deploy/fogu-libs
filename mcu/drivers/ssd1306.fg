@@ -1,0 +1,289 @@
+// mcu/drivers/ssd1306 — SSD1306 monochrome OLED displays over I2C: the
+// 0.96" 128 × 64 and the 0.91" 128 × 32 modules.
+//
+//   import mcu from "mcu"
+//   import ssd1306 from "mcu/drivers/ssd1306"
+//
+//   const bus = mcu.i2c({ freq: 400000 })
+//   if !ssd1306.begin(bus, 0x3C, 64) { print("no display") }   // 0x3D on some modules; 32 for the small one
+//   ssd1306.text(0, 0, "Hello")                    // column 0..20, row 0..7
+//   ssd1306.bigText(0, 2, `${21} C`)               // double size: 10 columns, 2 rows high
+//   ssd1306.bar(5, 0, 128, 40)                     // a bar graph in row 5, 40 % full
+//
+// What it draws: text with the built-in 5 × 7 font in cells of 6 × 8 pixels
+// (21 columns × 8 rows on a 128 × 64 display, 4 rows on a 128 × 32), the same
+// font at double size, bar graphs, and raw column bytes (draw / fill) for
+// icons. Everything is written straight to the display, a row of 8 pixels (a
+// "page") at a time.
+//
+// There are no pixel, line or circle functions: they need a copy of the
+// screen in RAM (1024 bytes) to change one pixel of a byte, a bytes value
+// holds at most 255, and the display cannot be read back over I2C. Text and
+// page-aligned graphics need no such copy, so this driver costs no RAM
+// beyond a few ints — which is what makes it fit the Uno.
+//
+// One display at a time (begin() selects it).
+
+import mcu from "mcu"
+import font5x7 from "mcu/drivers/font5x7"
+
+export const ADDRESS = 0x3C
+export const ADDRESS_ALT = 0x3D
+export const WIDTH = 128
+
+let bus: i2c = nil
+let addr: uint8 = 0x3C
+let pages: uint8 = 8
+
+// The commands after power-up, for a 128 × 64 panel (begin() changes three
+// of them for 128 × 32): display off, clock, multiplex ratio, offset, start
+// line, charge pump on, page addressing, column and row order (connector at
+// the top), COM pins, contrast, pre-charge, VCOMH, show RAM, not inverted,
+// no scrolling, display on. The values are those of the datasheet's
+// application note with the charge pump (8D 14) and of the modules' usual
+// set-up; VCOMH (DB) is the datasheet's reset value 0x20.
+const INIT = mcu.table([
+    0xAE, 0xD5, 0x80, 0xA8, 0x3F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x02, 0xA1,
+    0xC8, 0xDA, 0x12, 0x81, 0xCF, 0xD9, 0xF1, 0xDB, 0x20, 0xA4, 0xA6, 0x2E, 0xAF,
+])
+
+// Moves the write position to pixel column `x` of page `page`.
+fn seek(x: int, page: int): bool {
+    return bus.write(addr, [0x00, 0xB0 | page, x & 0x0F, 0x10 | (x >> 4)])
+}
+
+// Selects the display on `i2cBus` at `address`, of `height` 64 or 32 pixels,
+// initializes it and clears it. False when nothing answers or the height is
+// another one.
+export fn begin(i2cBus: i2c, address: int, height: int): bool {
+    bus = i2cBus
+    addr = address
+    if height != 64 && height != 32 {
+        return false
+    }
+    pages = height / 8
+    // 0x00 = "commands follow"; the 26 bytes of INIT in two transfers of 13
+    for part in 0..2 {
+        let b = [0x00]
+        for k in 0..13 {
+            let c = INIT[part * 13 + k]
+            if height == 32 {
+                // multiplex 32 rows, sequential COM pins, lower contrast
+                if part == 0 && k == 4 {
+                    c = 0x1F
+                } else if part == 1 && k == 2 {
+                    c = 0x02
+                } else if part == 1 && k == 4 {
+                    c = 0x8F
+                }
+            }
+            b.push(c)
+        }
+        if !bus.write(addr, b) {
+            return false
+        }
+    }
+    return clear()
+}
+
+// Number of text rows: 8 on a 128 × 64 display, 4 on a 128 × 32.
+export fn rows(): int {
+    return pages
+}
+
+// `width` columns of page `page` from pixel column `x`, all set to
+// `pattern` (bit 0 is the top pixel of the page): 0x00 erases, 0xFF fills.
+export fn fill(x: int, page: int, width: int, pattern: int): bool {
+    if x < 0 || x > WIDTH || page < 0 || page >= pages || width < 0 || width > WIDTH || x + width > WIDTH {
+        return false
+    }
+    if width == 0 {
+        return true
+    }
+    if !seek(x, page) {
+        return false
+    }
+    let left = width
+    while left > 0 {
+        let b = [0x40]
+        let n = left
+        if n > 16 {
+            n = 16
+        }
+        for k in 0..n {
+            b.push(pattern & 0xFF)
+        }
+        if !bus.write(addr, b) {
+            return false
+        }
+        left -= n
+    }
+    return true
+}
+
+// Erases the whole screen.
+export fn clear(): bool {
+    for p in 0..pages {
+        if !fill(0, p, WIDTH, 0) {
+            return false
+        }
+    }
+    return true
+}
+
+// Column bytes at pixel column `x` of page `page`: one byte per column, bit 0
+// at the top (an icon, a custom glyph).
+export fn draw(x: int, page: int, columns: bytes): bool {
+    const n = columns.len()
+    if x < 0 || x > WIDTH || page < 0 || page >= pages || x + n > WIDTH {
+        return false
+    }
+    if n == 0 {
+        return true
+    }
+    if !seek(x, page) {
+        return false
+    }
+    // 16 columns per transfer
+    let i = 0
+    while i < n {
+        let b = [0x40]
+        let k = 0
+        while k < 16 && i < n {
+            b.push(columns[i])
+            i += 1
+            k += 1
+        }
+        if !bus.write(addr, b) {
+            return false
+        }
+    }
+    return true
+}
+
+// Text at column `col` (0..20) of row `row` (0..7; 0..3 on a 128 × 32
+// display). What does not fit on the row is cut off. Characters outside
+// ASCII 32..126 are drawn as "?".
+export fn text(col: int, row: int, s: str): bool {
+    if col < 0 || col > 20 || row < 0 || row >= pages {
+        return false
+    }
+    if !seek(col * 6, row) {
+        return false
+    }
+    const chars = s.bytes()
+    let n = chars.len()
+    if n > 21 - col {
+        n = 21 - col
+    }
+    // five characters (30 columns) per transfer
+    let i = 0
+    while i < n {
+        let b = [0x40]
+        let k = 0
+        while k < 5 && i < n {
+            for c in font5x7.glyph(chars[i]) {
+                b.push(c)
+            }
+            b.push(0)
+            i += 1
+            k += 1
+        }
+        if !bus.write(addr, b) {
+            return false
+        }
+    }
+    return true
+}
+
+// The low 4 bits of `v`, each drawn twice: 0b0101 → 0b00110011.
+fn stretch(v: int): int {
+    let out = 0
+    for i in 0..4 {
+        if (v & (1 << i)) != 0 {
+            out = out | (3 << (i * 2))
+        }
+    }
+    return out
+}
+
+// Text at double size (12 × 16 pixels per character: 10 columns, each 2 rows
+// high), with its top left corner at column `col` and row `row` of the
+// normal text grid.
+export fn bigText(col: int, row: int, s: str): bool {
+    if col < 0 || col > 19 || row < 0 || row + 1 >= pages {
+        return false
+    }
+    const chars = s.bytes()
+    let n = chars.len()
+    if n > (21 - col) / 2 {
+        n = (21 - col) / 2
+    }
+    // the top halves (the upper 4 pixel rows of the font), then the bottom halves
+    for half in 0..2 {
+        if !seek(col * 6, row + half) {
+            return false
+        }
+        for i in 0..n {
+            let b = [0x40]
+            for c in font5x7.glyph(chars[i]) {
+                const v = stretch(c >> (half * 4))
+                b.push(v)
+                b.push(v)
+            }
+            b.push(0)
+            b.push(0)
+            if !bus.write(addr, b) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// A horizontal bar graph in row `row` from pixel column `x`, `width` pixels
+// wide (4 at least), `percent` (0..100) of it filled.
+export fn bar(row: int, x: int, width: int, percent: int): bool {
+    if width < 4 || width > WIDTH || x < 0 || x > WIDTH || x + width > WIDTH || row < 0 || row >= pages {
+        return false
+    }
+    let p = percent
+    if p < 0 {
+        p = 0
+    }
+    if p > 100 {
+        p = 100
+    }
+    const full = ((width - 2) * p + 50) / 100
+    // a frame of one pixel, filled or empty inside
+    return fill(x, row, 1, 0x7E) && fill(x + 1, row, full, 0x7E) && fill(x + 1 + full, row, width - 2 - full, 0x42) && fill(x + width - 1, row, 1, 0x7E)
+}
+
+// Brightness, 0..255 (the panel's contrast setting).
+export fn contrast(level: int): bool {
+    return bus.write(addr, [0x00, 0x81, level & 0xFF])
+}
+
+// White on black (false, the default) or black on white (true).
+export fn invert(on: bool): bool {
+    if on {
+        return bus.write(addr, [0x00, 0xA7])
+    }
+    return bus.write(addr, [0x00, 0xA6])
+}
+
+// Switches the panel off (it keeps its picture and takes microamperes) or on.
+export fn power(on: bool): bool {
+    if on {
+        return bus.write(addr, [0x00, 0xAF])
+    }
+    return bus.write(addr, [0x00, 0xAE])
+}
+
+// Turns the picture upside down (true) for a display mounted the other way.
+export fn flip(on: bool): bool {
+    if on {
+        return bus.write(addr, [0x00, 0xA0, 0xC0])
+    }
+    return bus.write(addr, [0x00, 0xA1, 0xC8])
+}

@@ -1,0 +1,63 @@
+
+// 20. The chip's own flash as storage, as a self-test: a boot counter that
+// survives resets (mcu.storage, keys and values), files written, read back,
+// listed, renamed and removed (mcu.fs), a rotating log that keeps its last
+// 300 bytes. The region: ESP 64 KB below the 4 MB mark, Pico the last 64 KB,
+// STM32F4 sectors 4–5, STM32F1 the last 4 KB, Arduino its 1 KB EEPROM.
+// Prints `ok …` / `FAIL …` lines and `done: N ok, M failed`; run it twice
+// and the boot number goes up.
+//
+//   fogu mcu run examples/20-flash-storage.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what, ": ", mcu.fs.error())
+    }
+}
+
+// keys
+const boots = mcu.storage.getInt("boots", 0) + 1
+check(`storage.set boots=${boots}`, mcu.storage.set("boots", boots))
+check("storage.getInt reads it back", mcu.storage.getInt("boots", -1) == boots)
+mcu.storage.set("last", `boot ${boots} at ${mcu.millis()} ms`)
+check(`storage.get ('${mcu.storage.get("last")}')`, mcu.storage.get("last").startsWith("boot "))
+check("storage.has", mcu.storage.has("last") && !mcu.storage.has("nothing"))
+check(`storage.keys (${mcu.storage.keys()})`, mcu.storage.keys() >= 2)
+print(`boot number ${boots}`)
+
+// files
+check("fs.write", mcu.fs.write("/config.txt", "led=on\nperiod=500\n"))
+check(`fs.size (${mcu.fs.size("/config.txt")})`, mcu.fs.size("/config.txt") == 18)
+check("fs.readText", mcu.fs.readText("/config.txt").startsWith("led=on"))
+check(`fs.lines (${mcu.fs.lines("/config.txt")})`, mcu.fs.lines("/config.txt") == 2)
+check(`fs.line 1 ('${mcu.fs.line("/config.txt", 1)}')`, mcu.fs.line("/config.txt", 1) == "period=500")
+const chunk = mcu.fs.read("/config.txt", 4, 2)
+check(`fs.read chunk (${chunk.text()})`, chunk.text() == "on")
+check("fs.rename", mcu.fs.rename("/config.txt", "/cfg.txt"))
+check("renamed", mcu.fs.exists("/cfg.txt") && !mcu.fs.exists("/config.txt"))
+check("fs.remove", mcu.fs.remove("/cfg.txt"))
+check("removed", !mcu.fs.exists("/cfg.txt"))
+
+// a rotating log that keeps its last 300 bytes
+check("fs.appendLine", mcu.fs.appendLine("/log.txt", `boot ${boots}: hello from the flash`, { max: 300 }))
+check(`log within max (${mcu.fs.size("/log.txt")} bytes)`, mcu.fs.size("/log.txt") <= 300)
+check(`log ends with this boot`, mcu.fs.line("/log.txt", mcu.fs.lines("/log.txt") - 1).startsWith(`boot ${boots}`))
+print(`/log.txt has ${mcu.fs.lines("/log.txt")} line(s), ${mcu.fs.list()} file(s), ${mcu.fs.free()} of ${mcu.fs.total()} bytes free`)
+for i in 0..mcu.fs.lines("/log.txt") {
+    print("  ", mcu.fs.line("/log.txt", i))
+}
+print(`done: ${passed} ok, ${failed} failed`)
+
+const led = mcu.led().output()
+loop {
+    led.toggle()
+    mcu.delay(500ms)
+}

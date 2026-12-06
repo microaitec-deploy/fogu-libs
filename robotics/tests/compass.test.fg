@@ -1,0 +1,43 @@
+import { test, expect } from "fogu:test"
+import { heading, tiltHeading, cardinal, MagCalibration } from "../sensors/compass.fg"
+
+test("heading from the horizontal field", () => {
+    expect(heading(1, 0)).toBeCloseTo(0.0, 1.0e-9)
+    expect(heading(0, 1)).toBeCloseTo(90.0, 1.0e-9)
+    expect(heading(-1, 0)).toBeCloseTo(180.0, 1.0e-9)
+    expect(heading(1, -1)).toBeCloseTo(315.0, 1.0e-9)
+    expect(heading(1, 1, -50.0)).toBeCloseTo(355.0, 1.0e-9)
+    expect(heading(1, -1, 50.0)).toBeCloseTo(5.0, 1.0e-9)
+})
+
+test("tilt compensation", () => {
+    expect(tiltHeading(0.2, 0.2, 0.4, 0.0, 0.0)).toBeCloseTo(45.0, 1.0e-9)
+    // Rolled 90 degrees: the field seen on -Z is what Y would see when level.
+    expect(tiltHeading(0.3, 0.0, -0.3, 90.0, 0.0)).toBeCloseTo(45.0, 1.0e-9)
+})
+
+test("cardinal names", () => {
+    expect(cardinal(0)).toBe("N")
+    expect(cardinal(350)).toBe("N")
+    expect(cardinal(44)).toBe("NE")
+    expect(cardinal(315)).toBe("NW")
+    expect(cardinal(-90)).toBe("W")
+})
+
+test("min/max calibration", () => {
+    let cal = new MagCalibration()
+    cal.add(10, -5, 0)
+    cal.add(30, 5, 40)
+    cal.add(20, 0, 20)
+    expect(cal.samples).toBe(3)
+    expect(cal.offset()).toEqual([20.0, 0.0, 20.0])
+    const s = cal.scale()
+    expect(s[0]).toBeCloseTo(35.0 / 30.0, 1.0e-9)
+    expect(s[1]).toBeCloseTo(35.0 / 15.0, 1.0e-9)
+    expect(s[2]).toBeCloseTo(35.0 / 60.0, 1.0e-9)
+    const c = cal.apply(30, 5, 40)
+    expect(c.x).toBeCloseTo(35.0 / 3.0, 1.0e-9)
+    expect(c.y).toBeCloseTo(35.0 / 3.0, 1.0e-9)
+    expect(c.z).toBeCloseTo(35.0 / 3.0, 1.0e-9)
+    expect(new MagCalibration().scale()).toEqual([1.0, 1.0, 1.0])
+})

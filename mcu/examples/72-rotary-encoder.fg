@@ -1,0 +1,44 @@
+// 72 - A rotary encoder with a push button (KY-040 module, EC11): a value set
+// by turning, reset by pressing.
+// Wiring (Uno): module CLK (A) -> D2, DT (B) -> D3, SW -> D4, GND -> GND; the
+// module's "+" pin is not needed (the chip's own pull-ups are used). A bare
+// EC11: the middle one of its three pins and one of its two switch pins -> GND.
+// When the value goes down as you turn clockwise, swap D2 and D3.
+// Other boards: only the pin names change — Pico "GP2" / "GP3" / "GP4", STM32
+// "PA0" / "PA1" / "PA4" (two different pin numbers for A and B), ESP "GPIO4" /
+// "GPIO5" / "GPIO6".
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import encoder from "mcu/drivers/encoder"
+
+encoder.begin(mcu.pin("D2"), mcu.pin("D3"))
+encoder.watch()                     // decoded in the pins' interrupts: nothing is lost in the delay below
+
+let value = 50                      // 0..100, for example a brightness
+let pressed = false
+
+// the knob's switch is an ordinary button: the library debounces it
+mcu.pin("D4").onClick(() => {
+    pressed = true
+})
+
+print("value", value)
+loop {
+    const d = encoder.delta()       // clicks since the last time, + or -
+    if d != 0 {
+        value += d
+        if value < 0 {
+            value = 0
+        }
+        if value > 100 {
+            value = 100
+        }
+        print("value", value)
+    }
+    if pressed {
+        pressed = false
+        value = 50
+        print("reset to", value)
+    }
+    mcu.delay(20ms)
+}

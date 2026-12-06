@@ -1,0 +1,83 @@
+// robotics/sensors/hmc5883l — Honeywell HMC5883L 3-axis magnetometer (I2C 0x1E).
+//
+//   import { HMC5883L } from "robotics/sensors/hmc5883l"
+//   let mag = new HMC5883L(bus)
+//   mag.begin()?                            // 8-sample average, 15 Hz, ±1.3 Ga, continuous
+//   const m = mag.read()?                   // { x, y, z } in gauss
+//   print(mag.heading(-21.5)?)              // degrees, with the local declination
+
+import { I2CDevice } from "../core/bus.fg"
+import { heading } from "./compass.fg"
+
+export const REG_CONFIG_A = 0x00
+export const REG_CONFIG_B = 0x01
+export const REG_MODE = 0x02
+export const REG_DATA = 0x03             // X MSB, X LSB, Z MSB, Z LSB, Y MSB, Y LSB
+export const REG_STATUS = 0x09
+export const REG_ID_A = 0x0A             // "H", "4", "3"
+
+// Gain setting GN 0..7: recommended range (gauss) and LSB per gauss.
+const GAIN_RANGE = [0.88, 1.3, 1.9, 2.5, 4.0, 4.7, 5.6, 8.1]
+const GAIN_LSB = [1370.0, 1090.0, 820.0, 660.0, 440.0, 390.0, 330.0, 230.0]
+const RATES = [0.75, 1.5, 3.0, 7.5, 15.0, 30.0, 75.0]      // Hz, DO 0..6
+
+export struct HMC5883L {
+    dev = nil
+    lsbPerGauss = 1090.0
+
+    new(bus, addr: int = 0x1E) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the identification registers and starts continuous measurements.
+    begin(gain: int = 1) {
+        const id = this.dev.readReg(REG_ID_A, 3)?
+        if id.text() != "H43" { return nil, error("hmc5883l: unexpected id " + id.hex()) }
+        this.configure(8, 15.0)?
+        this.setGain(gain)?
+        this.dev.writeU8(REG_MODE, 0x00)?              // continuous-measurement mode
+        return nil
+    }
+
+    // Samples averaged per output (1, 2, 4, 8) and output rate in Hz.
+    configure(average: int, hz) {
+        const ma = [1, 2, 4, 8].index_of(average)
+        const dr = RATES.index_of(float(hz))
+        if ma < 0 { return nil, error("hmc5883l: average must be 1, 2, 4 or 8") }
+        if dr < 0 { return nil, error("hmc5883l: unsupported output rate") }
+        return this.dev.writeU8(REG_CONFIG_A, ma * 32 + dr * 4)
+    }
+
+    // Gain setting 0..7 (0 = ±0.88 Ga, most sensitive … 7 = ±8.1 Ga).
+    setGain(gain: int) {
+        if gain < 0 || gain > 7 { return nil, error("hmc5883l: gain must be 0..7") }
+        this.dev.writeU8(REG_CONFIG_B, gain * 32)?
+        this.lsbPerGauss = GAIN_LSB[gain]
+        return nil
+    }
+
+    // The recommended field range of gain setting `gain`, in gauss.
+    rangeOf(gain: int): float { return GAIN_RANGE[gain] }
+
+    // { x, y, z } raw counts; an axis that overflowed reads -4096.
+    readRaw() {
+        const b = this.dev.readReg(REG_DATA, 6)?
+        return { x: b.readI16(0, true), z: b.readI16(2, true), y: b.readI16(4, true) }, nil
+    }
+
+    // { x, y, z } in gauss; an error when an axis overflowed (lower the gain).
+    read() {
+        const r = this.readRaw()?
+        if r.x == -4096 || r.y == -4096 || r.z == -4096 {
+            return nil, error("hmc5883l: measurement overflow")
+        }
+        const k = this.lsbPerGauss
+        return { x: r.x / k, y: r.y / k, z: r.z / k }, nil
+    }
+
+    // Heading of the X axis in degrees [0, 360), sensor held level.
+    heading(declination = 0.0) {
+        const m = this.read()?
+        return heading(m.x, m.y, declination), nil
+    }
+}

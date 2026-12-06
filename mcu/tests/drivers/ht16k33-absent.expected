@@ -1,0 +1,14 @@
+# 2 = a b d e g = 0x5B = 91 on COM4
+begin false
+number true 91 show false
+settings false false false false false false
+done
+# begin (its first command), show, brightness, display on and off, blink, standby on and off
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70
+[i2c] NACK 0x70

@@ -1,0 +1,25 @@
+// Driver test: PCA9685 on a simulated register map (pca9685.json); the bus
+// log shows every register the driver writes.
+import mcu from "mcu"
+import pca9685 from "mcu/drivers/pca9685"
+
+const bus = mcu.i2c()
+print("begin", pca9685.begin(bus, 0x40), pca9685.frequency(50))
+print("servo", pca9685.servo(0, 90), pca9685.pulse(1, 1000), pca9685.duty(15, 2048), pca9685.duty(2, 0), pca9685.duty(3, 4096))
+print("ends", pca9685.servo(4, 0), pca9685.servo(4, 180), pca9685.servo(4, 200))
+pca9685.servoRange(1000, 2000)
+print("range", pca9685.servo(5, 90), pca9685.off(5), pca9685.duty(16, 1), pca9685.duty(-1, 1), pca9685.servo(16, 90))
+// a reversed range, then limits far outside: -5 becomes 0 and 5000000 becomes 100000 µs, longer than the period
+pca9685.servoRange(2500, 500)
+print("reversed", pca9685.servo(6, 0), pca9685.servo(6, 45), pca9685.servo(6, -10))
+pca9685.servoRange(-5, 5000000)
+print("limited", pca9685.servo(7, 0), pca9685.servo(7, 180), pca9685.duty(8, 1), pca9685.duty(8, 4095), pca9685.duty(8, 5000), pca9685.duty(8, -1))
+// the arithmetic alone
+print("prescale", pca9685.prescaleFor(50), pca9685.prescaleFor(1000), pca9685.prescaleFor(24), pca9685.prescaleFor(1526), pca9685.prescaleFor(60), pca9685.prescaleFor(2000), pca9685.prescaleFor(1), pca9685.prescaleFor(0))
+print("more prescale", pca9685.prescaleFor(200), pca9685.prescaleFor(1527), pca9685.prescaleFor(2147483647), pca9685.prescaleFor(-50), pca9685.prescaleFor(25), pca9685.prescaleFor(23))
+print("period", pca9685.periodOf(121), pca9685.periodOf(3), pca9685.periodOf(255), pca9685.periodOf(30))
+print("steps", pca9685.stepsFor(0), pca9685.stepsFor(1500), pca9685.stepsFor(10000), pca9685.stepsFor(19988))
+print("more steps", pca9685.stepsFor(-5), pca9685.stepsFor(1), pca9685.stepsFor(3), pca9685.stepsFor(19985), pca9685.stepsFor(19987), pca9685.stepsFor(2147483647))
+// nothing at 0x41: every call fails, none stops the program
+print("absent", pca9685.begin(bus, 0x41), pca9685.frequency(50), pca9685.duty(0, 1), pca9685.servo(0, 90), pca9685.pulse(0, 1500), pca9685.off(0))
+print("done")

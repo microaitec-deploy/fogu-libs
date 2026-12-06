@@ -1,0 +1,55 @@
+// Check the generated Verilog against the Fogu simulator with external tools.
+//
+//   fogu examples/06-cross-check.fg
+//
+// With Icarus Verilog (iverilog, vvp) installed, the same random inputs are
+// played on the Verilog and every output is compared in every cycle. With
+// yosys installed, the Verilog is synthesized. Without them the example
+// says so and writes the testbench, which any Verilog simulator can run.
+
+import math from "fogu:math"
+import fs from "fogu:fs"
+import { simulate } from "../sim.fg"
+import { write } from "../verilog.fg"
+import { fifo } from "../components.fg"
+import { crossCheck, synthCheck, testbench } from "../verify.fg"
+
+const top = fifo({ width: 8, depth: 16 })
+
+fn drive(sim) {
+    math.seed(1)
+    sim.set("rst", 1)
+    sim.tick(2)
+    sim.set("rst", 0)
+    for i in 0..500 {
+        sim.set("wr_en", math.randomInt(0, 1))
+        sim.set("rd_en", math.randomInt(0, 1))
+        sim.set("din", math.randomInt(0, 255))
+        sim.tick()
+    }
+}
+
+const [r, err] = crossCheck(top, drive)
+if err != nil {
+    print("simulation cross-check not run:", err.message)
+} else if r.ok {
+    print(`Icarus Verilog agrees with the Fogu simulator over ${r.cycles} cycles`)
+} else {
+    print("MISMATCH between Icarus Verilog and the Fogu simulator:")
+    print(r.output)
+}
+
+const [_synth, serr] = synthCheck(top)
+if serr != nil {
+    print("synthesis check not run:", serr.message)
+} else {
+    print("yosys synthesized the Verilog")
+}
+
+// The testbench as files, for any other simulator.
+const sim = simulate(top, { record: true })?
+drive(sim)
+fs.mkdir("build")?
+write(top, `build/${top.name}.v`)?
+fs.writeText(`build/${top.name}_tb.v`, testbench(top, sim.recorded())?)?
+print(`wrote build/${top.name}.v and build/${top.name}_tb.v`)

@@ -1,0 +1,136 @@
+// mcu/drivers/at24c — AT24C32 / AT24C64 / AT24C128 / AT24C256 / AT24C512
+// serial EEPROMs over I2C: the ones with a two-byte memory address
+// (0x50..0x57). The 4 KB chip on DS3231 clock modules is an AT24C32 at 0x57.
+//
+//   import mcu from "mcu"
+//   import at24c from "mcu/drivers/at24c"
+//
+//   const bus = mcu.i2c()
+//   if !at24c.begin(bus, 0x57, 4096, 32) { print("no EEPROM") }   // address, bytes, page size
+//   at24c.write(0, [1, 2, 3, 4])                                  // waits until it is stored
+//   const d = at24c.read(0, 4)                                    // empty when the chip is silent
+//   at24c.writeByte(100, 42)
+//   print(d.len(), at24c.readByte(100))                           // 4 42
+//
+// Size and page size (the most bytes one write cycle stores) per chip:
+// AT24C32 4096 / 32, AT24C64 8192 / 32, AT24C128 16384 / 64,
+// AT24C256 32768 / 64, AT24C512 65536 / 128. The smaller AT24C01..16 have a
+// one-byte address and do not work with this driver.
+//
+// A write is cut where a page ends and into frames of at most 30 data
+// bytes (so that a frame fits a `bytes` on every board); after each frame the
+// chip stores it for up to 5 ms (10 ms on old parts) and does not answer
+// meanwhile, so the driver asks for its address every millisecond until it
+// answers (at most WRITE_TIMEOUT_MS). A cell lasts about a million writes:
+// do not write in a fast loop.
+//
+// One device at a time (begin() selects it).
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x50
+// How long one write cycle may take before write() gives up, in ms.
+export const WRITE_TIMEOUT_MS = 25
+// The most bytes one read() returns.
+export const MAX_READ = 32
+
+let bus: i2c = nil
+let addr: uint8 = 0x50
+let total = 4096
+let page = 32
+
+// Selects the chip on `i2cBus` at `address`, of `sizeBytes` bytes with pages
+// of `pageBytes` (see the table above). False for a size outside 1..65536 or
+// a page outside 1..256 (nothing is selected then), or when nothing answers.
+export fn begin(i2cBus: i2c, address: int, sizeBytes: int, pageBytes: int): bool {
+    if sizeBytes < 1 || sizeBytes > 65536 || pageBytes < 1 || pageBytes > 256 {
+        return false
+    }
+    bus = i2cBus
+    addr = address
+    total = sizeBytes
+    page = pageBytes
+    return bus.probe(addr)
+}
+
+// The size given to begin(), in bytes.
+export fn size(): int {
+    return total
+}
+
+// True when the chip answers: it is there and not storing a write.
+export fn ready(): bool {
+    return bus.probe(addr)
+}
+
+// Waits for the end of a write cycle: asks for the address until the chip
+// acknowledges it. False after WRITE_TIMEOUT_MS without an answer.
+fn waitStored(): bool {
+    for i in 0..WRITE_TIMEOUT_MS {
+        if bus.probe(addr) {
+            return true
+        }
+        mcu.delay(1ms)
+    }
+    return bus.probe(addr)
+}
+
+// `n` bytes (1..32) from position `pos`. Empty when pos and n do not fit the
+// memory or the chip does not answer.
+export fn read(pos: int, n: int): bytes {
+    if pos < 0 || n < 1 || n > MAX_READ || pos + n > total {
+        return mcu.bytes(0)
+    }
+    return bus.writeRead(addr, [pos >> 8, pos & 0xFF], n)
+}
+
+// The byte at `pos`, or -1 when pos is outside the memory or the chip does
+// not answer.
+export fn readByte(pos: int): int {
+    const d = read(pos, 1)
+    if d.len() < 1 {
+        return -1
+    }
+    return d[0]
+}
+
+// Stores `data` from position `pos` and waits until the chip has it. False
+// when it does not fit the memory, the chip does not answer, or a write
+// cycle does not end in time; what was stored before the failure stays.
+export fn write(pos: int, data: bytes): bool {
+    const n = data.len()
+    if pos < 0 || n < 1 || pos + n > total {
+        return false
+    }
+    let done = 0
+    while done < n {
+        const at = pos + done
+        // up to the end of this page, of the data, and of a 32-byte frame
+        let k = page - at % page
+        if k > 30 {
+            k = 30
+        }
+        if k > n - done {
+            k = n - done
+        }
+        let frame = [at >> 8, at & 0xFF]
+        for i in 0..k {
+            frame.push(data[done + i])
+        }
+        if !bus.write(addr, frame) || !waitStored() {
+            return false
+        }
+        done += k
+    }
+    return true
+}
+
+// Stores one byte (0..255) at `pos` and waits until the chip has it. False
+// for a value or position out of range, a silent chip, or a write cycle that
+// does not end in time.
+export fn writeByte(pos: int, value: int): bool {
+    if value < 0 || value > 255 {
+        return false
+    }
+    return write(pos, [value])
+}

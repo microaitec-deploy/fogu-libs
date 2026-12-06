@@ -1,0 +1,4 @@
+tool/target/
+examples/*.hex
+examples/*.bin
+examples/*.elf

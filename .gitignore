@@ -1,0 +1,6 @@
+.DS_Store
+*.tmp.*
+target/
+node_modules/
+.cache/
+/*.tar.gz

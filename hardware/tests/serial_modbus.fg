@@ -1,0 +1,60 @@
+import serial from "../serial.fg"
+import modbus from "../modbus.fg"
+import process from "fogu:process"
+
+// ---------- Modbus TCP ----------
+const srv = modbus.server("127.0.0.1:0", { holding: 100, coils: 100 })?
+srv.setHolding(0, [100, 200, 300])
+srv.setInputs(10, [7, 8])
+srv.setDiscrete(3, [true, false, true])
+print(srv.port > 0, srv.getHolding(0, 4))
+
+const plc = modbus.connect("127.0.0.1:" + str(srv.port), { unit: 1, timeout: 2s })?
+print(plc.readHolding(0, 3)?, plc.readInputs(10, 2)?, plc.readDiscrete(3, 3)?)
+plc.writeCoil(5, true)?
+plc.writeCoils(10, [true, false, true])?
+plc.writeRegister(50, -2)?
+plc.writeRegisters(60, modbus.fromFloat(21.5))?
+print(plc.readCoils(4, 3)?, plc.readCoils(10, 3)?, plc.readHolding(50, 1)?)
+print(modbus.toFloat(plc.readHolding(60, 2)?), modbus.toInt16(plc.readHolding(50, 1)?[0]))
+print(srv.changes())
+print(srv.changes())
+const [x, err] = plc.readHolding(99, 5)
+print(err)
+print(plc.unit, plc.address == "127.0.0.1:" + str(srv.port))
+
+// ---------- conversions ----------
+print(modbus.fromInt32(-1), modbus.toInt32([65535, 65535]), modbus.toUint32([1, 0]))
+print(modbus.fromFloat(1.0), modbus.fromFloat(1.0, { swap: true }), modbus.toFloat([0, 16256], { swap: true }))
+plc.close()
+srv.close()
+
+// ---------- serial (virtual pair) and Modbus RTU ----------
+if process.os != "windows" {
+    const [a, b] = serial.pair()?
+    a.write("hello\r\nwor")?
+    print(b.readLine(1s)?)
+    a.write("ld|rest")?
+    print(b.readUntil("|", 1s)?, b.readText(10, 200ms)?)
+    a.write([1, 2, 255])?
+    print(b.read(10, 500ms)?, b.read(10, 50ms)?)
+    const [l, le] = b.readLine(50ms)
+    print(le)
+
+    const slave = modbus.rtuServer(a, { unit: 7 })
+    slave.setHolding(1, [11, 22])
+    let rtu = modbus.rtu(b, { unit: 7, timeout: 1s })
+    print(rtu.readHolding(1, 2)?)
+    rtu.writeRegisters(5, [1, 2, 3])?
+    rtu.writeCoil(0, true)?
+    print(slave.getHolding(5, 3), slave.getCoils(0, 1))
+    const [z, ze] = rtu.readHolding(9999, 2)
+    print(ze)
+    rtu.unit = 8
+    const [w, we] = rtu.readHolding(0, 1)
+    print(we)
+    slave.close()
+    a.close()
+    const [c, ce] = a.write("x")
+    print(ce, a.open)
+}

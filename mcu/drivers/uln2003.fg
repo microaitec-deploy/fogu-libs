@@ -1,0 +1,229 @@
+// mcu/drivers/uln2003 — the 28BYJ-48 geared stepper motor on a ULN2003
+// driver board (the blue motor of the starter kits): four pins switch the
+// four coils. For motors behind a step / direction driver see
+// mcu/drivers/stepper.
+//
+//   import mcu from "mcu"
+//   import uln2003 from "mcu/drivers/uln2003"
+//
+//   // IN1..IN4 of the board, in that order; true = half steps
+//   uln2003.begin(mcu.pin("D8"), mcu.pin("D9"), mcu.pin("D10"), mcu.pin("D11"), true)
+//   uln2003.move(4096)                     // one turn of the output shaft; blocks until done
+//   uln2003.move(-1024)                    // a quarter turn back
+//   uln2003.release()                      // coils off: no current, no heat
+//   uln2003.target(2048)                   // or: set a target and call tick() often
+//   loop { if !uln2003.tick() { break } }
+//
+// Units: positions in steps of the chosen mode (within ±1 000 000 000),
+// speeds in steps per second.
+//
+// Sequences (the board's IN1..IN4 switch the coils in the order the motor's
+// plug gives them; a 1 is a coil with current):
+//   half steps (8 per cycle)   1000 1100 0100 0110 0010 0011 0001 1001
+//   full steps (4 per cycle)        1100      0110      0011      1001
+// The motor makes 32 full steps per turn behind a gear of nominally 64:1:
+// 2048 full steps or 4096 half steps per turn of the output shaft. (The gear
+// of most of these motors is really 63.68:1, about 2038 / 4076 steps: after
+// many turns the difference shows.) Which way a positive move turns depends
+// on the motor; use negative numbers for the other way.
+//
+// Speed: the motor's datasheet gives a start frequency above 600 Hz (pulses
+// per second of the 8-step sequence, without load) and a top frequency above
+// 1000 Hz. The driver starts at 500 half steps or 250 full steps per second
+// (the same shaft speed, about 7 turns per minute) and accepts up to 1000 /
+// 500; there is no ramp, so near the top the motor may only hum. The time
+// between steps (1000000 / speed µs, rounded up) is measured with
+// mcu.micros(): tick() makes a step when its time has passed, so the rate is
+// the one asked or a little below. At these rates (1 ms or more per step)
+// every chip is fast enough; the four pins change one after the other, a few
+// microseconds apart, which the motor does not notice.
+//
+// After a move the coils stay on and hold the shaft (about 0.2 A at 5 V, and
+// the motor gets warm): release() turns them off; the gear holds light loads.
+// One motor (begin() selects it).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const MAX_POSITION = 1000000000
+// The top speed in half steps per second (full steps: half of it).
+export const MAX_HALF_STEPS = 1000
+
+// The coils of the eight states of the half-step sequence: bit 0 = IN1 … bit 3 = IN4.
+const STATES = mcu.table([0x01, 0x03, 0x02, 0x06, 0x04, 0x0C, 0x08, 0x09])
+
+let in1: pin = nil
+let in2: pin = nil
+let in3: pin = nil
+let in4: pin = nil
+let ready = false
+// 1: half steps (every state), 2: full steps (the states with two coils: 1, 3, 5, 7)
+let stride: uint8 = 1
+let state: uint8 = 0
+let released = true
+let pos = 0
+let goal = 0
+let rate = 500
+// micros() of the last step, and how long the next one must wait after it
+let lastAt = 0
+let waitUs = 0
+
+fn apply(bitsOn: int) {
+    in1.write((bitsOn & 1) != 0)
+    in2.write((bitsOn & 2) != 0)
+    in3.write((bitsOn & 4) != 0)
+    in4.write((bitsOn & 8) != 0)
+}
+
+// Takes the pins wired to IN1..IN4 (made outputs here, all low: coils off),
+// the mode (true: half steps, false: full steps with two coils on) and sets
+// the position to 0 and the speed to 500 / 250 steps per second. Always
+// true: the board cannot be detected.
+export fn begin(a: pin, b: pin, c: pin, d: pin, halfSteps: bool): bool {
+    in1 = a
+    in2 = b
+    in3 = c
+    in4 = d
+    in1.output()
+    in2.output()
+    in3.output()
+    in4.output()
+    apply(0)
+    released = true
+    if halfSteps {
+        stride = 1
+        state = 0
+        rate = 500
+    } else {
+        stride = 2
+        state = 1
+        rate = 250
+    }
+    pos = 0
+    goal = 0
+    lastAt = mcu.micros()
+    waitUs = 0
+    ready = true
+    return true
+}
+
+// The speed in steps per second: 1..1000 in half steps, 1..500 in full
+// steps. False (unchanged) outside that.
+export fn speed(stepsPerSecond: int): bool {
+    if stepsPerSecond < 1 || stepsPerSecond > MAX_HALF_STEPS / stride {
+        return false
+    }
+    rate = stepsPerSecond
+    return true
+}
+
+// Sets where to go, in steps from the position at begin(). Returns at once;
+// tick() does the moving. False (unchanged) beyond ±1 000 000 000.
+export fn target(position: int): bool {
+    if position < -MAX_POSITION || position > MAX_POSITION {
+        return false
+    }
+    goal = position
+    return true
+}
+
+// Makes one step when its time has come; call it as often as possible. True
+// while the motor has not arrived, false when it stands at the target (and
+// before begin()). After release() the first call only turns the coils of
+// the present state on again, one step time before the first step.
+export fn tick(): bool {
+    if !ready || pos == goal {
+        return false
+    }
+    const now = mcu.micros()
+    if released {
+        apply(STATES[state])
+        released = false
+        lastAt = now
+        waitUs = (1000000 + rate - 1) / rate
+        return true
+    }
+    if bits.usSince(now, lastAt) < waitUs {
+        return true
+    }
+    if goal > pos {
+        state = (state + stride) & 7
+        pos += 1
+    } else {
+        state = (state + 8 - stride) & 7
+        pos -= 1
+    }
+    apply(STATES[state])
+    lastAt = now
+    // rounded up: never faster than asked
+    waitUs = (1000000 + rate - 1) / rate
+    return pos != goal
+}
+
+// Runs tick() until the motor stands at the target.
+export fn run() {
+    loop {
+        if !tick() {
+            break
+        }
+    }
+}
+
+// Goes to `position` and returns when the motor is there (the coils stay
+// on). False (nothing done) beyond ±1 000 000 000 or before begin().
+export fn moveTo(position: int): bool {
+    if !ready || !target(position) {
+        return false
+    }
+    run()
+    return true
+}
+
+// Makes `steps` steps (negative: the other way) and returns when done. False
+// (nothing done) when that would pass ±1 000 000 000 or before begin().
+export fn move(steps: int): bool {
+    if steps < -MAX_POSITION || steps > MAX_POSITION {
+        return false
+    }
+    return moveTo(goal + steps)
+}
+
+// Turns all coils off. The next move turns them on again in the same state,
+// so no step is lost as long as nothing turned the shaft meanwhile.
+export fn release() {
+    if ready {
+        apply(0)
+        released = true
+    }
+}
+
+// Stops where the motor is: the target becomes the position.
+export fn stop() {
+    goal = pos
+}
+
+// The position now, in steps.
+export fn position(): int {
+    return pos
+}
+
+// Calls the place where the motor stands `position`. False while it is
+// moving or beyond ±1 000 000 000.
+export fn setPosition(position: int): bool {
+    if pos != goal || position < -MAX_POSITION || position > MAX_POSITION {
+        return false
+    }
+    pos = position
+    goal = position
+    return true
+}
+
+// The steps left to the target (negative: it is behind the position).
+export fn remaining(): int {
+    return goal - pos
+}
+
+// Whether the motor has not arrived yet.
+export fn moving(): bool {
+    return pos != goal
+}

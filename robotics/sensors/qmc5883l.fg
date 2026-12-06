@@ -1,0 +1,89 @@
+// robotics/sensors/qmc5883l — QST QMC5883L 3-axis magnetometer (I2C 0x0D), the
+// chip found on most "HMC5883L" breakout boards (GY-271).
+//
+//   import { QMC5883L } from "robotics/sensors/qmc5883l"
+//   let mag = new QMC5883L(bus)
+//   mag.begin()?                            // continuous, 200 Hz, ±8 G, oversampling 512
+//   if mag.ready()? { print(mag.heading(2.3)?) }
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit } from "../core/bits.fg"
+import { heading } from "./compass.fg"
+
+export const REG_DATA = 0x00             // X LSB, X MSB, Y LSB, Y MSB, Z LSB, Z MSB
+export const REG_STATUS = 0x06           // DRDY bit 0, OVL bit 1, DOR bit 2
+export const REG_TEMP = 0x07
+export const REG_CONTROL1 = 0x09         // OSR[7:6] RNG[5:4] ODR[3:2] MODE[1:0]
+export const REG_CONTROL2 = 0x0A         // SOFT_RST bit 7, ROL_PNT bit 6, INT_ENB bit 0
+export const REG_SET_RESET = 0x0B
+export const REG_CHIP_ID = 0x0D          // 0xFF
+
+const RATES = [10, 50, 100, 200]                   // Hz, ODR 0..3
+const OVERSAMPLING = [512, 256, 128, 64]           // OSR 0..3
+
+export struct QMC5883L {
+    dev = nil
+    lsbPerGauss = 3000.0
+
+    new(bus, addr: int = 0x0D) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Soft reset, recommended SET/RESET period, then continuous mode.
+    begin(range: int = 8, hz: int = 200, oversampling: int = 512) {
+        this.dev.writeU8(REG_CONTROL2, 0x80)?          // soft reset
+        this.dev.delay(10)
+        this.dev.writeU8(REG_SET_RESET, 0x01)?
+        this.configure(range, hz, oversampling, true)?
+        return nil
+    }
+
+    // Range ±2 or ±8 gauss, rate 10/50/100/200 Hz, oversampling 64..512;
+    // `continuous` false puts the chip in standby.
+    configure(range: int, hz: int, oversampling: int, continuous: bool = true) {
+        const rng = [2, 8].index_of(range)
+        const odr = RATES.index_of(hz)
+        const osr = OVERSAMPLING.index_of(oversampling)
+        if rng < 0 { return nil, error("qmc5883l: range must be 2 or 8 gauss") }
+        if odr < 0 { return nil, error("qmc5883l: rate must be 10, 50, 100 or 200 Hz") }
+        if osr < 0 { return nil, error("qmc5883l: oversampling must be 64, 128, 256 or 512") }
+        let mode = 0
+        if continuous { mode = 1 }
+        this.dev.writeU8(REG_CONTROL1, osr * 64 + rng * 16 + odr * 4 + mode)?
+        this.lsbPerGauss = [12000.0, 3000.0][rng]
+        return nil
+    }
+
+    // True when a new sample is waiting.
+    ready() {
+        const s = this.dev.readU8(REG_STATUS)?
+        return bit(s, 0), nil
+    }
+
+    readRaw() {
+        const b = this.dev.readReg(REG_DATA, 6)?
+        return { x: b.readI16(0), y: b.readI16(2), z: b.readI16(4) }, nil
+    }
+
+    // { x, y, z } in gauss; an error when the range was exceeded (OVL).
+    read() {
+        const s = this.dev.readU8(REG_STATUS)?
+        const r = this.readRaw()?
+        if bit(s, 1) { return nil, error("qmc5883l: measurement overflow") }
+        const k = this.lsbPerGauss
+        return { x: r.x / k, y: r.y / k, z: r.z / k }, nil
+    }
+
+    // Heading of the X axis in degrees [0, 360), sensor held level.
+    heading(declination = 0.0) {
+        const m = this.read()?
+        return heading(m.x, m.y, declination), nil
+    }
+
+    // Relative die temperature in °C (100 LSB/°C; the offset is not factory
+    // calibrated, only differences are meaningful).
+    temperature() {
+        const t = this.dev.readI16LE(REG_TEMP)?
+        return t / 100.0, nil
+    }
+}

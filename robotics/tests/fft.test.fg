@@ -1,0 +1,81 @@
+import { test, expect } from "fogu:test"
+import { Fft, transform, window, isPowerOfTwo, goertzel } from "../math/fft.fg"
+import { sin, cos, TAU } from "../math/trig.fg"
+
+test("power of two and windows", () => {
+    expect(isPowerOfTwo(64)).toBe(true)
+    expect(isPowerOfTwo(48)).toBe(false)
+    expect(isPowerOfTwo(0)).toBe(false)
+    const h = window("hann", 5)
+    expect(h[0]).toBeCloseTo(0.0)
+    expect(h[1]).toBeCloseTo(0.5)
+    expect(h[2]).toBeCloseTo(1.0)
+    const hm = window("hamming", 5)
+    expect(hm[0]).toBeCloseTo(0.08)
+    expect(hm[2]).toBeCloseTo(1.0)
+    expect(window("rectangle", 3)).toEqual([1.0, 1.0, 1.0])
+})
+
+test("transform of known sequences", () => {
+    // DFT of [1, 2, 3, 4] = [10, -2+2i, -2, -2-2i]
+    const re = [1.0, 2.0, 3.0, 4.0]
+    const im = [0.0, 0.0, 0.0, 0.0]
+    transform(re, im)
+    expect(re[0]).toBeCloseTo(10.0)
+    expect(re[1]).toBeCloseTo(-2.0)
+    expect(im[1]).toBeCloseTo(2.0)
+    expect(re[2]).toBeCloseTo(-2.0)
+    expect(im[2]).toBeCloseTo(0.0)
+    expect(re[3]).toBeCloseTo(-2.0)
+    expect(im[3]).toBeCloseTo(-2.0)
+    // An impulse has a flat spectrum.
+    const r2 = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    const i2 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    transform(r2, i2)
+    for k in 0..8 {
+        expect(r2[k]).toBeCloseTo(1.0)
+        expect(i2[k]).toBeCloseTo(0.0)
+    }
+})
+
+test("inverse transform restores the signal", () => {
+    const orig = [0.5, -1.25, 3.0, 2.0, 0.0, 7.5, -4.0, 1.0]
+    const re = orig.slice(0)
+    const im = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    transform(re, im)
+    transform(re, im, true)
+    for k in 0..8 {
+        expect(re[k]).toBeCloseTo(orig[k], 1.0e-12)
+        expect(im[k]).toBeCloseTo(0.0, 1.0e-12)
+    }
+})
+
+test("magnitudes and major peak of a sine", () => {
+    let fft = new Fft(64, 640.0)                  // 10 Hz per bin
+    expect(fft.resolution()).toBeCloseTo(10.0)
+    let samples = []
+    for i in 0..64 { samples.push(1.5 + 3.0 * sin(TAU * 50.0 * i / 640.0)) }
+    const mags = fft.magnitudes(samples)
+    expect(len(mags)).toBe(32)
+    expect(mags[0]).toBeCloseTo(1.5, 1.0e-9)        // DC offset
+    expect(mags[5]).toBeCloseTo(3.0, 1.0e-9)        // amplitude at 50 Hz
+    expect(mags[9]).toBeCloseTo(0.0, 1.0e-9)
+    expect(fft.majorPeak(mags)).toBeCloseTo(50.0, 1.0e-6)
+    expect(fft.magnitudes(samples, "rectangle", true)[0]).toBeCloseTo(0.0, 1.0e-9)
+})
+
+test("major peak between bins with a Hann window", () => {
+    let fft = new Fft(128, 1280.0)
+    let samples = []
+    for i in 0..128 { samples.push(cos(TAU * 123.0 * i / 1280.0)) }
+    const peak = fft.majorPeak(fft.magnitudes(samples, "hann"))
+    expect(peak).toBeGreaterThan(121.0)
+    expect(peak).toBeLessThan(125.0)
+})
+
+test("goertzel detects a tone", () => {
+    let samples = []
+    for i in 0..200 { samples.push(2.0 * sin(TAU * 100.0 * i / 1000.0)) }
+    expect(goertzel(samples, 100.0, 1000.0)).toBeCloseTo(2.0, 1.0e-9)
+    expect(goertzel(samples, 250.0, 1000.0)).toBeLessThan(1.0e-9)
+})

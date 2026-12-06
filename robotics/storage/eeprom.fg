@@ -1,0 +1,249 @@
+// robotics/storage/eeprom — 24LCxx / AT24Cxx serial EEPROMs over I2C.
+//
+// Handles what the chips require: writes are split at page boundaries (a
+// page write that crosses one wraps around inside the page), each page
+// write is followed by the write cycle time (5 ms), and reads are
+// sequential. 16-bit word addresses for 24LC32 and larger; the small chips
+// (24LC01..24LC16) use one address byte and, above 256 bytes, block-select
+// bits in the device address.
+//
+//   import { Eeprom, at24c32 } from "robotics/storage/eeprom"
+//   let rom = new Eeprom(bus)                  // 24LC256 at 0x50: 32768 bytes, 64-byte pages
+//   rom.write(0x0100, "hello")?
+//   print((rom.read(0x0100, 5)?).text())
+//   rom.writeF32(0x0200, 21.5)?                  // typed helpers, little-endian
+//   rom.update(0x0000, settings)?                // writes only the pages that changed
+//
+// `at24c32(bus, 0x57)` is the EEPROM on DS3231 modules; `at24c02(bus)` and
+// `at24c16(bus)` are the one-address-byte parts.
+
+import { toBytes, delayMs } from "../core/bus.fg"
+
+export struct Eeprom {
+    bus = nil
+    addr = 0x50
+    size = 32768
+    pageSize = 64
+    addrBytes = 2
+    writeCycleMs = 5
+    // Limit of data bytes per I2C message, 0 = a whole page (set 30 for
+    // buses with a 32-byte buffer: Arduino Wire, Firmata).
+    maxChunk = 0
+    readChunk = 0         // limit of bytes per read, 0 = no limit
+    pageWrites = 0        // page write cycles issued (wear accounting)
+
+    new(bus, addr: int = 0x50, size: int = 32768, pageSize: int = 64, addrBytes: int = 2) {
+        this.bus = bus
+        this.addr = addr
+        this.size = size
+        this.pageSize = pageSize
+        this.addrBytes = addrBytes
+    }
+
+    // The I2C address and the word-address bytes for a memory address.
+    target(mem: int): list {
+        if this.addrBytes == 2 { return [this.addr, [(mem / 256) % 256, mem % 256]] }
+        // One address byte: the upper bits select a 256-byte block through
+        // the low bits of the device address.
+        return [this.addr + mem / 256, [mem % 256]]
+    }
+
+    check(mem: int, n: int) {
+        if mem < 0 || n < 0 || mem + n > this.size {
+            return error("eeprom: range " + str(mem) + ".." + str(mem + n) + " is outside the " + str(this.size) + " bytes")
+        }
+        return nil
+    }
+
+    // Reads `n` bytes starting at `mem`.
+    read(mem: int, n: int) {
+        const bad = this.check(mem, n)
+        if bad != nil { return nil, bad }
+        const out = bytes(0)
+        let at = mem
+        let left = n
+        while left > 0 {
+            let chunk = left
+            if this.readChunk > 0 && chunk > this.readChunk { chunk = this.readChunk }
+            if this.addrBytes == 1 {
+                // A sequential read does not cross a block (another device address).
+                const room = 256 - at % 256
+                if chunk > room { chunk = room }
+            }
+            const t = this.target(at)
+            const part = this.bus.writeRead(t[0], t[1], chunk)?
+            out.append(part)
+            at += chunk
+            left -= chunk
+        }
+        return out, nil
+    }
+
+    // Writes data (a list, buffer or str) starting at `mem`, page by page.
+    write(mem: int, data) {
+        const b = toBytes(data)
+        const bad = this.check(mem, len(b))
+        if bad != nil { return nil, bad }
+        let at = mem
+        let i = 0
+        while i < len(b) {
+            let chunk = this.pageSize - at % this.pageSize
+            if chunk > len(b) - i { chunk = len(b) - i }
+            if this.maxChunk > 0 && chunk > this.maxChunk { chunk = this.maxChunk }
+            const t = this.target(at)
+            this.bus.write(t[0], t[1].concat(b.slice(i, i + chunk)))?
+            this.pageWrites += 1
+            delayMs(this.writeCycleMs)
+            at += chunk
+            i += chunk
+        }
+        return nil
+    }
+
+    // Like `write`, but only the pages whose content differs are written
+    // (EEPROM cells wear out: about a million cycles). Returns the number
+    // of bytes that were different.
+    update(mem: int, data) {
+        const b = toBytes(data)
+        const old = this.read(mem, len(b))?
+        let changed = 0
+        let at = mem
+        let i = 0
+        while i < len(b) {
+            let chunk = this.pageSize - at % this.pageSize
+            if chunk > len(b) - i { chunk = len(b) - i }
+            let diff = 0
+            for k in 0..chunk {
+                if old[i + k] != b[i + k] { diff += 1 }
+            }
+            if diff > 0 {
+                this.write(at, b.slice(i, i + chunk))?
+                changed += diff
+            }
+            at += chunk
+            i += chunk
+        }
+        return changed, nil
+    }
+
+    // Fills `n` bytes from `mem` with `value` (0xFF = erased).
+    fill(value: int, mem: int = 0, n = nil) {
+        const count = n ?? this.size - mem
+        const bad = this.check(mem, count)
+        if bad != nil { return nil, bad }
+        let at = mem
+        let left = count
+        while left > 0 {
+            let chunk = this.pageSize - at % this.pageSize
+            if chunk > left { chunk = left }
+            let page = []
+            for k in 0..chunk { page.push(value) }
+            this.write(at, page)?
+            at += chunk
+            left -= chunk
+        }
+        return nil
+    }
+
+    // ----- typed values, little-endian -----
+
+    readU8(mem: int) {
+        const b = this.read(mem, 1)?
+        return b[0], nil
+    }
+
+    writeU8(mem: int, v: int) { return this.write(mem, [v % 256]) }
+
+    readU16(mem: int) {
+        const b = this.read(mem, 2)?
+        return b.readU16(0), nil
+    }
+
+    writeU16(mem: int, v: int) {
+        const b = bytes(2)
+        b.writeU16(0, v)
+        return this.write(mem, b)
+    }
+
+    readU32(mem: int) {
+        const b = this.read(mem, 4)?
+        return b.readU32(0), nil
+    }
+
+    writeU32(mem: int, v: int) {
+        const b = bytes(4)
+        b.writeU32(0, v)
+        return this.write(mem, b)
+    }
+
+    readI32(mem: int) {
+        const b = this.read(mem, 4)?
+        return b.readI32(0), nil
+    }
+
+    writeI32(mem: int, v: int) {
+        const b = bytes(4)
+        b.writeI32(0, v)
+        return this.write(mem, b)
+    }
+
+    // 4-byte IEEE 754 float, as Arduino's EEPROM.put(float) stores it.
+    readF32(mem: int) {
+        const b = this.read(mem, 4)?
+        return b.readF32(0), nil
+    }
+
+    writeF32(mem: int, v) {
+        const b = bytes(4)
+        b.writeF32(0, float(v))
+        return this.write(mem, b)
+    }
+
+    readF64(mem: int) {
+        const b = this.read(mem, 8)?
+        return b.readF64(0), nil
+    }
+
+    writeF64(mem: int, v) {
+        const b = bytes(8)
+        b.writeF64(0, float(v))
+        return this.write(mem, b)
+    }
+
+    // A string as a 16-bit length followed by its UTF-8 bytes; returns the
+    // number of bytes used.
+    writeString(mem: int, s: str) {
+        const body = bytes(s)
+        if len(body) > 65535 { return nil, error("eeprom: string too long") }
+        const b = bytes(2)
+        b.writeU16(0, len(body))
+        b.append(body)
+        this.write(mem, b)?
+        return len(b), nil
+    }
+
+    readString(mem: int) {
+        const n = this.readU16(mem)?
+        if n == 0xFFFF { return nil, error("eeprom: no string at " + str(mem) + " (erased memory)") }
+        const body = this.read(mem + 2, n)?
+        return body.text(), nil
+    }
+}
+
+// 24LC256 / AT24C256: 32 KiB, 64-byte pages.
+export fn at24c256(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 32768, 64, 2) }
+
+// 24LC512: 64 KiB, 128-byte pages.
+export fn at24c512(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 65536, 128, 2) }
+
+// 24LC64: 8 KiB, 32-byte pages.
+export fn at24c64(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 8192, 32, 2) }
+
+// AT24C32: 4 KiB, 32-byte pages (the EEPROM of DS3231 "ZS-042" modules, at 0x57).
+export fn at24c32(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 4096, 32, 2) }
+
+// 24LC16: 2 KiB in 8 blocks (device addresses addr..addr+7), 16-byte pages.
+export fn at24c16(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 2048, 16, 1) }
+
+// 24LC02: 256 bytes, 8-byte pages, one address byte.
+export fn at24c02(bus, addr: int = 0x50) { return new Eeprom(bus, addr, 256, 8, 1) }

@@ -1,0 +1,140 @@
+// robotics/sensors/dht — DHT11 / DHT22 (AM2302, AM2301, DHT21) humidity and
+// temperature sensors: frame decoding.
+//
+// The DHT single-wire protocol encodes each bit in the length of a high
+// pulse (~27 us = 0, ~70 us = 1). A host program cannot bit-bang
+// microsecond timing through an interpreter, so this module does not talk
+// to a pin: it decodes what a capable front end captured — the 5 data bytes
+// (e.g. from a microcontroller bridge) or the list of pulse widths (e.g.
+// from a logic capture or a kernel driver) — and verifies the checksum.
+//
+//   import { decodeBytes, decodePulses, dewPoint } from "robotics/sensors/dht"
+//   const m = decodeBytes([0x02, 0x8C, 0x01, 0x5F, 0xEE], "dht22")?
+//   print(m.humidity, m.temperature)          // 65.2 35.1
+//   const m2 = decodePulses(highWidthsUs, "dht22")?
+
+import math from "fogu:math"
+import { toBytes } from "../core/bus.fg"
+import { ln } from "../math/trig.fg"
+
+// { humidity (% RH), temperature (C) } from the 5 bytes of a frame;
+// `model` is "dht22" (also AM2302/AM2301/DHT21) or "dht11".
+export fn decodeBytes(data, model: str = "dht22") {
+    const b = toBytes(data)
+    if len(b) != 5 { return nil, error("dht: a frame has 5 bytes, got " + str(len(b))) }
+    if (b[0] + b[1] + b[2] + b[3]) % 256 != b[4] { return nil, error("dht: checksum mismatch") }
+    if model == "dht11" {
+        let t = b[2] + (b[3] % 16) * 0.1
+        if b[3] >= 128 { t = -t }
+        return { humidity: b[0] + b[1] * 0.1, temperature: t }, nil
+    }
+    if model != "dht22" { return nil, error("dht: unknown model " + model) }
+    let t = ((b[2] % 128) * 256 + b[3]) / 10.0
+    if b[2] >= 128 { t = -t }
+    return { humidity: (b[0] * 256 + b[1]) / 10.0, temperature: t }, nil
+}
+
+// The 5 frame bytes from 40 bits (most significant bit first).
+fn packBits(bits: list): list {
+    let out = []
+    for i in 0..5 {
+        let v = 0
+        for k in 0..8 { v = v * 2 + bits[i * 8 + k] }
+        out.push(v)
+    }
+    return out
+}
+
+// The 5 frame bytes from the widths in microseconds of the high pulses: one
+// per data bit. Longer captures are accepted (the sensor's 80 us response
+// pulse comes first): the last 40 pulses are used.
+export fn pulsesToBytes(highUs: list, thresholdUs: int = 50) {
+    if len(highUs) < 40 { return nil, error("dht: need 40 pulses, got " + str(len(highUs))) }
+    const p = highUs.slice(len(highUs) - 40)
+    let bits = []
+    for w in p {
+        if w > thresholdUs {
+            bits.push(1)
+        } else {
+            bits.push(0)
+        }
+    }
+    return packBits(bits), nil
+}
+
+// The 5 frame bytes from alternating [low, high, low, high, ...] durations of
+// the 40 data bits (80 values, any unit): a bit is 1 when its high phase is
+// longer than the ~50 us low phase before it. This needs no absolute timing.
+export fn edgesToBytes(durations: list) {
+    if len(durations) < 80 { return nil, error("dht: need 80 durations, got " + str(len(durations))) }
+    const d = durations.slice(len(durations) - 80)
+    let bits = []
+    for i in 0..40 {
+        if d[i * 2 + 1] > d[i * 2] {
+            bits.push(1)
+        } else {
+            bits.push(0)
+        }
+    }
+    return packBits(bits), nil
+}
+
+// { humidity, temperature } from high-pulse widths (see `pulsesToBytes`).
+export fn decodePulses(highUs: list, model: str = "dht22", thresholdUs: int = 50) {
+    const b = pulsesToBytes(highUs, thresholdUs)?
+    return decodeBytes(b, model)
+}
+
+// Dew point in C (Magnus formula, valid -45..60 C).
+export fn dewPoint(tempC, humidity): float {
+    const t = float(tempC)
+    const g = ln(float(humidity) / 100.0) + 17.62 * t / (243.12 + t)
+    return 243.12 * g / (17.62 - g)
+}
+
+// Heat index ("feels like") in C: the NOAA / Rothfusz regression with
+// Steadman's simple formula below 26 C and the low/high humidity adjustments.
+export fn heatIndex(tempC, humidity): float {
+    const T = float(tempC) * 1.8 + 32.0
+    const RH = float(humidity)
+    let hi = 0.5 * (T + 61.0 + (T - 68.0) * 1.2 + RH * 0.094)
+    if hi > 79.0 {
+        hi = -42.379 + 2.04901523 * T + 10.14333127 * RH - 0.22475541 * T * RH - 0.00683783 * T * T - 0.05481717 * RH * RH + 0.00122874 * T * T * RH + 0.00085282 * T * RH * RH - 0.00000199 * T * T * RH * RH
+        if RH < 13.0 && T >= 80.0 && T <= 112.0 {
+            hi -= (13.0 - RH) * 0.25 * math.sqrt((17.0 - math.abs(T - 95.0)) / 17.0)
+        } else if RH > 85.0 && T >= 80.0 && T <= 87.0 {
+            hi += (RH - 85.0) * 0.1 * ((87.0 - T) * 0.2)
+        }
+    }
+    return (hi - 32.0) / 1.8
+}
+
+// A sensor behind a capture function: `capture()` returns the 5 frame bytes
+// (or `bytes, error`), for instance from a microcontroller that does the
+// timing. Enforces the minimum sampling period (2 s for DHT22, 1 s for DHT11)
+// by returning the cached reading in between; `nowMs` is the caller's clock.
+export struct DHT {
+    capture = nil
+    model = "dht22"
+    last = nil
+    lastMs = -100000
+
+    new(capture, model: str = "dht22") {
+        this.capture = capture
+        this.model = model
+    }
+
+    minIntervalMs(): int {
+        if this.model == "dht11" { return 1000 }
+        return 2000
+    }
+
+    read(nowMs: int) {
+        if this.last != nil && nowMs - this.lastMs < this.minIntervalMs() { return this.last, nil }
+        const frame = this.capture()?
+        const m = decodeBytes(frame, this.model)?
+        this.last = m
+        this.lastMs = nowMs
+        return m, nil
+    }
+}

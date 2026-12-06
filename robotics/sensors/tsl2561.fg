@@ -1,0 +1,119 @@
+// robotics/sensors/tsl2561 — TAOS/ams TSL2561 light-to-digital converter
+// (I2C 0x39 with ADDR floating, 0x29 low, 0x49 high).
+//
+// Two photodiodes: channel 0 (visible + IR) and channel 1 (IR). Lux follows
+// the empirical formulas of the datasheet for the T/FN/CL packages (or the CS
+// package with `package = "CS"`), after scaling the counts to 402 ms and 16x.
+//
+//   import { TSL2561 } from "robotics/sensors/tsl2561"
+//   let s = new TSL2561(bus)
+//   s.begin()?
+//   s.configure(2, false)?                  // 402 ms, gain 1x
+//   const m = s.read()?                     // { broadband, ir, lux, saturated }
+
+import { I2CDevice } from "../core/bus.fg"
+import { hex } from "../core/bits.fg"
+
+export const CMD = 0x80
+export const CMD_WORD = 0xA0
+export const REG_CONTROL = 0x00
+export const REG_TIMING = 0x01
+export const REG_ID = 0x0A
+export const REG_DATA0 = 0x0C
+export const REG_DATA1 = 0x0E
+
+export const INTEG_13MS = 0
+export const INTEG_101MS = 1
+export const INTEG_402MS = 2
+
+const INTEG_MS = [14, 102, 403]
+const INTEG_SCALE = [402.0 / 13.7, 402.0 / 101.0, 1.0]
+const SATURATION = [5047, 37177, 65535]
+
+// Lux from raw counts taken with integration code `integ` (0..2) and
+// gain 16x (`gain16`) or 1x.
+export fn calculateLux(ch0: int, ch1: int, integ: int = 2, gain16: bool = false, package: str = "T"): float {
+    let scale = INTEG_SCALE[integ]
+    if !gain16 { scale = scale * 16.0 }
+    const c0 = ch0 * scale
+    const c1 = ch1 * scale
+    if c0 == 0.0 { return 0.0 }
+    const r = c1 / c0
+    let lux = 0.0
+    if package == "CS" {
+        if r <= 0.52 {
+            lux = 0.0315 * c0 - 0.0593 * c0 * r ** 1.4
+        } else if r <= 0.65 {
+            lux = 0.0229 * c0 - 0.0291 * c1
+        } else if r <= 0.80 {
+            lux = 0.0157 * c0 - 0.0180 * c1
+        } else if r <= 1.30 {
+            lux = 0.00338 * c0 - 0.00260 * c1
+        }
+    } else {
+        if r <= 0.50 {
+            lux = 0.0304 * c0 - 0.062 * c0 * r ** 1.4
+        } else if r <= 0.61 {
+            lux = 0.0224 * c0 - 0.031 * c1
+        } else if r <= 0.80 {
+            lux = 0.0128 * c0 - 0.0153 * c1
+        } else if r <= 1.30 {
+            lux = 0.00146 * c0 - 0.00112 * c1
+        }
+    }
+    if lux < 0.0 { return 0.0 }
+    return lux
+}
+
+export struct TSL2561 {
+    dev = nil
+    integ = 2
+    gain16 = false
+    package = "T"
+
+    new(bus, addr: int = 0x39) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Powers the chip on and checks that it answers; returns the id register.
+    begin() {
+        this.powerOn()?
+        const ctl = this.dev.readU8(CMD + REG_CONTROL)?
+        if ctl % 4 != 3 { return nil, error("tsl2561: device did not power on (control 0x" + hex(ctl) + ")") }
+        const id = this.dev.readU8(CMD + REG_ID)?
+        this.configure(this.integ, this.gain16)?
+        return id, nil
+    }
+
+    powerOn() { return this.dev.writeU8(CMD + REG_CONTROL, 0x03) }
+    powerOff() { return this.dev.writeU8(CMD + REG_CONTROL, 0x00) }
+
+    // Integration time code (INTEG_13MS / INTEG_101MS / INTEG_402MS) and gain.
+    configure(integ: int, gain16: bool) {
+        this.integ = integ
+        this.gain16 = gain16
+        let v = integ
+        if gain16 { v += 16 }
+        return this.dev.writeU8(CMD + REG_TIMING, v)
+    }
+
+    // [channel 0, channel 1] raw counts of the latest integration cycle.
+    readRaw() {
+        const a = this.dev.readReg(CMD_WORD + REG_DATA0, 2)?
+        const b = this.dev.readReg(CMD_WORD + REG_DATA1, 2)?
+        return [a.readU16(0), b.readU16(0)], nil
+    }
+
+    // Waits one integration period, then { broadband, ir, lux, saturated }.
+    read() {
+        this.dev.delay(INTEG_MS[this.integ])
+        const raw = this.readRaw()?
+        const limit = SATURATION[this.integ]
+        return {
+            broadband: raw[0],
+            ir: raw[1],
+            lux: calculateLux(raw[0], raw[1], this.integ, this.gain16, this.package),
+            saturated: raw[0] >= limit || raw[1] >= limit
+        }, nil
+    }
+}

@@ -1,0 +1,23 @@
+// 02 — Talk to a serial port without any hardware: serial.pair() gives two
+// connected virtual ports (Unix pseudo-terminals). Whatever one writes, the
+// other reads — handy for learning the API and for tests. Not on Windows.
+import serial from "hardware/serial"
+
+const [a, b] = serial.pair()?
+print("virtual port:", b.name)
+
+a.write("hello\r\n")?                 // a str, a buffer or a list of byte ints
+print(b.readLine(1s)?)                // one line, without the line ending
+
+const frame: list<u8> = [0x01, 0x02, 0xFF]   // a typed list: one byte per element, 0..255 only
+a.write(frame)?
+print(b.read(16, 200ms)?)             // raw bytes: whatever arrived in 200 ms
+
+a.write("temp=21.5;")?
+print(b.readUntil(";", 1s)?.text())   // up to and including the delimiter
+
+const [_line, err] = b.readLine(100ms) // nothing more was sent
+print("timeout is an error value:", err)
+
+a.close()
+b.close()

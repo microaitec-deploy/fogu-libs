@@ -1,0 +1,36 @@
+// 08 — Process a folder: count the faces in every image, report files that fail.
+import face from "face"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+// `?` inside a helper turns any failure into an error value for the caller
+fn countFaces(file) {
+    const faces = face.detect(file)?
+    return len(faces), nil
+}
+
+fn scan(dir) {
+    let total = 0
+    for name in fs.list(dir)? {
+        const file = path.join(dir, name)
+        if fs.isDir(file) {
+            continue
+        }
+        const [n, err] = countFaces(file)
+        if err != nil {
+            print(`  ${name}: skipped (${err.message})`)
+            continue
+        }
+        print(`  ${name}: ${n}`)
+        total += n
+    }
+    return total, nil
+}
+
+fs.writeText("data/notes.txt", "not an image")?     // a file that is not a photo
+print("data/")
+const top = scan("data")?
+print("data/known/")
+const known = scan("data/known")?
+print("total faces:", top + known)
+fs.remove("data/notes.txt")?

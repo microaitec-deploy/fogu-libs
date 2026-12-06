@@ -1,0 +1,89 @@
+# config 0xC383: start, A0 against GND, ±4.096 V, single shot, 128 SPS, comparator off
+# result 0x4000 = 16384: half of 4.096 V = 2048 mV
+begin true
+a0 true 16384 2048 2048000
+gain true false
+# config 0xE183: A2, ±6.144 V. Result 0xFC18 = -1000 counts of 187.5 µV = -187.5 mV
+a2 true -1000 -187 -187500
+# config 0x8B83: A0 - A1, ±0.256 V. Result 100 counts of 7.8125 µV = 781.25 µV
+a0-a1 true true 100 1 781
+bad false false false false 100
+# configs 0xDB83, 0xFB83, 0x9B83, 0xAB83, 0xBB83: MUX 101, 111, 001, 010, 011 with PGA 101
+mux true true true true true
+# 32767 / 32768 of 6144, 4096; -2048; half of 1024, 512, 256
+mv 6144 4096 -2048 512 256 128
+# 187.5 µV (187), 8 * 187.5 = 1500, 32767 * 125 = 4095875, -32768 * 7.8125 = -256000, 16 * 7.8125 = 125
+uv 187 1500 4095875 -256000 125
+# half of 256 mV; 16 * 7.8125 µV; half of 6144 mV; 8 * 187.5 µV
+codes 128 125 3072 1500
+busy true false 100
+absent false false false
+done
+[i2c] W 0x48: 01
+[i2c] R 0x48: 85 83
+[i2c] W 0x48: 01 C3 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: C3 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 40 00
+[i2c] W 0x48: 01 E1 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: E1 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: FC 18
+[i2c] W 0x48: 01 8B 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: 8B 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x48: 01 DB 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: DB 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x48: 01 FB 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: FB 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x48: 01 9B 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: 9B 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x48: 01 AB 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: AB 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x48: 01 BB 83
+[i2c] W 0x48: 01
+[i2c] R 0x48: BB 83
+[i2c] W 0x48: 00
+[i2c] R 0x48: 00 64
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 05 83
+[i2c] W 0x4A: 01 C3 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] W 0x4A: 01
+[i2c] R 0x4A: 43 83
+[i2c] NACK 0x49
+[i2c] NACK 0x49
+[i2c] NACK 0x49

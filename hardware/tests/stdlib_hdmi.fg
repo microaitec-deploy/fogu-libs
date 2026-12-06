@@ -1,0 +1,9 @@
+// The fogu:hdmi example of stdlib.md, against the fake cec-client in fixtures/
+// (a TV "Living Room TV" at 0 and a soundbar at 5; tests/run.fg puts it on PATH).
+import hdmi from "../hdmi.fg"
+const cec = hdmi.open()?
+cec.on()?
+cec.activeSource()?
+print(cec.powerStatus("tv")?, cec.osdName("tv")?)
+print(cec.scan()?)
+cec.volumeUp()?

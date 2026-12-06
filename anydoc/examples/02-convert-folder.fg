@@ -1,0 +1,46 @@
+// 02 — convert every document in a folder to .md files, and keep going when
+// one of them fails.
+//
+//   fogu examples/02-convert-folder.fg [folder] [out-folder]
+//
+// Defaults: examples/data -> <temp>/anydoc-02 (removed at the end, so the
+// example leaves nothing behind). For a full command-line tool with
+// `--assets`, see examples/to-markdown.fg.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+// argument i, or `fallback` when it was not given
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const src = arg(0, "examples/data")
+const keep = len(Fogu.args) > 1
+const out = arg(1, path.join(fs.tempDir(), "anydoc-02"))
+fs.mkdir(out)?
+
+let ok = 0
+let failed = 0
+for name in fs.list(src)? {
+    const file = path.join(src, name)
+    if !fs.isFile(file) || !anydoc.supported(name) {
+        continue
+    }
+    const [md, err] = anydoc.convert(file)
+    if err != nil {
+        print(`FAIL ${name} [${err.cause.message}]`)
+        failed += 1
+        continue
+    }
+    fs.writeText(path.join(out, path.stem(name) + ".md"), md)?
+    print(`ok   ${name} -> ${path.stem(name)}.md (${len(md)} chars)`)
+    ok += 1
+}
+print(`${ok} converted, ${failed} failed`)
+if !keep {
+    fs.removeAll(out)?
+}

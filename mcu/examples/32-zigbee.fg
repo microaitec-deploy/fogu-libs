@@ -1,0 +1,58 @@
+
+// 32. Zigbee through a Digi XBee module on the board's spare UART (API mode,
+// ATAP 1), as a self-test: the firmware version (`skip` when no module
+// answers), the module's 64-bit address, its network id and node name, a
+// broadcast, then 5 s of listening — a second board with its XBee on the
+// same PAN answers every packet it hears. Prints `ok …` / `FAIL …` /
+// `skip …` lines and `done: N ok, M failed`.
+//
+// Wiring: XBee DOUT → the board's RX, DIN → TX (3.3 V levels; the Uno's
+// 5 V TX needs a divider), 3.3 V (the XBee draws up to 250 mA on
+// transmit), GND. UART pins per board: README "UART beyond the console".
+// Set the module to API mode once (XCTU: AP = 1) — `at("AP")` reads it.
+//
+//   fogu mcu run examples/32-zigbee.fg --board esp32c3-supermini --port COM7 --seconds 12
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const xbee = mcu.zigbee.xbee({ baud: 9600 })
+
+const vr = xbee.at("VR")
+if vr.len() == 0 {
+    print("skip xbee (no answer to ATVR: wired, powered, 9600 baud, API mode?)")
+} else {
+    check(`firmware version ${vr}`, vr.len() >= 2)
+    const addr = xbee.address()
+    check(`address ${addr}`, addr.len() == 16)
+    print(`  PAN id ${xbee.at("ID")}, node "${xbee.at("NI").text()}", API mode ${xbee.at("AP")}`)
+    check("broadcast sent", xbee.broadcast("ping from fogu"))
+    print("listening 5 s…")
+    const t0 = mcu.millis()
+    let got = 0
+    while mcu.elapsed(t0) < 5000 {
+        const p = xbee.receive(500ms)
+        if p.len() > 0 {
+            got += 1
+            print(`  got "${p.text()}" from ${xbee.from()}`)
+            xbee.reply("pong from fogu")
+        }
+    }
+    if got == 0 {
+        print("skip receive (no packet in 5 s: run this on a second board too)")
+    } else {
+        check(`received ${got} packet(s)`, true)
+    }
+}
+print(`done: ${passed} ok, ${failed} failed`)

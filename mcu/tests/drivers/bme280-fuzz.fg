@@ -1,0 +1,103 @@
+// Driver test: the BME280 conversion must never stop the program with an
+// integer overflow, whatever the calibration and the raw values are. 6000
+// rounds of pseudo-random calibrations (pressure coefficients inside the
+// limits loadCalibration accepts, often exactly on them; everything else over
+// its whole range, often at its extremes) and raw values. An overflow would
+// print "[fogu] runtime error at mcu/drivers/bme280.fg:LINE" instead of the
+// last line. Pico only: the emulated Uno would need minutes.
+// boards: pico
+// emulator: 120 s
+import mcu from "mcu"
+import bme280 from "mcu/drivers/bme280"
+
+let seed = 0x2545F491
+
+// xorshift32 (shifts and xor cannot overflow)
+fn next(): int {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ ((seed >> 17) & 0x7FFF)
+    seed = seed ^ (seed << 5)
+    return seed
+}
+
+// a value in -limit..limit; half of the time one of the two ends
+fn within(limit: int): int {
+    const r = next()
+    const k = (r >> 8) & 3
+    if k == 0 {
+        return limit
+    }
+    if k == 1 {
+        return -limit
+    }
+    return ((r >> 10) & 0xFFFF) % (2 * limit + 1) - limit
+}
+
+// a 16-bit pattern: often 0, 0x7FFF, 0x8000 or 0xFFFF
+fn word(): int {
+    const r = next()
+    const k = (r >> 7) & 7
+    if k == 0 {
+        return 0
+    }
+    if k == 1 {
+        return 0x7FFF
+    }
+    if k == 2 {
+        return 0x8000
+    }
+    if k == 3 {
+        return 0xFFFF
+    }
+    return (r >> 12) & 0xFFFF
+}
+
+fn raw(bits: int): int {
+    const r = next()
+    const k = (r >> 9) & 3
+    if k == 0 {
+        return 0
+    }
+    if k == 1 {
+        return (1 << bits) - 1
+    }
+    return (r >> 11) & ((1 << bits) - 1)
+}
+
+let tp = mcu.bytes(24)
+let hum = mcu.bytes(7)
+
+fn put(i: int, v: int) {
+    tp[i * 2] = v & 0xFF
+    tp[i * 2 + 1] = (v >> 8) & 0xFF
+}
+
+let accepted = 0
+let converted = 0
+for round in 0..6000 {
+    for i in 0..12 {
+        put(i, word())
+    }
+    // dig_P1 at least 1, dig_P2, P3, P5, P6 inside their limits
+    if tp[6] == 0 && tp[7] == 0 {
+        tp[6] = 1
+    }
+    put(4, within(20000))
+    put(5, within(16000))
+    put(7, within(6452))
+    put(8, within(2541))
+    for i in 0..7 {
+        hum[i] = word() & 0xFF
+    }
+    if bme280.loadCalibration(tp, word() & 0xFF, hum) {
+        accepted += 1
+        for k in 0..4 {
+            if bme280.compensate(raw(20), raw(20), raw(16)) {
+                converted += 1
+            }
+        }
+    }
+}
+print("rounds accepted", accepted == 6000, "some converted", converted > 100)
+print("finished without an overflow")
+print("done")

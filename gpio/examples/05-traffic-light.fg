@@ -1,0 +1,80 @@
+// 05 — A traffic light with a pedestrian button.
+//
+// Wiring (each LED through 330 Ω to GND): red GPIO17 (pin 11), yellow
+// GPIO27 (pin 13), green GPIO22 (pin 15); button between GPIO23 (pin 16)
+// and GND. A press shortens the green phase.
+//
+//   fogu examples/05-traffic-light.fg [cycles]          on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/05-traffic-light.fg  simulated (one press)
+import gpio from "gpio"
+import time from "fogu:time"
+
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const cycles = int(arg(0, "2"))
+let scale = 1.0
+if gpio.isMock() {
+    scale = 0.05   // run 20x faster when simulated
+}
+const red = gpio.output(17)?
+const yellow = gpio.output(27)?
+const green = gpio.output(22)?
+const button = gpio.input(23, { pull: "up" })?
+let requested = false
+button.on("falling", fn(e) {
+    if !requested {
+        print("  pedestrian button pressed")
+    }
+    requested = true
+}, { debounce: 30ms })?
+
+fn show(r, y, g) {
+    red.write(r)
+    yellow.write(y)
+    green.write(g)
+}
+
+fn wait(seconds) {
+    // green waits in small steps so a button press can cut it short
+    const until = clock() + seconds * scale
+    while clock() < until {
+        if requested {
+            return
+        }
+        time.delay(10ms)
+    }
+}
+
+if gpio.isMock() {
+    fg fn() {
+        time.delay(150ms)
+        gpio.mockSet(23, 0)
+        time.delay(50ms)
+        gpio.mockSet(23, 1)
+    }()
+}
+
+for c in 0..cycles {
+    print(`cycle ${c + 1}`)
+    print("  green")
+    show(0, 0, 1)
+    requested = false
+    wait(8.0)
+    time.delay(int(1000.0 * scale) * 1ms)
+    print("  yellow")
+    show(0, 1, 0)
+    time.delay(int(2000.0 * scale) * 1ms)
+    print("  red (pedestrians walk)")
+    show(1, 0, 0)
+    time.delay(int(5000.0 * scale) * 1ms)
+    print("  red + yellow")
+    show(1, 1, 0)
+    time.delay(int(1000.0 * scale) * 1ms)
+}
+show(0, 0, 0)
+gpio.closeAll()

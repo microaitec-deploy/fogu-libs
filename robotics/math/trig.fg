@@ -1,0 +1,157 @@
+// robotics/math/trig — elementary functions in pure Fogu.
+//
+// `fogu:math` only offers abs/sqrt/pow/floor/ceil, so the trigonometric,
+// exponential and logarithmic functions the filters, kinematics and sensor
+// conversions need live here. Accuracy is about 1e-14 over the usual ranges.
+//
+//   import { sin, cos, atan2, PI } from "robotics/math/trig"
+//   const heading = atan2(my, mx) * 180.0 / PI
+
+import math from "fogu:math"
+
+export const PI = 3.141592653589793
+export const TAU = 6.283185307179586
+export const HALF_PI = 1.5707963267948966
+export const E = 2.718281828459045
+export const LN2 = 0.6931471805599453
+export const LN10 = 2.302585092994046
+export const DEG = 0.017453292519943295       // radians per degree
+export const RAD = 57.29577951308232          // degrees per radian
+
+// Polynomials on [-pi/4, pi/4].
+fn sinKernel(x: float): float {
+    const x2 = x * x
+    return x * (1.0 + x2 * (-1.0 / 6 + x2 * (1.0 / 120 + x2 * (-1.0 / 5040 + x2 * (1.0 / 362880 + x2 * (-1.0 / 39916800 + x2 * (1.0 / 6227020800 + x2 * (-1.0 / 1307674368000))))))))
+}
+
+fn cosKernel(x: float): float {
+    const x2 = x * x
+    return 1.0 + x2 * (-0.5 + x2 * (1.0 / 24 + x2 * (-1.0 / 720 + x2 * (1.0 / 40320 + x2 * (-1.0 / 3628800 + x2 * (1.0 / 479001600 + x2 * (-1.0 / 87178291200 + x2 * (1.0 / 20922789888000))))))))
+}
+
+// Sine and cosine of `x` (radians) from one range reduction; `which` 0 = sin, 1 = cos.
+fn sincos(x: float, which: int): float {
+    // x = q * pi/2 + r, |r| <= pi/4
+    const q = math.floor(x / HALF_PI + 0.5)
+    const r = (x - q * 1.5707963267341256) - q * 6.077100506506192e-11
+    let quad = (q + which) % 4
+    if quad < 0 { quad += 4 }
+    if quad == 0 { return sinKernel(r) }
+    if quad == 1 { return cosKernel(r) }
+    if quad == 2 { return -sinKernel(r) }
+    return -cosKernel(r)
+}
+
+export fn sin(x): float { return sincos(float(x), 0) }
+export fn cos(x): float { return sincos(float(x), 1) }
+export fn tan(x): float { return sin(x) / cos(x) }
+
+// Arc tangent, result in (-pi/2, pi/2).
+export fn atan(v): float {
+    let x = float(v)
+    let neg = false
+    if x < 0.0 {
+        x = -x
+        neg = true
+    }
+    let inv = false
+    if x > 1.0 {
+        x = 1.0 / x
+        inv = true
+    }
+    // Three half-angle reductions: atan(x) = 2 atan(x / (1 + sqrt(1 + x^2))).
+    for i in 0..3 { x = x / (1.0 + math.sqrt(1.0 + x * x)) }
+    const x2 = x * x
+    let sum = 0.0
+    let k = 23
+    while k >= 1 {
+        sum = 1.0 / k - x2 * sum
+        k -= 2
+    }
+    let r = 8.0 * x * sum
+    if inv { r = HALF_PI - r }
+    if neg { return -r }
+    return r
+}
+
+// Angle of the point (x, y), result in (-pi, pi].
+export fn atan2(yv, xv): float {
+    const y = float(yv)
+    const x = float(xv)
+    if x > 0.0 { return atan(y / x) }
+    if x < 0.0 {
+        if y >= 0.0 { return atan(y / x) + PI }
+        return atan(y / x) - PI
+    }
+    if y > 0.0 { return HALF_PI }
+    if y < 0.0 { return -HALF_PI }
+    return 0.0
+}
+
+// Arc sine; the argument is clamped to [-1, 1].
+export fn asin(v): float {
+    let x = float(v)
+    if x >= 1.0 { return HALF_PI }
+    if x <= -1.0 { return -HALF_PI }
+    return atan2(x, math.sqrt(1.0 - x * x))
+}
+
+export fn acos(v): float { return HALF_PI - asin(v) }
+
+// e ** x.
+export fn exp(v): float {
+    const x = float(v)
+    if x > 709.0 { return 1.0e308 * 10.0 }
+    if x < -745.0 { return 0.0 }
+    const k = math.floor(x / LN2 + 0.5)
+    const r = x - k * LN2
+    let term = 1.0
+    let sum = 1.0
+    for i in 1..18 {
+        term = term * r / i
+        sum += term
+    }
+    return sum * 2.0 ** k
+}
+
+// Natural logarithm (x > 0).
+export fn ln(v): float {
+    let x = float(v)
+    if x <= 0.0 { panic("ln: argument must be positive") }
+    let k = 0
+    while x > 1.4142135623730951 {
+        x = x / 2.0
+        k += 1
+    }
+    while x < 0.7071067811865476 {
+        x = x * 2.0
+        k -= 1
+    }
+    const z = (x - 1.0) / (x + 1.0)
+    const z2 = z * z
+    let sum = 0.0
+    let n = 27
+    while n >= 1 {
+        sum = 1.0 / n + z2 * sum
+        n -= 2
+    }
+    return 2.0 * z * sum + k * LN2
+}
+
+export fn log10(x): float { return ln(x) / LN10 }
+export fn log2(x): float { return ln(x) / LN2 }
+
+// x ** y for floats (also fractional and negative exponents).
+export fn pow(x, y): float { return float(x) ** float(y) }
+
+export fn hypot(x, y): float { return math.sqrt(float(x) * x + float(y) * y) }
+
+export fn sinh(x): float { return (exp(x) - exp(-float(x))) / 2.0 }
+export fn cosh(x): float { return (exp(x) + exp(-float(x))) / 2.0 }
+export fn tanh(x): float {
+    const a = exp(2.0 * x)
+    return (a - 1.0) / (a + 1.0)
+}
+
+export fn radians(deg): float { return float(deg) * DEG }
+export fn degrees(rad): float { return float(rad) * RAD }

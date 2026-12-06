@@ -1,0 +1,22 @@
+// 75 - A 16 x 2 character LCD (HD44780) wired straight to six pins, 4-bit
+// bus: the wiring of the Arduino LiquidCrystal examples.
+// Wiring (Uno): LCD RS -> D12, E -> D11, D4 -> D5, D5 -> D4, D6 -> D3,
+// D7 -> D2; R/W -> GND; VSS -> GND, VDD -> 5 V; V0 -> the middle of a 10 kOhm
+// trimmer between 5 V and GND (turn it until the characters show); the
+// backlight A -> 5 V through 220 Ohm (unless the module has its own), K -> GND.
+// Other boards: only the pin names change; their 3.3 V levels are high
+// enough for the display at 5 V.
+// Nothing comes back from the display (R/W on GND), so a wrong wire shows
+// as an empty or garbled display, not as an error.
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hd44780 from "mcu/drivers/hd44780"
+
+//            RS                E                 D4               D5               D6               D7
+hd44780.begin(mcu.pin("D12"), mcu.pin("D11"), mcu.pin("D5"), mcu.pin("D4"), mcu.pin("D3"), mcu.pin("D2"), 16, 2)
+hd44780.text(0, 0, "Fogu on the chip")
+
+loop {
+    hd44780.text(0, 1, `up ${mcu.millis() / 1000} s   `)
+    mcu.delay(1s)
+}

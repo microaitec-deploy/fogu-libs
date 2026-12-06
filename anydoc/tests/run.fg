@@ -1,0 +1,50 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out and compares the
+// output, then the fogu:test suite (*.test.fg).
+//
+//   fogu tests/run.fg            (from libs/anydoc; runs the files with the same fogu, FOGU_BIN picks another)
+//
+// The documents come from tests/fixtures (tiny files written by
+// fixtures/make_fixtures.py); the native library must be built first
+// (`cargo build --release` in native/, or a prebuilt one in native/lib/).
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+let failed = 0
+let passed = 0
+for name in fs.list(dir)? {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    const src = path.join(dir, stem + ".fg")
+    if !fs.exists(src) {
+        continue
+    }
+    const r = process.run(bin, [stem + ".fg"], { cwd: dir })?
+    const want = fs.readText(path.join(dir, name))?.replace("\r\n", "\n")
+    if r.stdout.replace("\r\n", "\n") == want {
+        passed += 1
+        print("ok  ", stem)
+    } else {
+        failed += 1
+        print("FAIL", stem)
+        print(r.stdout + r.stderr)
+    }
+}
+// the fogu:test suite
+const t = process.run(bin, ["test", "anydoc.test.fg"], { cwd: dir })?
+if t.code == 0 {
+    passed += 1
+    print("ok   anydoc.test.fg")
+} else {
+    failed += 1
+    print("FAIL anydoc.test.fg")
+    print(t.stdout + t.stderr)
+}
+print(`${passed} passed, ${failed} failed`)
+if failed > 0 {
+    Fogu.exit(1)
+}

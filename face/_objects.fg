@@ -1,0 +1,125 @@
+// _objects.fg — the FaceDb wrapper struct, the JSON encoding of arguments
+// (images included) and the decoding of results. Every call sends one
+// request to the native library (see _native.fg) and wraps the answer.
+
+import json from "fogu:json"
+import image from "fogu:image"
+import native from "./_native.fg"
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+// Images travel as a path (read by the library) or as encoded bytes:
+//   str              → a path, as is
+//   buffer           → {"$b64": "<base64 of the file bytes>"} (PNG, JPEG, WebP, …)
+//   fogu:image Image → {"$b64": "<base64 of its PNG>"} (lossless, keeps every pixel)
+// Base64 inside the JSON request is the fastest way through fogu:ffi: the
+// conversions run in native code (`b.base64()`, `img.toBase64("png")`), while
+// filling an ffi Buffer would cost one Fogu call per byte.
+fn b64(text) {
+    return `{"$b64":"${text}"}`
+}
+
+fn enc(v) {
+    const t = typeof(v)
+    if t == "buffer" {
+        return b64(v.base64())
+    }
+    if t == "object" {
+        // a fogu:image Image (the only native object the functions take)
+        return b64(v.toBase64("png"))
+    }
+    if t == "struct" {
+        return `{"$h":${v._h}}`
+    }
+    return json.stringify(v)
+}
+
+// ---------- decoding (JSON → Fogu value) ----------
+
+fn wrap(v) {
+    if typeof(v) != "map" || !v.has("$h") {
+        return v
+    }
+    return match v["$t"] {
+        "facedb" => new FaceDb(v)
+        _ => v
+    }
+}
+
+// invoke(op, args) → value · error — one native operation.
+// Operational failures (missing file, no face found, model download…) come
+// back as `error` values; programming errors (wrong argument types…) stop the
+// program, as in the old module.
+export fn invoke(op, args) {
+    const encoded = args.map(enc).join(",")
+    const text = native.request(`{"op":"${op}","args":[${encoded}]}`)
+    const r = json.parse(text)
+    if r.has("err") {
+        return nil, error(r.err)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return wrap(r.ok)
+}
+
+// An encoded image result ({"$b64", "format", "width", "height"}) as a buffer.
+export fn toBuffer(r) {
+    return bytes(r["$b64"], "base64")
+}
+
+// An encoded image result as a fogu:image Image.
+export fn toImage(r) {
+    return image.decode(r["$b64"])
+}
+
+// ---------- FaceDb ----------
+
+// Named face embeddings, matched by cosine similarity. `size names threshold`
+// are fields (kept up to date by every call). Native memory: call `free()`
+// when done.
+struct FaceDb {
+    _h = 0
+    size = 0
+    names = nil
+    threshold = 0.0
+    new(m) {
+        this._h = m["$h"]
+        this._sync(m)
+    }
+    fn _sync(m) {
+        this.size = m.size
+        this.names = m.names
+        this.threshold = m.threshold
+    }
+    fn _m(name, xs) {
+        return invoke("db." + name, [this].concat(xs))
+    }
+    // add(name, image | path | buffer | embedding) → nil · error
+    fn add(...xs) {
+        this._sync(this._m("add", xs)?)
+        return nil
+    }
+    // identify(image | path | buffer | embedding) → { name, similarity } · nil · error
+    fn identify(...xs) { return this._m("identify", xs) }
+    // remove(name) → nil
+    fn remove(...xs) {
+        this._sync(this._m("remove", xs)?)
+        return nil
+    }
+    // save(path) → nil · error — the same JSON as the old module
+    fn save(...xs) { return this._m("save", xs) }
+    // load(path) → nil · error — replaces the people (and the threshold)
+    fn load(...xs) {
+        this._sync(this._m("load", xs)?)
+        return nil
+    }
+    fn toString() { return `<FaceDb size=${this.size} threshold=${this.threshold}>` }
+    fn handle() { return this._h }
+    fn free() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn close() { return this.free() }
+}

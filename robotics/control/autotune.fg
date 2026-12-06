@@ -1,0 +1,100 @@
+// robotics/control/autotune — relay (Åström–Hägglund) PID auto-tuning, as in the
+// Arduino PID AutoTune library: the output is switched between two levels
+// around the setpoint, the resulting oscillation gives the ultimate gain Ku
+// and period Tu, and tuning rules turn them into kp/ki/kd.
+//
+//   import { RelayAutotune } from "robotics/control/autotune"
+//   let tune = new RelayAutotune(60.0, 127.0, 50.0)   // setpoint, output bias, relay step
+//   while !tune.done { heater.write(tune.update(readTemp(), nowMs)) }
+//   const k = tune.tunings("pid")                        // { kp, ki, kd }
+
+import { PI } from "../math/trig.fg"
+
+export struct RelayAutotune {
+    setpoint = 0.0
+    bias = 0.0            // output centre
+    step = 1.0            // relay amplitude d (output = bias ± step)
+    noiseBand = 0.0       // hysteresis around the setpoint
+    cycles = 5            // full oscillations to observe
+    high = true
+    started = false
+    done = false
+    crossings = []        // times (ms) of the upward relay switches
+    peaks = []            // maximum of each cycle
+    valleys = []          // minimum of each cycle
+    curMax = 0.0
+    curMin = 0.0
+    ku = 0.0
+    tu = 0.0              // seconds
+
+    new(setpoint: float, bias: float, step: float, noiseBand: float = 0.0, cycles: int = 5) {
+        this.setpoint = setpoint
+        this.bias = bias
+        this.step = step
+        this.noiseBand = noiseBand
+        this.cycles = cycles
+        this.crossings = []
+        this.peaks = []
+        this.valleys = []
+    }
+
+    // Feeds a measurement and returns the output to apply.
+    update(input: float, nowMs: int): float {
+        if this.done { return this.bias }
+        if !this.started {
+            this.started = true
+            this.high = input < this.setpoint
+            this.curMax = input
+            this.curMin = input
+        }
+        if input > this.curMax { this.curMax = input }
+        if input < this.curMin { this.curMin = input }
+        if this.high && input > this.setpoint + this.noiseBand {
+            this.high = false
+        } else if !this.high && input < this.setpoint - this.noiseBand {
+            // One full cycle ends each time the relay switches back on.
+            this.high = true
+            this.crossings.push(nowMs)
+            if len(this.crossings) > 1 {
+                this.peaks.push(this.curMax)
+                this.valleys.push(this.curMin)
+            }
+            this.curMax = input
+            this.curMin = input
+            // The first cycle is discarded (start-up transient).
+            if len(this.crossings) > this.cycles + 1 { this.finish() }
+        }
+        if this.done { return this.bias }
+        if this.high { return this.bias + this.step }
+        return this.bias - this.step
+    }
+
+    finish() {
+        const n = len(this.crossings)
+        // Skip the first measured cycle.
+        this.tu = (this.crossings[n - 1] - this.crossings[1]) / 1000.0 / (n - 2)
+        let amp = 0.0
+        for i in 1..len(this.peaks) { amp += (this.peaks[i] - this.valleys[i]) / 2.0 }
+        amp = amp / (len(this.peaks) - 1)
+        this.ku = 4.0 * this.step / (PI * amp)
+        this.done = true
+    }
+
+    // Tunings from Ku and Tu. Rules: "pid" and "pi" (Ziegler–Nichols), "p",
+    // "pessen", "someOvershoot", "noOvershoot".
+    tunings(rule: str = "pid"): map {
+        if !this.done { panic("RelayAutotune: not finished yet") }
+        const ku = this.ku
+        const tu = this.tu
+        const c = match rule {
+            "p" => [0.5, 0.0, 0.0]
+            "pi" => [0.45, 0.54, 0.0]
+            "pid" => [0.6, 1.2, 0.075]
+            "pessen" => [0.7, 1.75, 0.105]
+            "someOvershoot" => [0.33, 0.66, 0.11]
+            "noOvershoot" => [0.2, 0.4, 0.066]
+            _ => panic("RelayAutotune: unknown rule '" + rule + "'")
+        }
+        return { kp: c[0] * ku, ki: c[1] * ku / tu, kd: c[2] * ku * tu }
+    }
+}

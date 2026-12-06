@@ -1,0 +1,8 @@
+{
+  "i2c": [
+    { "addr": "0x57", "kind": "eeprom", "size": 4096, "page": 32, "write_ms": 5, "data": { "0x0000": ["0x46", "0x6F", "0x67", "0x75"] }, "dump": [16, 96] },
+    { "addr": "0x56", "kind": "eeprom", "size": 32768, "page": 64, "write_ms": 5 },
+    { "addr": "0x50", "kind": "eeprom", "size": 4096, "page": 32, "write_ms": 1000 }
+  ],
+  "log": true
+}

@@ -1,0 +1,643 @@
+// _objects.fg — the wrapper structs (Pin, Watch, Event, Pwm, I2c, I2cDevice,
+// Spi), the JSON encoding of arguments and the decoding of results. Every
+// method sends one request to the native library (see _native.fg).
+//
+// Nothing here blocks the cooperative scheduler: edge events wait in a
+// native queue (filled by a thread watching the line) that the Fogu side
+// drains in batches, sleeping with time.delay (1 → 5 ms) while it is empty,
+// so other `fg` tasks keep running.
+
+import json from "fogu:json"
+import time from "fogu:time"
+import native from "./_native.fg"
+import bits from "./_bits.fg"
+
+// back-off while a queue is empty
+const IDLE = [1ms, 1ms, 2ms, 2ms, 3ms, 5ms]
+const BATCH = 1000
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+const INF = float("inf")
+
+fn encFloat(x) {
+    if x != x || x == INF || x == -INF {
+        return "null"
+    }
+    return str(x)
+}
+
+fn special(x) {
+    const t = typeof(x)
+    return t == "struct" || t == "buffer" || t == "duration" || t == "float" || t == "list" || t == "map"
+}
+
+// Handles travel as {"$h": id}, buffers as {"$b": hex}, durations as {"$d": ns}.
+export fn enc(v) {
+    const t = typeof(v)
+    if t == "struct" {
+        return `{"$h":${v._h}}`
+    }
+    if t == "buffer" {
+        return `{"$b":"${v.hex()}"}`
+    }
+    if t == "duration" {
+        return `{"$d":${v.ns}}`
+    }
+    if t == "float" {
+        return encFloat(v)
+    }
+    if t == "fn" {
+        return "null"
+    }
+    if t == "list" {
+        if v.any(special) {
+            return "[" + v.map(enc).join(",") + "]"
+        }
+        return json.stringify(v)
+    }
+    if t == "map" {
+        let parts = []
+        for k, x in v {
+            parts.push(json.stringify(k) + ":" + enc(x))
+        }
+        return "{" + parts.join(",") + "}"
+    }
+    return json.stringify(v)
+}
+
+// {"$b": hex} → buffer (only walked when the response says "s": 1)
+fn restore(v) {
+    const t = typeof(v)
+    if t == "list" {
+        return v.map(restore)
+    }
+    if t == "map" {
+        if len(v) == 1 && v.has("$b") {
+            return bytes(v["$b"], "hex")
+        }
+        let out = {}
+        for k, x in v {
+            out[k] = restore(x)
+        }
+        return out
+    }
+    return v
+}
+
+// invoke(op, args) → value · error — one native operation (never blocks).
+// Operational failures (no permission, line busy, no I2C answer…) come back
+// as `error` values; programming errors (bad option values) stop the program.
+export fn invoke(op, args) {
+    const text = native.request(`{"op":"${op}","args":[${args.map(enc).join(",")}]}`)
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("err") {
+        return nil, error(r.err)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return r.ok
+}
+
+// A timeout (duration or int ms) → seconds, or nil.
+fn seconds(t) {
+    if t == nil {
+        return nil
+    }
+    if typeof(t) == "duration" {
+        return float(t.ns) / 1000000000.0
+    }
+    return float(t) / 1000.0
+}
+
+// ---------- edge events ----------
+
+// One edge: `edge` is "rising" or "falling", `value` the level after it
+// (1 / 0), `time` the kernel timestamp in seconds (monotonic clock: only
+// differences matter), `ns` the same in nanoseconds, `seq` the event number
+// of this watch, `pin` the line offset (the BCM number on the Pi's header).
+export struct Event {
+    edge = ""
+    value = 0
+    rising = false
+    time = 0.0
+    ns = 0
+    seq = 0
+    pin = 0
+    name = ""
+    new(m) {
+        this.edge = m.edge
+        this.value = m.value
+        this.rising = m.edge == "rising"
+        this.ns = m.ns
+        this.time = float(m.ns) / 1000000000.0
+        this.seq = m.seq
+        this.pin = m.offset
+        this.name = m.name
+    }
+    fn toString() {
+        return `<Event ${this.name} ${this.edge} #${this.seq}>`
+    }
+}
+
+// The edge events of one pin, queued natively and read here.
+export struct Watch {
+    _h = 0
+    edge = "both"
+    pin = nil
+    _buf = []
+    _i = 0
+    new(m, pin) {
+        this._h = m["$h"]
+        this.edge = m.edge
+        this.pin = pin
+    }
+    // Moves up to BATCH queued events into the local buffer: count · error (closed).
+    fn _fill() {
+        if this._h == 0 {
+            return nil, error("watch closed")
+        }
+        const items = invoke("watch.poll", [this, BATCH])?
+        this._buf = items
+        this._i = 0
+        return len(items)
+    }
+    // tryNext() → Event · nil (nothing queued) · error (closed)
+    fn tryNext() {
+        if this._i >= len(this._buf) {
+            const n = this._fill()?
+            if n == 0 {
+                return nil
+            }
+        }
+        let e = new Event(this._buf[this._i])
+        this._i += 1
+        return e
+    }
+    // next(timeout?) → Event · nil (timeout) · error (closed). Waits
+    // cooperatively: other `fg` tasks run while it waits.
+    fn next(timeout = nil) {
+        const limit = seconds(timeout)
+        let deadline = nil
+        if limit != nil {
+            deadline = clock() + limit
+        }
+        let idle = 0
+        loop {
+            const e = this.tryNext()?
+            if e != nil {
+                return e
+            }
+            if deadline != nil && clock() >= deadline {
+                return nil
+            }
+            time.delay(IDLE[idle])
+            if idle < len(IDLE) - 1 {
+                idle += 1
+            }
+        }
+    }
+    // drain(max = 1000) → [Event] — what is queued now (maybe nothing)
+    fn drain(max = 1000) {
+        let out = []
+        while len(out) < max {
+            const [e, err] = this.tryNext()
+            if err != nil || e == nil {
+                break
+            }
+            out.push(e)
+        }
+        return out
+    }
+    // each(f): calls f(event) for every edge in an `fg` task, until the watch
+    // or the pin is closed.
+    fn each(f) {
+        const self = this
+        fg fn() {
+            loop {
+                const [e, err] = self.next()
+                if err != nil {
+                    break
+                }
+                if e != nil {
+                    f(e)
+                }
+            }
+        }()
+        return this
+    }
+    // channel(size = 256) → chan — the events as a channel, closed with the watch.
+    fn channel(size = 256) {
+        const ch = chan (size)
+        const self = this
+        fg fn() {
+            loop {
+                const [e, err] = self.next()
+                if err != nil {
+                    break
+                }
+                if e != nil {
+                    ch <- e
+                }
+            }
+            close(ch)
+        }()
+        return ch
+    }
+    // info() → { queued, dropped, total, closed, edge }
+    fn info() {
+        if this._h == 0 {
+            return { queued: 0, dropped: 0, total: 0, closed: true, edge: this.edge }
+        }
+        let [i, err] = invoke("watch.info", [this])
+        if err != nil {
+            return { queued: 0, dropped: 0, total: 0, closed: true, edge: this.edge }
+        }
+        i.queued += len(this._buf) - this._i
+        return i
+    }
+    // dropped() → int — events lost because the queue was full (option queue)
+    fn dropped() {
+        return this.info().dropped
+    }
+    fn isClosed() {
+        return this.info().closed
+    }
+    // close(): stops watching (the pin stays requested, without edge detection)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn toString() {
+        return `<Watch ${this.pin} ${this.edge}>`
+    }
+}
+
+// ---------- pins ----------
+
+// A requested GPIO line (gpio.output / gpio.input). `pin` is the line offset
+// (= the BCM number on the Pi's main chip), `name` the kernel's line name
+// ("GPIO17"), `chip` the chip ("gpiochip0").
+export struct Pin {
+    _h = 0
+    pin = 0
+    name = ""
+    chip = ""
+    new(m) {
+        this._h = m["$h"]
+        this.pin = m.offset
+        this.name = m.name
+        this.chip = m.chip
+    }
+    // read() → 0 · 1 · error (active-low pins read inverted)
+    fn read() {
+        return invoke("line.read", [this])
+    }
+    // isHigh() / isLow() → bool (false on errors)
+    fn isHigh() {
+        const [v, err] = invoke("line.read", [this])
+        return err == nil && v == 1
+    }
+    fn isLow() {
+        const [v, err] = invoke("line.read", [this])
+        return err == nil && v == 0
+    }
+    // write(v) → v · error — v: 0/1, true/false, "high"/"low" (outputs only)
+    fn write(v) {
+        return invoke("line.write", [this, v])
+    }
+    fn high() {
+        return invoke("line.write", [this, 1])
+    }
+    fn low() {
+        return invoke("line.write", [this, 0])
+    }
+    fn on() {
+        return invoke("line.write", [this, 1])
+    }
+    fn off() {
+        return invoke("line.write", [this, 0])
+    }
+    // toggle() → the new value · error
+    fn toggle() {
+        return invoke("line.toggle", [this])
+    }
+    // pulse(width = 10ms, level = 1): drives `level` for `width`, then the
+    // opposite level (waits cooperatively).
+    fn pulse(width = 10ms, level = 1) {
+        const v = invoke("line.write", [this, level])?
+        time.delay(width)
+        return invoke("line.write", [this, 1 - v])
+    }
+    // blink(times, on = 500ms, off = on): toggles in place (waits cooperatively).
+    fn blink(times = 1, on = 500ms, off = nil) {
+        const offTime = off ?? on
+        for i in 0..times {
+            invoke("line.write", [this, 1])?
+            time.delay(on)
+            invoke("line.write", [this, 0])?
+            if i < times - 1 {
+                time.delay(offTime)
+            }
+        }
+        return nil
+    }
+    // setOutput({ initial, activeLow, drive }) / setInput({ pull, activeLow }):
+    // changes the direction without releasing the line.
+    fn setOutput(opts = nil) {
+        return invoke("line.configure", [this, "out", opts ?? {}])
+    }
+    fn setInput(opts = nil) {
+        return invoke("line.configure", [this, "in", opts ?? {}])
+    }
+    // watch(edge = "both", { debounce, queue = 4096 }) → Watch · error —
+    // edge: "rising", "falling" or "both". The pin becomes an input. Events
+    // are queued natively from now on; read them with next()/each()/channel().
+    fn watch(edge = "both", opts = nil) {
+        const m = invoke("line.watch", [this, edge, opts ?? {}])?
+        return new Watch(m, this.name)
+    }
+    // on(edge, f, opts?) → Watch — watch(edge, opts) + each(f)
+    fn on(edge, f, opts = nil) {
+        const w = this.watch(edge, opts)?
+        return w.each(f)
+    }
+    // waitFor(edge = "both", timeout?, opts?) → Event · nil (timeout) · error —
+    // waits for one edge (a temporary watch).
+    fn waitFor(edge = "both", timeout = nil, opts = nil) {
+        const w = this.watch(edge, opts)?
+        const [e, err] = w.next(timeout)
+        w.close()
+        if err != nil {
+            return nil, err
+        }
+        return e
+    }
+    // pwm({ freq = 1000, duty = 0 }) → Pwm (software PWM on this pin, see gpio.softPwm)
+    fn pwm(opts = nil) {
+        const m = invoke("softpwm.start", [this, opts ?? {}])?
+        return new Pwm(m, "softpwm", nil)
+    }
+    // info() → { chip, offset, name, mode, pull, activeLow, drive, watching, backend }
+    fn info() {
+        return invoke("line.info", [this])
+    }
+    fn isClosed() {
+        const [_i, err] = invoke("line.info", [this])
+        return err != nil
+    }
+    // close(): releases the line (an output keeps its last level, as the kernel leaves it)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn toString() {
+        return `<Pin ${this.name} ${this.chip}:${this.pin}>`
+    }
+    fn handle() {
+        return this._h
+    }
+}
+
+// ---------- PWM ----------
+
+fn ms(d) {
+    if typeof(d) == "duration" {
+        return float(d.ns) / 1000000.0
+    }
+    return float(d)
+}
+
+// A PWM output: hardware (gpio.pwm, sysfs) or software (gpio.softPwm, a
+// native thread toggling the line).
+export struct Pwm {
+    _h = 0
+    _op = "pwm"
+    _line = nil
+    chip = nil
+    channel = nil
+    pin = nil
+    software = false
+    new(m, op, line) {
+        this._h = m["$h"]
+        this._op = op
+        this._line = line
+        this.chip = m.chip
+        this.channel = m.channel
+        this.pin = m.pin
+        this.software = op == "softpwm"
+    }
+    // set({ freq, period, duty, pulse, polarity, enabled }) → state · error
+    fn set(opts) {
+        return invoke(this._op + ".set", [this, opts])
+    }
+    // duty(x): 0.0 … 1.0
+    fn duty(x) {
+        return invoke(this._op + ".set", [this, { duty: x }])
+    }
+    // freq(hz): keeps the duty ratio
+    fn freq(hz) {
+        return invoke(this._op + ".set", [this, { freq: hz }])
+    }
+    // pulse(width): the high time (a duration or ms), e.g. pulse(1500us) for a servo
+    fn pulse(width) {
+        return invoke(this._op + ".set", [this, { pulse: ms(width) }])
+    }
+    // servo(angle, min = 1ms, max = 2ms): 0..180° → a pulse between min and max
+    // (set freq: 50 first). Many servos want 500us..2500us: pass them.
+    fn servo(angle, min = 1ms, max = 2ms) {
+        let a = float(angle)
+        if a < 0.0 {
+            a = 0.0
+        }
+        if a > 180.0 {
+            a = 180.0
+        }
+        const lo = ms(min)
+        const hi = ms(max)
+        return invoke(this._op + ".set", [this, { pulse: lo + (hi - lo) * a / 180.0 }])
+    }
+    fn enable() {
+        return invoke(this._op + ".set", [this, { enabled: true }])
+    }
+    fn disable() {
+        return invoke(this._op + ".set", [this, { enabled: false }])
+    }
+    // info() → { freq, period, duty, pulse, polarity, enabled, chip, channel, … }
+    fn info() {
+        return invoke(this._op + ".info", [this])
+    }
+    // close(): disables the output (and releases its pin / sysfs channel)
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        if this._line != nil {
+            this._line.close()
+            this._line = nil
+        }
+        return nil
+    }
+    fn toString() {
+        if this.software {
+            return `<SoftPwm ${this.pin}>`
+        }
+        return `<Pwm pwmchip${this.chip}/pwm${this.channel}>`
+    }
+}
+
+// ---------- I2C ----------
+
+// One device on an I2C bus: bus.device(0x48).
+export struct I2cDevice {
+    bus = nil
+    addr = 0
+    new(bus, addr) {
+        this.bus = bus
+        this.addr = addr
+    }
+    // read(n) → buffer · error
+    fn read(n) {
+        return invoke("i2c.transfer", [this.bus, this.addr, nil, n])
+    }
+    // write(data) → nil · error — data: buffer, list of bytes, str or one int
+    fn write(data) {
+        invoke("i2c.transfer", [this.bus, this.addr, data, 0])?
+        return nil
+    }
+    // writeRead(data, n) → buffer · error — write then read with a repeated start
+    fn writeRead(data, n) {
+        return invoke("i2c.transfer", [this.bus, this.addr, data, n])
+    }
+    // readReg(reg) → int (one byte) · error
+    fn readReg(reg) {
+        const b = invoke("i2c.transfer", [this.bus, this.addr, [reg], 1])?
+        return b[0]
+    }
+    // readRegs(reg, n) → buffer · error
+    fn readRegs(reg, n) {
+        return invoke("i2c.transfer", [this.bus, this.addr, [reg], n])
+    }
+    // writeReg(reg, value) — value: one byte, a list of bytes or a buffer
+    fn writeReg(reg, value) {
+        invoke("i2c.transfer", [this.bus, this.addr, [reg, value], 0])?
+        return nil
+    }
+    // readU16(reg, le = false) / readI16(reg, le = false): 16-bit registers,
+    // big-endian unless le is true
+    fn readU16(reg, le = false) {
+        const b = invoke("i2c.transfer", [this.bus, this.addr, [reg], 2])?
+        return b.readU16(0, !le)
+    }
+    fn readI16(reg, le = false) {
+        const b = invoke("i2c.transfer", [this.bus, this.addr, [reg], 2])?
+        return b.readI16(0, !le)
+    }
+    // writeU16(reg, value, le = false)
+    fn writeU16(reg, value, le = false) {
+        const b = bytes(2)
+        b.writeU16(0, value, !le)
+        invoke("i2c.transfer", [this.bus, this.addr, [reg, b], 0])?
+        return nil
+    }
+    // updateReg(reg, mask, value): read-modify-write of the bits in mask
+    fn updateReg(reg, mask, value) {
+        const v = this.readReg(reg)?
+        return this.writeReg(reg, bits.update(v, mask, value))
+    }
+    // exists() → bool — the device answers a 1-byte read
+    fn exists() {
+        const [_b, err] = invoke("i2c.transfer", [this.bus, this.addr, nil, 1])
+        return err == nil
+    }
+    fn toString() {
+        return `<I2cDevice i2c-${this.bus.bus} ${bits.hex(this.addr)}>`
+    }
+}
+
+// An I2C bus (/dev/i2c-N).
+export struct I2c {
+    _h = 0
+    bus = 1
+    new(m) {
+        this._h = m["$h"]
+        this.bus = m.bus
+    }
+    fn device(addr) {
+        return new I2cDevice(this, addr)
+    }
+    // scan() → [int] — the addresses that answer (0x08-0x77), like i2cdetect
+    fn scan() {
+        return invoke("i2c.scan", [this])
+    }
+    fn read(addr, n) {
+        return invoke("i2c.transfer", [this, addr, nil, n])
+    }
+    fn write(addr, data) {
+        invoke("i2c.transfer", [this, addr, data, 0])?
+        return nil
+    }
+    fn writeRead(addr, data, n) {
+        return invoke("i2c.transfer", [this, addr, data, n])
+    }
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn toString() {
+        return `<I2c /dev/i2c-${this.bus}>`
+    }
+}
+
+// ---------- SPI ----------
+
+// An SPI device (/dev/spidevB.C): full-duplex transfers.
+export struct Spi {
+    _h = 0
+    bus = 0
+    cs = 0
+    new(m) {
+        this._h = m["$h"]
+        this.bus = m.bus
+        this.cs = m.cs
+    }
+    // transfer(data, speed?) → buffer · error — sends data, returns what was
+    // received at the same time (same length)
+    fn transfer(data, speed = nil) {
+        return invoke("spi.transfer", [this, data, speed])
+    }
+    // write(data) → nil · error
+    fn write(data) {
+        invoke("spi.transfer", [this, data, nil])?
+        return nil
+    }
+    // read(n, fill = 0) → buffer · error — clocks out n bytes of `fill`
+    fn read(n, fill = 0) {
+        const b = bytes(n)
+        if fill != 0 {
+            b.fill(fill)
+        }
+        return invoke("spi.transfer", [this, b, nil])
+    }
+    // configure({ mode, speed, bits, lsbFirst, csHigh }) → info · error
+    fn configure(opts) {
+        return invoke("spi.configure", [this, opts])
+    }
+    fn info() {
+        return invoke("spi.info", [this])
+    }
+    fn close() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn toString() {
+        return `<Spi /dev/spidev${this.bus}.${this.cs}>`
+    }
+}

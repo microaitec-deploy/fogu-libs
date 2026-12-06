@@ -1,0 +1,245 @@
+// robotics/motion/kinematics — drive-base kinematics: differential, mecanum,
+// three-wheel omni (kiwi), swerve and Ackermann steering.
+//
+// Conventions (ROS REP 103): x forward, y to the left, angular velocity ω
+// counter-clockwise, SI units (m, m/s, rad, rad/s). Wheel speeds are linear
+// speeds at the wheel rim; divide by the wheel radius for rad/s.
+//
+//   import { DifferentialDrive, MecanumDrive } from "robotics/motion/kinematics"
+//   let base = new DifferentialDrive(0.30)                 // track width
+//   const w = base.inverse(0.5, 1.0)                         // { left: 0.35, right: 0.65 }
+//   let m = new MecanumDrive(0.20, 0.15)                   // wheelbase, track width
+//   const s = m.inverse(0.0, 0.4, 0.0)                       // strafe left
+
+import math from "fogu:math"
+import { sin, cos, atan, atan2, tan, PI } from "../math/trig.fg"
+
+fn absf(x: float): float {
+    if x < 0.0 { return -x }
+    return x
+}
+
+// Scales a list of speeds so that none exceeds `limit` (ratios are kept).
+export fn normalize(speeds: list, limit): list {
+    let peak = 0.0
+    for s in speeds {
+        if absf(float(s)) > peak { peak = absf(float(s)) }
+    }
+    if peak <= float(limit) || peak == 0.0 { return speeds.map((s) => float(s)) }
+    const k = float(limit) / peak
+    return speeds.map((s) => float(s) * k)
+}
+
+// Two driven wheels on a common axis.
+export struct DifferentialDrive {
+    track = 0.0               // distance between the wheels, m
+
+    new(track) {
+        this.track = float(track)
+    }
+
+    // Body speeds (v, ω) -> wheel speeds.
+    inverse(v, w): map {
+        const half = float(w) * this.track / 2.0
+        return { left: float(v) - half, right: float(v) + half }
+    }
+
+    // Wheel speeds -> body speeds.
+    forward(left, right): map {
+        return { v: (float(left) + right) / 2.0, w: (float(right) - left) / this.track }
+    }
+
+    // Arcade mixing of joystick axes in [-1, 1] -> wheel commands in [-1, 1].
+    arcade(throttle, turn): map {
+        const out = normalize([float(throttle) - turn, float(throttle) + turn], 1.0)
+        return { left: out[0], right: out[1] }
+    }
+}
+
+// Four mecanum wheels in the standard "X" roller arrangement (seen from above).
+export struct MecanumDrive {
+    k = 0.0                   // (wheelbase + track) / 2
+
+    new(wheelbase, track) {
+        this.k = (float(wheelbase) + float(track)) / 2.0
+    }
+
+    // Body speeds -> wheel speeds { fl, fr, rl, rr }.
+    inverse(vx, vy, w): map {
+        const r = this.k * float(w)
+        return {
+            fl: float(vx) - vy - r, fr: float(vx) + vy + r, rl: float(vx) + vy - r, rr: float(vx) - vy + r
+        }
+    }
+
+    // Wheel speeds -> body speeds { vx, vy, w }.
+    forward(fl, fr, rl, rr): map {
+        return {
+            vx: (float(fl) + fr + rl + rr) / 4.0,
+            vy: (-float(fl) + fr + rl - rr) / 4.0,
+            w: (-float(fl) + fr - rl + rr) / (4.0 * this.k)
+        }
+    }
+}
+
+fn det3(m: list): float {
+    return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+}
+
+// Three omni wheels on a circle (kiwi drive). Wheel i sits at `angles[i]`
+// (radians from the x axis) and drives along the tangent, counter-clockwise
+// positive.
+export struct OmniDrive {
+    radius = 0.0
+    angles = []
+    rows = []
+
+    new(radius, angles = nil) {
+        this.radius = float(radius)
+        this.angles = angles ?? [PI / 2.0, PI * 7.0 / 6.0, PI * 11.0 / 6.0]
+        this.rows = []
+        for a in this.angles { this.rows.push([-sin(a), cos(a), this.radius]) }
+    }
+
+    // Body speeds -> the three wheel speeds.
+    inverse(vx, vy, w): list {
+        return this.rows.map((r) => r[0] * vx + r[1] * vy + r[2] * w)
+    }
+
+    // Wheel speeds -> body speeds { vx, vy, w } (Cramer's rule).
+    forward(speeds: list): map {
+        const m = this.rows
+        const d = det3(m)
+        const col = (c) => {
+            let t = []
+            for i in 0..3 {
+                let row = [m[i][0], m[i][1], m[i][2]]
+                row[c] = float(speeds[i])
+                t.push(row)
+            }
+            return det3(t) / d
+        }
+        return { vx: col(0), vy: col(1), w: col(2) }
+    }
+}
+
+// Reverses a swerve module instead of turning it more than 90°:
+// `{ speed, angle }` equivalent to the target, closest to `currentAngle`.
+export fn optimizeModule(speed, angle, currentAngle): map {
+    let delta = float(angle) - float(currentAngle)
+    delta = delta - math.floor((delta + PI) / (2.0 * PI)) * 2.0 * PI          // wrap to [-pi, pi)
+    if delta > PI / 2.0 { return { speed: -float(speed), angle: float(currentAngle) + delta - PI } }
+    if delta < -PI / 2.0 { return { speed: -float(speed), angle: float(currentAngle) + delta + PI } }
+    return { speed: float(speed), angle: float(currentAngle) + delta }
+}
+
+// Any number of independently steered and driven modules at positions
+// [x, y] relative to the centre of rotation.
+export struct SwerveDrive {
+    modules = []
+    maxSpeed = nil            // optional wheel speed limit (desaturation)
+
+    new(modules: list, maxSpeed = nil) {
+        this.modules = modules
+        this.maxSpeed = maxSpeed
+    }
+
+    // Body speeds -> one `{ speed, angle }` per module. A module that would
+    // not move keeps angle 0 (or `current[i]` when given). With `current`
+    // (the present module angles) each state is optimised for the shortest turn.
+    inverse(vx, vy, w, current = nil): list {
+        let xs = []
+        let ys = []
+        let speeds = []
+        for m in this.modules {
+            const mx = float(vx) - float(w) * m[1]
+            const my = float(vy) + float(w) * m[0]
+            xs.push(mx)
+            ys.push(my)
+            speeds.push(math.sqrt(mx * mx + my * my))
+        }
+        let scaled = speeds
+        if this.maxSpeed != nil { scaled = normalize(speeds, this.maxSpeed) }
+        let out = []
+        for i in 0..len(this.modules) {
+            let state = { speed: scaled[i], angle: 0.0 }
+            if speeds[i] > 1.0e-9 {
+                state.angle = atan2(ys[i], xs[i])
+            } else if current != nil {
+                state.angle = float(current[i])
+            }
+            if current != nil { state = optimizeModule(state.speed, state.angle, current[i]) }
+            out.push(state)
+        }
+        return out
+    }
+
+    // Module states -> body speeds { vx, vy, w } (least squares; exact when
+    // the states are consistent and the modules are centred on the origin).
+    forward(states: list): map {
+        let sx = 0.0
+        let sy = 0.0
+        let sw = 0.0
+        let r2 = 0.0
+        let cx = 0.0
+        let cy = 0.0
+        const n = len(this.modules)
+        for m in this.modules {
+            cx += m[0] / float(n)
+            cy += m[1] / float(n)
+        }
+        for i in 0..n {
+            const m = this.modules[i]
+            const mx = states[i].speed * cos(states[i].angle)
+            const my = states[i].speed * sin(states[i].angle)
+            const px = m[0] - cx
+            const py = m[1] - cy
+            sx += mx
+            sy += my
+            sw += -py * mx + px * my
+            r2 += px * px + py * py
+        }
+        const w = sw / r2
+        // Mean module velocity is the velocity of the centroid; move it to the origin.
+        return { vx: sx / n + w * cy, vy: sy / n - w * cx, w: w }
+    }
+}
+
+// Car-like steering geometry.
+export struct Ackermann {
+    wheelbase = 0.0
+    track = 0.0
+
+    new(wheelbase, track) {
+        this.wheelbase = float(wheelbase)
+        this.track = float(track)
+    }
+
+    // For a steering angle of the virtual centre wheel (positive = left turn):
+    // the two front wheel angles, the turning radius of the rear axle centre
+    // (nil when straight) and the rear wheel speed factors.
+    steer(angle): map {
+        const a = float(angle)
+        if absf(a) < 1.0e-9 {
+            return { left: 0.0, right: 0.0, radius: nil, leftSpeed: 1.0, rightSpeed: 1.0 }
+        }
+        const r = this.wheelbase / tan(a)                 // signed: positive when turning left
+        const half = this.track / 2.0
+        return {
+            left: atan(this.wheelbase / (r - half)),
+            right: atan(this.wheelbase / (r + half)),
+            radius: r,
+            leftSpeed: (r - half) / r,
+            rightSpeed: (r + half) / r
+        }
+    }
+
+    // Body speeds for a forward speed and a steering angle (bicycle model).
+    twist(v, angle): map { return { v: float(v), w: float(v) * tan(angle) / this.wheelbase } }
+
+    // Steering angle that produces the angular velocity `w` at speed `v`.
+    steeringFor(v, w): float {
+        if absf(float(v)) < 1.0e-9 { return 0.0 }
+        return atan(float(w) * this.wheelbase / float(v))
+    }
+}

@@ -1,0 +1,70 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { band } from "../core/bits.fg"
+import { PCF8574 } from "../sensors/pcf8574.fg"
+
+// Quasi-bidirectional port: a pin reads low when its latch is low or when
+// something outside pulls it low.
+struct FakePcf {
+    latch = 0xFF
+    outside = 0xFF
+    written = []
+
+    i2cWrite(data: list) {
+        for b in data {
+            this.latch = b
+            this.written.push(b)
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        let out = []
+        for i in 0..n { out.push(band(this.latch, this.outside)) }
+        return out
+    }
+}
+
+test("port and pin writes go through the latch shadow", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x20, new FakePcf())
+    let io = new PCF8574(bus)
+    io.begin()?
+    io.setPin(0, 0)?
+    io.setPin(3, false)?
+    io.setPin(0, 1)?
+    io.toggle(7)?
+    expect(chip.written).toEqual([0xFF, 0xFE, 0xF6, 0xF7, 0x77])
+    io.writePort(0x0F)?
+    expect(io.state).toBe(0x0F)
+    expect(io.readPort()?).toBe(0x0F)
+    const [_, err] = io.setPin(8, 1)
+    expect(err).toBeError()
+    return nil
+})
+
+test("pins follow the Pin contract", (): error => {
+    let bus = new MockI2C()
+    let chip = bus.attach(0x27, new FakePcf())
+    let io = new PCF8574(bus, 0x27)
+    io.begin()?
+    const led = io.pin(1)
+    led.mode("out")?
+    led.write(0)?
+    expect(chip.latch).toBe(0xFD)
+    expect(led.read()?).toBe(0)
+    const button = io.pin(6)
+    button.mode("pullup")?
+    expect(button.read()?).toBe(1)
+    chip.outside = 0xBF                  // the button pulls P6 to ground
+    expect(button.read()?).toBe(0)
+    expect(io.pin(7).read()?).toBe(1)
+    const [_, err] = button.mode("analog")
+    expect(err).toBeError()
+    return nil
+})
+
+test("a missing chip is an error value", () => {
+    const [_, err] = new PCF8574(new MockI2C(), 0x21).begin()
+    expect(err).toBeError()
+})

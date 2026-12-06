@@ -1,0 +1,57 @@
+// 35. Pin gestures, bit operators and sized numbers.
+//
+// A pin can be watched in two ways:
+//   - with its interrupt (the default): the gesture is recognized inside the
+//     interrupt, so no press is lost while the program is busy;
+//   - without one ({ interrupt: false }): the pin is sampled at every
+//     mcu.delay / mcu.poll. Any pin works, no interrupt line is used.
+//
+//   pin.onChange(h)     the level changed (either way)
+//   pin.onClick(h)      a button to GND was pressed and released (debounced)
+//   pin.onDblClick(h)   two clicks within 400 ms ({ window: 300ms } to change it)
+//
+//   fogu mcu run examples/35-gestures-bits-sized.fg     (NUCLEO: press B1)
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const button = mcu.button()
+
+// flags in one int, with the bit operators
+const CLICKED: u8 = 1
+const DOUBLE = 1 << 1
+const CHANGED = 1 << 2
+let flags: u8 = 0
+let clicks: uint16 = 0             // a sized variable: 0..65535, checked, 2 bytes of RAM
+
+// a small 8-bit checksum: uint8() keeps the low 8 bits, as in Go
+fn checksum(seed: uint8, value: int): uint8 {
+    return uint8((seed ^ value) * 31 + (value >> 3))
+}
+
+button.onClick(() => {
+    clicks = uint16(clicks + 1)
+    flags |= CLICKED
+})
+button.onDblClick(() => {
+    flags |= DOUBLE
+}, { window: 350ms })
+
+// the same pin, also watched without an interrupt (sampled while waiting)
+button.onChange(() => {
+    flags |= CHANGED
+}, { interrupt: false, debounce: 5ms })
+
+print("click or double-click the button")
+let sum: uint8 = 0
+loop {
+    if flags & CLICKED != 0 {
+        sum = checksum(sum, clicks)
+        print(`click ${clicks} (checksum ${sum})`)
+        led.toggle()
+    }
+    if flags & DOUBLE != 0 { print("double click") }
+    if flags & CHANGED != 0 { print(`the button reads ${button.read()}`) }
+    flags &= ~(CLICKED | DOUBLE | CHANGED)
+    mcu.delay(20ms)                // handlers run (and pins are sampled) while waiting
+}

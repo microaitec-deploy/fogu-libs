@@ -1,0 +1,30 @@
+[package]
+name = "fogu_mqttd"
+version = "0.1.0"
+edition = "2024"
+description = "Native core of the Fogu `mqtt-broker` library: an MQTT 3.1.1/5 broker (TCP, TLS, WebSocket) with an inline client, behind a small JSON C ABI for fogu:ffi"
+authors = ["Edmilson Soares"]
+license = "MIT"
+publish = false
+
+# standalone crate: not part of any parent workspace
+[workspace]
+
+[lib]
+name = "fogu_mqttd"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "macros"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# ring, not aws-lc: no cmake/NASM needed to cross-compile for Windows
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls-pemfile = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

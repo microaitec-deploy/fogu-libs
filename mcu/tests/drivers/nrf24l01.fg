@@ -1,0 +1,93 @@
+// Driver test: nRF24L01+ on a simulated radio (nrf24l01.json) that keeps the
+// chip's registers, its two FIFOs and its CE pin, has one other radio in
+// range that acknowledges (or loses) what is sent to it, and receives the
+// packets of the scenario at their times. Then no chip (the data line high),
+// and a data line stuck low.
+// boards: host
+// not on: bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import nrf24l01 from "mcu/drivers/nrf24l01"
+
+const TX = [0x31, 0x4E, 0x6F, 0x64, 0x65]
+const RX = [0x32, 0x4E, 0x6F, 0x64, 0x65]
+
+// Waits until millis() is `ms` (the packets of the scenario come at fixed times).
+fn until(ms: int) {
+    const now = mcu.millis()
+    if now < ms {
+        mcu.delayMs(ms - now)
+    }
+}
+
+const dev = mcu.spi({ cs: "PB2", freq: 4000000 })
+const ce = mcu.pin("PB1")
+// right after power-on the chip is in reset and does not answer
+print("in reset", dev.transferByte(0xFF))
+print("bad size", nrf24l01.begin(dev, ce, 0), nrf24l01.begin(dev, ce, 33))
+print("begin", nrf24l01.begin(dev, ce, 8), nrf24l01.payloadSize())
+print("registers", nrf24l01.readRegister(nrf24l01.REG_CONFIG), nrf24l01.readRegister(nrf24l01.REG_EN_AA), nrf24l01.readRegister(nrf24l01.REG_EN_RXADDR), nrf24l01.readRegister(nrf24l01.REG_SETUP_AW), nrf24l01.readRegister(nrf24l01.REG_SETUP_RETR), nrf24l01.readRegister(nrf24l01.REG_RF_CH), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP), nrf24l01.readRegister(nrf24l01.REG_RX_PW_P0), nrf24l01.readRegister(nrf24l01.REG_RX_PW_P1), nrf24l01.readRegister(nrf24l01.REG_FIFO_STATUS), nrf24l01.status())
+print("addresses", nrf24l01.setTxAddress(TX), nrf24l01.setRxAddress(RX), nrf24l01.setTxAddress([1, 2, 3, 4]), nrf24l01.setRxAddress([1, 2, 3, 4, 5, 6]))
+
+// acknowledged at once; acknowledged at the fourth attempt
+print("send", nrf24l01.send([1, 2, 3]), nrf24l01.failure(), nrf24l01.retries())
+print("send", nrf24l01.send([0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17]), nrf24l01.failure(), nrf24l01.retries())
+// never acknowledged: MAX_RT, and the driver clears the flag and empties the transmit queue
+print("send", nrf24l01.send([0xAA, 0xBB]), nrf24l01.failure(), nrf24l01.retries(), nrf24l01.status(), nrf24l01.readRegister(nrf24l01.REG_FIFO_STATUS))
+// so the next packet is the new one, and goes out
+print("send", nrf24l01.send([4, 5, 6]), nrf24l01.failure(), nrf24l01.retries())
+print("length", nrf24l01.send(mcu.bytes(0)), nrf24l01.failure(), nrf24l01.send([1, 2, 3, 4, 5, 6, 7, 8, 9]), nrf24l01.failure())
+
+print("limits", nrf24l01.channel(-1), nrf24l01.channel(126), nrf24l01.dataRate(500), nrf24l01.power(1), nrf24l01.power(-7))
+print("channel", nrf24l01.channel(90), nrf24l01.readRegister(nrf24l01.REG_RF_CH))
+print("rate", nrf24l01.dataRate(250), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP), nrf24l01.dataRate(2000), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP))
+print("power", nrf24l01.power(-18), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP), nrf24l01.power(-6), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP))
+// the other radio is on channel 76 at 1 Mbit/s: nobody acknowledges here
+print("other channel", nrf24l01.send([1]), nrf24l01.failure(), nrf24l01.retries())
+print("back", nrf24l01.channel(76), nrf24l01.dataRate(1000), nrf24l01.power(0), nrf24l01.readRegister(nrf24l01.REG_RF_SETUP), nrf24l01.send([2]), nrf24l01.failure())
+
+// receiving: a packet at 900 ms comes before listen() and is lost; of the
+// five from 1000 ms only the first is for this radio as it is set up
+until(950)
+nrf24l01.listen()
+until(1010)
+print("available", nrf24l01.available(), nrf24l01.status())
+const d = nrf24l01.receive()
+print("receive", d.len(), d[0], d[7], nrf24l01.available(), nrf24l01.receive().len(), nrf24l01.status())
+// four packets from 1020 ms: the chip keeps three
+until(1030)
+print("three", nrf24l01.status(), nrf24l01.readRegister(nrf24l01.REG_FIFO_STATUS), nrf24l01.available())
+const p1 = nrf24l01.receive()
+const p2 = nrf24l01.receive()
+const p3 = nrf24l01.receive()
+print("queue", p1[0], p2[0], p3[0], nrf24l01.receive().len())
+// settings are refused while listening (nothing is written)
+print("while listening", nrf24l01.channel(76), nrf24l01.setRxAddress(RX), nrf24l01.setTxAddress(TX), nrf24l01.dataRate(1000), nrf24l01.power(0))
+// send() while listening stops, sends and listens again: the packet at 1100 ms arrives
+print("send", nrf24l01.send([7]), nrf24l01.failure(), nrf24l01.retries())
+until(1110)
+const e = nrf24l01.receive()
+print("after send", e.len(), e[0])
+nrf24l01.stopListening()
+until(1160)
+print("stopped", nrf24l01.available())
+
+// in power-down the chip sends nothing and reports nothing: send() gives up after 100 ms
+nrf24l01.powerDown()
+print("power-down", nrf24l01.readRegister(nrf24l01.REG_CONFIG), nrf24l01.send([1]), nrf24l01.failure(), nrf24l01.readRegister(nrf24l01.REG_FIFO_STATUS))
+nrf24l01.powerUp()
+print("power-up", nrf24l01.send([8]), nrf24l01.failure())
+// listen() straight after powerDown() waits for the crystal (5 ms) before it counts as listening
+nrf24l01.powerDown()
+const t0 = mcu.millis()
+nrf24l01.listen()
+print("listen after power-down", mcu.millis() - t0 >= 5, nrf24l01.readRegister(nrf24l01.REG_CONFIG))
+nrf24l01.stopListening()
+
+// no chip on this chip select: the data line reads high
+const none = mcu.spi({ cs: "PC0" })
+const ce2 = mcu.pin("PC1")
+print("absent", nrf24l01.begin(none, ce2, 8), nrf24l01.setTxAddress(TX), nrf24l01.channel(76), nrf24l01.available(), nrf24l01.receive().len(), nrf24l01.send([1]), nrf24l01.failure())
+// a data line stuck low: every register reads 0
+const low = mcu.spi({ cs: "PB0" })
+print("stuck low", nrf24l01.begin(low, ce2, 8), nrf24l01.available(), nrf24l01.send([1]), nrf24l01.failure())
+print("done")

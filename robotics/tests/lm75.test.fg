@@ -1,0 +1,64 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { LM75, decodeTemperature, encodeLimit } from "../sensors/lm75.fg"
+
+// Pointer byte + registers of different widths (config: 1 byte, others: 2).
+struct Lm75Chip {
+    temp = 0x1980
+    cfg = 0
+    thyst = 0x4B00
+    tos = 0x5000
+    ptr = 0
+
+    i2cWrite(data: list) {
+        this.ptr = data[0]
+        if len(data) == 2 && this.ptr == 1 { this.cfg = data[1] }
+        if len(data) == 3 && this.ptr == 2 { this.thyst = data[1] * 256 + data[2] }
+        if len(data) == 3 && this.ptr == 3 { this.tos = data[1] * 256 + data[2] }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        if this.ptr == 1 { return [this.cfg] }
+        let w = this.temp
+        if this.ptr == 2 { w = this.thyst }
+        if this.ptr == 3 { w = this.tos }
+        return [w / 256, w % 256]
+    }
+}
+
+test("temperature words (LM75 9-bit and LM75A 11-bit tables)", () => {
+    expect(decodeTemperature(0x7D00)).toBeCloseTo(125.0)
+    expect(decodeTemperature(0x1900)).toBeCloseTo(25.0)
+    expect(decodeTemperature(0x0080)).toBeCloseTo(0.5)
+    expect(decodeTemperature(-128)).toBeCloseTo(-0.5)          // 0xFF80
+    expect(decodeTemperature(-6400)).toBeCloseTo(-25.0)        // 0xE700
+    expect(decodeTemperature(0x1920)).toBeCloseTo(25.125)      // LM75A
+    expect(decodeTemperature(-32)).toBeCloseTo(-0.125)         // LM75A 0xFFE0
+    expect(encodeLimit(80)).toBe(0x5000)
+    expect(encodeLimit(75)).toBe(0x4B00)
+    expect(encodeLimit(-25)).toBe(0xE700)
+    expect(encodeLimit(30.5)).toBe(0x1E80)
+})
+
+test("driver over the bus", (): error => {
+    let bus = new MockI2C()
+    let chip = bus.attach(0x48, new Lm75Chip())
+    let s = new LM75(bus)
+    expect(s.temperature()?).toBeCloseTo(25.5)
+    chip.temp = 0xE700
+    expect(s.temperature()?).toBeCloseTo(-25.0)
+    const th = s.thermostat()?
+    expect([th.hysteresis, th.overTemperature]).toEqual([75.0, 80.0])
+    s.setThermostat(-25, 30.5)?
+    expect([chip.thyst, chip.tos]).toEqual([0xE700, 0x1E80])
+    s.shutdown()?
+    expect(chip.cfg).toBe(1)
+    s.setInterruptMode(true)?
+    expect(s.config()?).toBe(3)
+    s.shutdown(false)?
+    expect(chip.cfg).toBe(2)
+    const [_, err] = new LM75(bus, 0x49).temperature()
+    expect(err).toBeError()
+    return nil
+})

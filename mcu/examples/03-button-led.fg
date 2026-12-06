@@ -1,0 +1,17 @@
+// 3. Button input: the LED is on while the user button is held.
+// mcu.button() is B1 on a NUCLEO, BOOT on the ESP boards, PA0 on a Blue/Black
+// Pill; on a Pico (GP15) and an Uno/Nano (D2) wire a push button to GND.
+// With the internal pull-up the pin reads true when released, false when pressed.
+//
+//   fogu mcu build examples/03-button-led.fg --board pico
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const button = mcu.button().inputPullUp()
+
+loop {
+    const pressed = !button.read()
+    led.write(pressed)
+    mcu.delay(10ms)
+}

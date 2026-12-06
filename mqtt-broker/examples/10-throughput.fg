@@ -1,0 +1,67 @@
+// 10 — Throughput patterns for the inline client: one call per message vs
+// publishMany (one native call per batch); next() vs drain() on the reading
+// side (drain does not wait: use it to fold "whatever arrived" on a timer).
+// Also: size the queue so nothing is dropped.
+//
+//   fogu examples/10-throughput.fg [n = 50000]
+//
+// The numbers depend on the machine and its load; tests/bench.fg measures
+// TCP clients too.
+import mqttd from "mqtt-broker"
+import time from "fogu:time"
+
+let n = 50000
+if len(Fogu.args) > 0 {
+    n = int(Fogu.args[0])
+}
+// `queue`: messages an inline subscription keeps before dropping the oldest
+const b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 100 })?
+const c = b.inline()
+
+fn rate(count, secs) {
+    return `${int(float(count) / secs)} msg/s`
+}
+
+// 1. publish() in a loop: one native call (and one JSON request) per message
+let sub = c.subscribe("bench/#")?
+let t0 = time.monotonic()
+for i in 0..n {
+    c.publish("bench/one", "payload-0123456789")
+}
+print("publish() loop:       ", rate(n, time.monotonic() - t0))
+
+// reading one by one with next()
+t0 = time.monotonic()
+let got = 0
+while got < n && sub.next(2s) != nil {
+    got += 1
+}
+print("next() one by one:    ", rate(got, time.monotonic() - t0), `(${got} received)`)
+sub.close()
+
+// 2. publishMany(): 1000 messages per native call
+sub = c.subscribe("bench/#")?
+let batch = []
+for i in 0..1000 {
+    batch.push(["bench/many", "payload-0123456789"])
+}
+t0 = time.monotonic()
+for i in 0..(n / 1000) {
+    c.publishMany(batch)?
+}
+print("publishMany() x1000:  ", rate(n / 1000 * 1000, time.monotonic() - t0))
+
+// reading in batches with drain() (up to 1000 per call, no waiting)
+t0 = time.monotonic()
+got = 0
+while got < n {
+    const items = sub.drain(1000)
+    if len(items) == 0 {
+        break
+    }
+    got += len(items)
+}
+print("drain(1000) batches:  ", rate(got, time.monotonic() - t0), `(${got} received)`)
+print("dropped:", sub.dropped(), "· queued now:", sub.queued())
+sub.close()
+b.close()

@@ -1,0 +1,49 @@
+// Behaviour beyond the conformance tests; the expected output (extras.out)
+// comes from the old native fogu:array / fogu:dataframe / fogu:ml modules.
+import np from "../array.fg"
+import df from "../dataframe.fg"
+import ml from "../ml.fg"
+
+// ---------- floats keep their type through the bridge ----------
+const f = df.frame([{ a: 2.0, b: 1, c: "x" }, { a: 0.5, b: nil, c: "y" }])
+print(f.toString())
+print(f.toRows(), f.fillNil(3.0).col("b"), f.withColumn("d", 1.0).col("d"))
+print(f.toJson(), f.toCsv())
+print(f.array().toList(), f.array("a").shape)
+
+// ---------- NaN and infinities ----------
+const z = np.array([0, 1, 4]).log()
+print(z.toList(), z.get(0), np.array([0]).div(0).toList(), z.max(), z.min())
+print(df.frame({ v: [1, nil] }).array().toList())
+
+// ---------- errors as values ----------
+const [r, re] = df.readCsv("does-not-exist.csv")
+print(r, re)
+const [j, je] = df.readJson("does-not-exist.json")
+print(j, je)
+const [mm, me] = ml.load("does-not-exist.json")
+print(mm, me)
+const [p, pe] = ml.train("linear", [[1, 2], [3]], [1, 2])
+print(p, pe)
+const [q, qe] = ml.train("svm", [[0], [1], [2]], ["a", "b", "c"])
+print(q, qe)
+const [rows, ce] = df.frame({ a: [1] }).sql("SELEC 1")
+print(rows, ce)
+
+// ---------- a model saved by the old fogu:ml ----------
+const old = ml.load("fixtures/tree_fogu_ml.json")?
+print(old.kind, old.features, old.classes, old.predict([[0, 0.5], [5, 5.5]])?, old.toString())
+
+// ---------- misc ----------
+print(np.zeros([2, 3]).shape, np.ones(2).toList(), np.full([2], 7).toList(), np.eye(3).sum())
+print(np.arange(6).reshape([2, 3]).sum(0).toList(), np.arange(6).reshape(2, 3).T().shape, np.arange(4).cumsum().toList())
+print(np.array([[1, 2], [3, 4]]).flatten().toList(), np.array([1, 2]).maximum(np.array([2, 1])).toList(), np.array(5).toList())
+const sc = ml.scaler([[1, 2], [3, 6]])
+print(sc.std, sc.min, sc.max, sc.inverse([[0, 0]]))
+print(ml.split([[1], [2], [3], [4]], ["a", "b", "c", "d"], { test: 0.5, shuffle: false }))
+print(ml.split([[1.0], [2.5]], nil, { test: 0.5, seed: 3 }))
+print(ml.train("ridge", [[1], [2], [3]], [2, 4, 6], { alpha: 0.1 })?.kind, ml.train("forestRegressor", [[1], [2], [3], [4]], [1, 2, 3, 4], { trees: 5, seed: 1 })?.predict([2.5])? > 0)
+print(ml.train("knn", [[0], [1], [10], [11]], [1, 1, 2, 2], { k: 2 })?.predict([[0.2], [10.4]])?, ml.models)
+print(df.fromCsv("a;b\n1;x\n2;y\n")?.columns, df.fromCsv("1,2\n3,4\n", { header: false })?.toRows())
+print(f.describe().toString())
+print(df.concat([f, df.frame({ z: [true] })]).toString())

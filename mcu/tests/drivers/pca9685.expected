@@ -1,0 +1,69 @@
+begin true true
+servo true true true true true
+ends true true true
+# channel 16 and channel -1 do not exist
+range true true false false false
+reversed true true true
+limited true true true true true true
+# round(25 MHz / (4096 * f)) - 1: 50 Hz -> 122.07 -> 121; 1000 Hz -> 6.10 -> 5; 24 Hz -> 254.3 -> 253;
+# 1526 Hz -> 4.0 -> 3; 60 Hz -> 101.7 -> 101; outside 24..1526 Hz the limits 3 and 255
+prescale 121 5 253 3 101 3 255 255
+# the datasheet's example (PRE_SCALE register): 200 Hz -> round(30.52) - 1 = 30; above 1526 Hz: 3, however large;
+# below 1 Hz: 255; 25 Hz -> 244.1 -> 243; 23 Hz -> 265.4 -> 264, limited to 255
+more prescale 30 3 3 255 243 255
+# (prescale + 1) * 4096 / 25 MHz: 19988.5 µs (50.03 Hz), 655.4 µs, 41943 µs
+# prescale 30: 31 * 4096 / 25 = 5079.04 µs (196.9 Hz)
+period 19988 655 41943 5079
+# of 4096 steps per 19988 µs: 1500 µs = 307.4, 10000 µs = 2049.2
+steps 0 307 2049 4095
+# a negative pulse: 0; 1 µs = 0.2 steps -> 0; 3 µs = 0.61 -> 1; 19985 µs = 4095.4 -> 4095;
+# 19987 µs = 4095.8 would round to 4096, which is "always on": limited to 4095
+more steps 0 0 1 4095 4095 4095
+absent false false false false false false
+done
+# begin: MODE1 = auto-increment + sleep, MODE2 = totem pole, all channels off, 200 Hz (prescale 30)
+[i2c] W 0x40: 00 30
+[i2c] W 0x40: 01 04
+[i2c] W 0x40: FA 00 00 00 10
+[i2c] W 0x40: 00 30
+[i2c] W 0x40: FE 1E
+[i2c] W 0x40: 00 20
+[i2c] W 0x40: 00 A0
+# 50 Hz: prescale 121 = 0x79, written asleep, then wake and restart
+[i2c] W 0x40: 00 30
+[i2c] W 0x40: FE 79
+[i2c] W 0x40: 00 20
+[i2c] W 0x40: 00 A0
+# channel 0 (register 0x06): off at step 307 = 0x0133 (1500 µs); channel 1: 205 = 0xCD (1000 µs)
+[i2c] W 0x40: 06 00 00 33 01
+[i2c] W 0x40: 0A 00 00 CD 00
+# channel 15 (0x42): 2048 = 0x0800; channel 2: full off; channel 3: full on
+[i2c] W 0x40: 42 00 00 00 08
+[i2c] W 0x40: 0E 00 00 00 10
+[i2c] W 0x40: 12 00 10 00 00
+# channel 4: 500 µs = 102 steps, 2500 µs = 512 steps (twice: 200 degrees is limited to 180)
+[i2c] W 0x40: 16 00 00 66 00
+[i2c] W 0x40: 16 00 00 00 02
+[i2c] W 0x40: 16 00 00 00 02
+# channel 5 with the range 1000..2000 µs: 90 degrees is 1500 µs again; then off
+[i2c] W 0x40: 1A 00 00 33 01
+[i2c] W 0x40: 1A 00 00 00 10
+# channel 6 (0x1E) with the range 2500..500 µs: 0 degrees = 2500 µs = 512 steps; 45 degrees = 2000 µs
+# = 409.8 -> 410 = 0x019A; -10 degrees is limited to 0
+[i2c] W 0x40: 1E 00 00 00 02
+[i2c] W 0x40: 1E 00 00 9A 01
+[i2c] W 0x40: 1E 00 00 00 02
+# channel 7 (0x22) with the range 0..100000 µs: 0 µs is full off; 100000 µs is longer than the period: 4095 steps
+[i2c] W 0x40: 22 00 00 00 10
+[i2c] W 0x40: 22 00 00 FF 0F
+# channel 8 (0x26): 1 step, 4095 steps, full on (5000 >= 4096), full off (-1)
+[i2c] W 0x40: 26 00 00 01 00
+[i2c] W 0x40: 26 00 00 FF 0F
+[i2c] W 0x40: 26 00 10 00 00
+[i2c] W 0x40: 26 00 00 00 10
+[i2c] NACK 0x41
+[i2c] NACK 0x41
+[i2c] NACK 0x41
+[i2c] NACK 0x41
+[i2c] NACK 0x41
+[i2c] NACK 0x41

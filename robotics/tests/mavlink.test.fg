@@ -1,0 +1,182 @@
+import { test, expect } from "fogu:test"
+import {
+    Mavlink, Parser, encode, decode, packPayload, unpackPayload, message, register, crcExtra
+} from "../protocols/mavlink.fg"
+
+// Reference frames produced by an independent Python implementation of the
+// MAVLink reference algorithm (x25 accumulate + CRC_EXTRA, struct.pack).
+const HB_V1 = "fe0907010100000000000203510403faad"
+const HB_V2 = "fd090000070101000000000000000203510403a4ac"
+const ATT_V1 = "fe1cff2ac81e40e20100cdcccc3dcdcc4cbe0000c03f0ad7233c0ad7a33c8fc2f5bc45d7"
+const ATT_V2 = "fd1c0000ff2ac81e000040e20100cdcccc3dcdcc4cbe0000c03f0ad7233c0ad7a33c8fc2f5bc6e42"
+const TEXT_V2 = "fd0e0000010101fd00000650726541726d3a20636865636b6513"
+const GPI_V2 = "fd1c0000020101210000881300004c52401c44f4170540720700e02e00009600ecff05002823bc92"
+const ARM_V1 = "fe2103ffbe4c0000803f000000000000000000000000000000000000000000000000900101010070fd"
+
+const HEARTBEAT = { custom_mode: 0, type: 2, autopilot: 3, base_mode: 81, system_status: 4, mavlink_version: 3 }
+const ATTITUDE = {
+    time_boot_ms: 123456, roll: 0.1, pitch: -0.2, yaw: 1.5, rollspeed: 0.01, pitchspeed: 0.02, yawspeed: -0.03
+}
+
+test("CRC_EXTRA computed from the definitions equals the published values", () => {
+    const known = {
+        HEARTBEAT: 50, SYS_STATUS: 124, SET_MODE: 89, PARAM_REQUEST_READ: 214, PARAM_VALUE: 220,
+        GPS_RAW_INT: 24, ATTITUDE: 39, GLOBAL_POSITION_INT: 104, RC_CHANNELS: 118,
+        REQUEST_DATA_STREAM: 148, VFR_HUD: 20, COMMAND_LONG: 152, COMMAND_ACK: 143, STATUSTEXT: 83
+    }
+    const lengths = {
+        HEARTBEAT: 9, SYS_STATUS: 31, SET_MODE: 6, PARAM_REQUEST_READ: 20, PARAM_VALUE: 25,
+        GPS_RAW_INT: 30, ATTITUDE: 28, GLOBAL_POSITION_INT: 28, RC_CHANNELS: 42,
+        REQUEST_DATA_STREAM: 6, VFR_HUD: 20, COMMAND_LONG: 33, COMMAND_ACK: 3, STATUSTEXT: 51
+    }
+    for name, extra in known {
+        const def = message(name)
+        expect(def.extra).toBe(extra)
+        expect(crcExtra(def.name, def.fields)).toBe(extra)
+        expect(def.length).toBe(lengths[name])
+    }
+    expect(message(30).name).toBe("ATTITUDE")
+    expect(message(9999)).toBeNil()
+})
+
+test("HEARTBEAT v1 and v2 match the reference bytes", (): error => {
+    const payload = packPayload("HEARTBEAT", HEARTBEAT)?
+    expect(payload.hex()).toBe("000000000203510403")
+    const v1 = encode(0, payload, { version: 1, seq: 7 })?
+    expect(v1.hex()).toBe(HB_V1)
+    const v2 = encode(0, payload, { seq: 7 })?
+    expect(v2.hex()).toBe(HB_V2)
+    return nil
+})
+
+test("ATTITUDE, GLOBAL_POSITION_INT, STATUSTEXT (truncated), COMMAND_LONG", (): error => {
+    const att = packPayload(30, ATTITUDE)?
+    expect((encode(30, att, { version: 1, seq: 255, sysid: 42, compid: 200 })?).hex()).toBe(ATT_V1)
+    expect((encode(30, att, { version: 2, seq: 255, sysid: 42, compid: 200 })?).hex()).toBe(ATT_V2)
+    const text = packPayload("STATUSTEXT", { severity: 6, text: "PreArm: check" })?
+    expect(len(text)).toBe(51)
+    expect((encode(253, text, { seq: 1 })?).hex()).toBe(TEXT_V2)        // 51 -> 14 payload bytes
+    const gpi = packPayload("GLOBAL_POSITION_INT", {
+        time_boot_ms: 5000, lat: 473977420, lon: 85455940, alt: 488000, relative_alt: 12000,
+        vx: 150, vy: -20, vz: 5, hdg: 9000
+    })?
+    expect((encode(33, gpi, { seq: 2 })?).hex()).toBe(GPI_V2)
+    let gcs = new Mavlink(255, 190, 1)
+    gcs.seq = 3
+    expect((gcs.arm(1, 1)?).hex()).toBe(ARM_V1)
+    expect(gcs.seq).toBe(4)
+    return nil
+})
+
+test("decode: fields, zero-extension of truncated payloads", (): error => {
+    const hb = decode(bytes(HB_V1, "hex"))?
+    expect(hb.version).toBe(1)
+    expect(hb.seq).toBe(7)
+    expect(hb.name).toBe("HEARTBEAT")
+    expect(hb.fields).toEqual(HEARTBEAT)
+    expect(hb.checked).toBe(true)
+    const att = decode(bytes(ATT_V2, "hex"))?
+    expect(att.version).toBe(2)
+    expect(att.sysid).toBe(42)
+    expect(att.compid).toBe(200)
+    expect(att.msgid).toBe(30)
+    expect(att.fields.time_boot_ms).toBe(123456)
+    expect(att.fields.roll).toBeCloseTo(0.1, 1.0e-7)
+    expect(att.fields.yawspeed).toBeCloseTo(-0.03, 1.0e-7)
+    const text = decode(bytes(TEXT_V2, "hex"))?
+    expect(len(text.payload)).toBe(14)
+    expect(text.fields).toEqual({ severity: 6, text: "PreArm: check" })
+    const gpi = decode(bytes(GPI_V2, "hex"))?
+    expect(gpi.fields.lat).toBe(473977420)
+    expect(gpi.fields.vy).toBe(-20)
+    expect(gpi.fields.hdg).toBe(9000)
+    const cmd = decode(bytes(ARM_V1, "hex"))?
+    expect(cmd.fields.command).toBe(400)
+    expect(cmd.fields.param1).toBe(1.0)
+    expect(cmd.sysid).toBe(255)
+    // An all-zero payload keeps one byte in v2.
+    const zero = encode(0, packPayload("HEARTBEAT")?)?
+    expect(len(zero)).toBe(13)
+    expect((decode(zero)?).fields.mavlink_version).toBe(0)
+    return nil
+})
+
+test("errors are values", () => {
+    let bad = bytes(HB_V2, "hex")
+    bad[12] = 0x99
+    const [a, e1] = decode(bad)
+    expect(a).toBeNil()
+    expect(e1.message).toBe("mavlink: checksum mismatch")
+    const [_b, e2] = decode(bytes(HB_V2, "hex").slice(0, 10))
+    expect(e2).toBeError()
+    const [_c, e3] = packPayload("NOPE", {})
+    expect(e3.message).toBe("mavlink: unknown message NOPE")
+    const [_d, e4] = encode(4242, [1, 2, 3])
+    expect(e4).toBeError()
+    const [_e, e5] = packPayload("STATUSTEXT", { text: "x".repeat(51) })
+    expect(e5).toBeError()
+    const [_f, e6] = encode(300, [1], { version: 1, extra: 0 })
+    expect(e6).toBeError()
+})
+
+test("streaming parser: chunks, garbage, resync after a corrupted frame, lost count", () => {
+    let rx = new Parser()
+    let corrupt = bytes(ATT_V2, "hex")
+    corrupt[15] = 0x00
+    const wire = bytes([0x00, 0x11, 0xFE]).concat(
+        bytes(HB_V1, "hex"), bytes([0xFD, 0x03]), bytes(ATT_V2, "hex"), corrupt, bytes(TEXT_V2, "hex"),
+        bytes(GPI_V2, "hex")
+    )
+    let names = []
+    let i = 0
+    while i < len(wire) {
+        let end = i + 11
+        if end > len(wire) { end = len(wire) }
+        for f in rx.feed(wire.slice(i, end)) { names.push(f.name) }
+        i = end
+    }
+    expect(names).toEqual(["HEARTBEAT", "ATTITUDE", "STATUSTEXT", "GLOBAL_POSITION_INT"])
+    expect(rx.frames).toBe(4)
+    expect(rx.badCrc > 0).toBe(true)
+    expect(len(rx.pending)).toBe(0)
+})
+
+test("sequence gaps are counted per sender", (): error => {
+    let tx = new Mavlink(1, 1)
+    let rx = new Parser()
+    rx.feed(tx.heartbeat()?)
+    tx.heartbeat()?                       // seq 1 never arrives
+    tx.heartbeat()?                       // seq 2 never arrives
+    rx.feed(tx.heartbeat()?)
+    expect(rx.lost).toBe(2)
+    expect(tx.seq).toBe(4)
+    return nil
+})
+
+test("custom messages: register, round trip, unknown ids", (): error => {
+    const def = register({ id: 147, name: "BATTERY_STATUS_MINI", fields: [
+        ["current_consumed", "i32"], ["voltages", "u16", 4], ["temperature", "i16"], ["id", "u8"]
+    ] })
+    expect(def.length).toBe(15)
+    let link = new Mavlink(9, 1)
+    const frame = link.send("BATTERY_STATUS_MINI", { current_consumed: -5, voltages: [4100, 4090, 0, 0], temperature: -150, id: 2 })?
+    const back = decode(frame)?
+    expect(back.fields).toEqual({ current_consumed: -5, voltages: [4100, 4090, 0, 0], temperature: -150, id: 2 })
+    // A frame of an unregistered message is delivered unverified.
+    const raw = encode(70000, [1, 2, 3], { extra: 17 })?
+    const f = decode(raw)?
+    expect(f.msgid).toBe(70000)
+    expect(f.name).toBeNil()
+    expect(f.checked).toBe(false)
+    expect(f.payload.toList()).toEqual([1, 2, 3])
+    // u64 round trip and RC channels.
+    const gps = unpackPayload("GPS_RAW_INT", packPayload("GPS_RAW_INT", { time_usec: 1700000000123456, lat: -338650000, fix_type: 3, satellites_visible: 11 })?)?
+    expect(gps.time_usec).toBe(1700000000123456)
+    expect(gps.lat).toBe(-338650000)
+    expect(gps.satellites_visible).toBe(11)
+    const rcp = unpackPayload(65, packPayload(65, { chan1_raw: 1500, chan18_raw: 1999, chancount: 18, rssi: 200 })?)?
+    expect(rcp.chan1_raw).toBe(1500)
+    expect(rcp.chan18_raw).toBe(1999)
+    expect(rcp.rssi).toBe(200)
+    return nil
+})

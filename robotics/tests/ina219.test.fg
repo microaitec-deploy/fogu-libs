@@ -1,0 +1,67 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { Reg16Device } from "./_reg16.fg"
+import { INA219 } from "../sensors/ina219.fg"
+
+test("begin resets and writes the default configuration", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x40, new Reg16Device())
+    let ina = new INA219(bus)
+    ina.begin()?
+    expect(c.writes).toEqual([[0x00, 0x8000], [0x00, 0x399F]])
+    expect(ina.configure(16, 40, 0x0F, 7)?).toBe(0x07FF)      // 16 V, PGA /1, 128 samples
+    expect(ina.configure(32, 160, 3, 5)?).toBe(0x319D)
+    const [_, err] = ina.configure(24, 320)
+    expect(err).toBeError()
+    ina.configure()?
+    ina.sleep(true)?
+    expect(c.get(0x00)).toBe(0x3998)
+    ina.sleep(false)?
+    expect(c.get(0x00)).toBe(0x399F)
+    return nil
+})
+
+test("calibration register maths", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x40, new Reg16Device())
+    let ina = new INA219(bus)
+    // 0.1 ohm, 3.2 A: LSB = 3.2 / 32768, Cal = trunc(0.04096 / (LSB * 0.1)) = 4194
+    expect(ina.calibrate(0.1, 3.2)?).toBe(4194)
+    expect(c.get(0x05)).toBe(4194)
+    expect(ina.currentLsb).toBeCloseTo(9.766332856461612e-05, 1.0e-12)
+    expect(ina.powerLsb).toBeCloseTo(1.9532665712923224e-03, 1.0e-11)
+    // The classic "32 V, 2 A" setup: 100 uA per bit -> 4096.
+    expect(ina.calibrateLsb(0.1, 0.0001)?).toBe(4096)
+    expect(ina.currentLsb).toBeCloseTo(0.0001, 1.0e-12)
+    const [_, err] = ina.calibrate(0.0001, 0.001)
+    expect(err).toBeError()
+    return nil
+})
+
+test("voltage, current and power", (): error => {
+    let bus = new MockI2C()
+    const c = bus.attach(0x40, new Reg16Device())
+    let ina = new INA219(bus)
+    const [_, early] = ina.current()
+    expect(early.message).toBe("ina219: call calibrate() first")
+    ina.calibrateLsb(0.1, 0.0001)?
+    c.set(0x01, 2000)            // 20 mV across the shunt
+    c.set(0x02, 0x5DC2)          // 3000 * 4 mV = 12 V, CNVR set
+    c.set(0x04, 2000)            // 0.2 A
+    c.set(0x03, 1200)            // 1200 * 2 mW = 2.4 W
+    const m = ina.read()?
+    expect(m.busV).toBeCloseTo(12.0, 1.0e-9)
+    expect(m.shuntV).toBeCloseTo(0.02, 1.0e-9)
+    expect(m.loadV).toBeCloseTo(12.02, 1.0e-9)
+    expect(m.current).toBeCloseTo(0.2, 1.0e-9)
+    expect(m.power).toBeCloseTo(2.4, 1.0e-9)
+    expect(ina.overflow()?).toBe(false)
+    // Reverse current and the overflow flag.
+    c.set(0x01, -2000)
+    c.set(0x04, -1234)
+    c.set(0x02, 0x5DC3)
+    expect(ina.shuntVoltage()?).toBeCloseTo(-0.02, 1.0e-9)
+    expect(ina.current()?).toBeCloseTo(-0.1234, 1.0e-9)
+    expect(ina.overflow()?).toBe(true)
+    return nil
+})

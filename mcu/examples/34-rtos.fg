@@ -1,0 +1,141 @@
+
+// 34. What the scheduler guarantees, as a self-test: a task that never waits
+// cannot stop the others (preemption at the 1 ms tick); a higher-priority
+// task runs as soon as its sleep ends, busy or not; a mutex held by the low
+// busy task lends it the waiting high task's priority, so the middle ones
+// (this program spinning, the periodic task) cannot starve it — priority
+// inheritance; a periodic task with delayUntil keeps its period without
+// drift; a queue filled from a timer interrupt and emptied here; each task's
+// CPU share. Three tasks (the Uno's limit). Prints `ok …` / `FAIL …` lines
+// and `done: N ok, M failed`.
+//
+// On the ESP chips the program runs on esp-rtos (preemptive too, with its own
+// mutex rules and no CPU accounting: those checks print `skip` there).
+//
+//   fogu mcu run examples/34-rtos.fg --board uno --port COM5 --seconds 8
+
+import mcu from "mcu"
+
+let passed: u8 = 0
+let failed: u8 = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+let stop = false
+let busyLoops = 0
+let highRuns = 0
+let highLate = 0
+let lockWait = 0
+let periodic = 0
+let worstJitter = 0
+let fromIsr = 0
+const lock = mcu.mutex()
+const events = mcu.isrQueue(8)
+
+// priority 0, never waits: holds the lock while it spins
+fn busy() {
+    while !stop {
+        lock.lock()
+        let n = 0
+        while n < 30 {
+            n += 1
+        }
+        lock.unlock()
+        busyLoops += 1
+    }
+}
+
+// priority 3: wakes every 50 ms, takes the lock the busy task holds
+fn high() {
+    let next = mcu.millis()
+    while !stop {
+        next += 50
+        mcu.delayUntil(next)
+        const late = mcu.millis() - next
+        if late > highLate {
+            highLate = late
+        }
+        const t = mcu.millis()
+        lock.lock()
+        lock.unlock()
+        const w = mcu.millis() - t
+        if w > lockWait {
+            lockWait = w
+        }
+        highRuns += 1
+    }
+}
+
+// priority 1: every 20 ms with delayUntil (no drift)
+fn tick20() {
+    let next = mcu.millis() + 20
+    while !stop {
+        mcu.delayUntil(next)
+        const j = mcu.millis() - next
+        if j > worstJitter {
+            worstJitter = j
+        }
+        periodic += 1
+        next += 20
+    }
+}
+
+if !mcu.tasksSupported() {
+    print("skip tasks (not on this chip)")
+    print("done: 0 ok, 0 failed")
+} else {
+    const tBusy = mcu.task(busy, { name: "busy", priority: 0, stack: 160 })
+    const tHigh = mcu.task(high, { name: "high", priority: 3, stack: 160 })
+    const tTick = mcu.task(tick20, { name: "tick20", priority: 1, stack: 160 })
+    const timer = mcu.timer(10ms, () => {
+        events.trySend(mcu.millis())
+    }, { immediate: true })
+    check("3 tasks and a timer", mcu.tasks() == 3 && tBusy.ok())
+
+    // this program (priority 1) spins half of the time and drains the queue
+    const t0 = mcu.millis()
+    let reports = 0
+    while mcu.elapsed(t0) < 1000 {
+        let n = 0
+        while n < 2000 {
+            n += 1
+        }
+        while events.available() {
+            events.receive()
+            fromIsr += 1
+        }
+        mcu.delay(5ms)
+        reports += 1
+    }
+    timer.cancel()
+    stop = true
+    mcu.delay(60ms)
+    check(`main ran ${reports}x beside busy`, reports >= 20)
+    check(`busy task looped ${busyLoops}x`, busyLoops > 5)
+    check(`high: ${highRuns}x, <= ${highLate} ms late`, highRuns >= 18 && highRuns <= 21 && highLate <= 3)
+    if tBusy.cpu() < 0 {
+        print("skip priority inheritance (esp-rtos's mutexes)")
+    } else {
+        check(`lock wait <= ${lockWait} ms`, lockWait <= 5)
+    }
+    check(`periodic: ${periodic}x, jitter <= ${worstJitter} ms`, periodic >= 48 && periodic <= 52 && worstJitter <= 5)
+    check(`queue from the ISR: ${fromIsr} values`, fromIsr >= 90 && fromIsr <= 101)
+    check("all stopped", !tBusy.running() && !tHigh.running() && !tTick.running())
+    for i in 0..mcu.tasks() {
+        print("  ", mcu.taskInfo(i))
+    }
+    const cpuBusy = tBusy.cpu()
+    if cpuBusy < 0 {
+        print("skip cpu shares (not reported on this chip)")
+    } else {
+        check(`busy ${cpuBusy}%, main ${mcu.cpuMain()}%`, cpuBusy >= 20)
+    }
+    print(`done: ${passed} ok, ${failed} failed`)
+}

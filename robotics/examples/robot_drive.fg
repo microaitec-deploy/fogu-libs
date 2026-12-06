@@ -1,0 +1,39 @@
+// A differential-drive robot driving a square: inverse kinematics turns the
+// commanded twist into wheel speeds, simulated encoders count ticks, and
+// odometry integrates them back into a pose.
+//
+//   fogu examples/robot_drive.fg
+
+import { DifferentialDrive } from "../motion/kinematics.fg"
+import { DifferentialOdometry } from "../motion/odometry.fg"
+import { roundTo } from "../math/util.fg"
+import { PI } from "../math/trig.fg"
+
+const TRACK = 0.14                    // m between the wheels
+const RADIUS = 0.0325                 // wheel radius, m
+const TICKS = 1440                    // encoder ticks per wheel revolution
+const DT = 0.01                       // control period, s
+
+let base = new DifferentialDrive(TRACK)
+let odo = new DifferentialOdometry(TICKS, RADIUS, TRACK)
+
+let leftTicks = 0.0
+let rightTicks = 0.0
+
+// Drives with linear speed `v` (m/s) and turn rate `w` (rad/s) for `seconds`.
+fn drive(v: float, w: float, seconds: float) {
+    const wheels = base.inverse(v, w)
+    const perMeter = TICKS / (2.0 * PI * RADIUS)
+    for i in 0..int(seconds / DT + 0.5) {
+        leftTicks += wheels.left * DT * perMeter
+        rightTicks += wheels.right * DT * perMeter
+        odo.update(int(leftTicks), int(rightTicks))
+    }
+}
+
+for side in 0..4 {
+    drive(0.25, 0.0, 2.0)             // 0.5 m forward
+    drive(0.0, PI / 4, 2.0)           // 90 degrees left on the spot
+    const p = odo.pose
+    print(`corner ${side + 1}: x ${roundTo(p.x, 3)}  y ${roundTo(p.y, 3)}  heading ${roundTo(p.theta * 180.0 / PI, 1)} deg`)
+}

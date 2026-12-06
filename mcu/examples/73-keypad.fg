@@ -1,0 +1,43 @@
+// 73 - A 4x4 matrix keypad: type a code, "#" checks it, "*" starts again.
+// Wiring (Uno): the membrane keypad's 8 wires, left to right with the keys
+// facing you, are rows 1..4 and columns 1..4 -> D9, D8, D7, D6, D5, D4, D3,
+// D2. No resistors: the chip's pull-ups are used. The board's LED lights for
+// a second when the code is right.
+// A 4x3 keypad (7 wires): keypad.begin4x3(row1, row2, row3, row4, col1, col2, col3).
+// Other boards: only the pin names change — Pico "GP2".."GP9", STM32
+// "PB3".."PB10" or any eight free pins, ESP any eight free GPIOs.
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import keypad from "mcu/drivers/keypad"
+
+const SECRET = "2580"
+const led = mcu.led().output()
+
+keypad.begin(mcu.pin("D9"), mcu.pin("D8"), mcu.pin("D7"), mcu.pin("D6"),
+             mcu.pin("D5"), mcu.pin("D4"), mcu.pin("D3"), mcu.pin("D2"))
+
+let typed = ""
+print("type the code, then #")
+loop {
+    const k = keypad.key()          // "" or the key that just went down
+    if k == "*" {
+        typed = ""
+        print("cleared")
+    } else if k == "#" {
+        if typed == SECRET {
+            print("open")
+            led.high()
+            mcu.delay(1s)
+            led.low()
+        } else {
+            print("wrong code")
+        }
+        typed = ""
+    } else if k != "" {
+        if typed.len() < 8 {
+            typed = typed + k
+        }
+        print("key", k)
+    }
+    mcu.delay(10ms)                 // the time between two scans is the debounce
+}

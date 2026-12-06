@@ -1,0 +1,69 @@
+// Hardware PWM (mock channels) and software PWM (a native thread toggling
+// the mock line).
+import gpio from "../main.fg"
+import time from "fogu:time"
+
+gpio.mock(true)
+
+const p = gpio.pwm(18, { freq: 1000, duty: 0.25 })?
+print(p.toString(), p.chip, p.channel, p.pin)
+let i = p.info()?
+print("1 kHz 25%:", i.period, i.pulse, i.freq, i.duty, i.enabled, i.polarity)
+p.freq(50)
+i = p.info()?
+print("50 Hz keeps the ratio:", i.period, i.pulse, i.duty)
+p.servo(0)
+print("servo 0:", p.info().pulse)
+p.servo(90)
+print("servo 90:", p.info().pulse)
+p.servo(180, 500us, 2500us)
+print("servo 180 (0.5-2.5 ms):", p.info().pulse)
+p.pulse(1200us)
+print("pulse 1.2 ms:", p.info().pulse)
+p.duty(1.0)
+print("duty 1:", p.info().duty)
+p.disable()
+print("disabled:", p.info().enabled)
+p.enable()
+p.set({ period: 2ms, duty: 0.5, polarity: "inversed" })
+i = p.info()?
+print("set:", i.period, i.pulse, i.polarity)
+const [_d, bad] = p.duty(2.0)
+print("duty 2:", bad.message)
+const [_b, busy] = gpio.pwm(12)
+print("GPIO12 shares channel 0:", busy.message)
+const [_n, none] = gpio.pwm(17)
+print("GPIO17:", none.message)
+const p1 = gpio.pwm(19, { freq: 100, duty: 0.5 })?
+print("GPIO19 → channel", p1.channel)
+const p2 = gpio.pwm(nil, { chip: 0, channel: 2 })?
+print("explicit chip/channel:", p2.chip, p2.channel)
+p.close()
+p1.close()
+p2.close()
+
+// software PWM on any pin
+const led = gpio.softPwm(23, { freq: 500, duty: 0.5 })?
+print(led.toString(), led.software, led.pin)
+time.delay(50ms)
+const c = led.info().cycles
+print("cycles after 50 ms (> 10):", c > 10)
+led.duty(1.0)
+time.delay(20ms)
+print("100% duty → level", gpio.mockGet(23))
+led.duty(0)
+time.delay(20ms)
+print("0% duty → level", gpio.mockGet(23))
+const [_f, fast] = led.freq(20000)
+print("20 kHz:", fast.message)
+led.close()
+print("closed: level", gpio.mockGet(23), "pin used:", gpio.mockState(23).used)
+
+// pin.pwm(): software PWM on a pin you already hold
+const pin = gpio.output(24)?
+const sp = pin.pwm({ freq: 200, duty: 0.1 })?
+time.delay(30ms)
+print("pin.pwm cycles > 2:", sp.info().cycles > 2)
+sp.close()
+pin.close()
+print("handles:", gpio.handles())

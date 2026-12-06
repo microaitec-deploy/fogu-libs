@@ -1,0 +1,97 @@
+// Interoperability with third-party clients, when they are installed:
+// Eclipse Paho for Python (TCP 3.1.1 and 5, WebSocket, TLS) and the
+// mosquitto_pub / mosquitto_sub command-line clients. Missing tools are
+// skipped (set PYTHONPATH for paho and PATH for mosquitto). TLS uses a
+// self-signed certificate made with openssl, when openssl is there.
+import mqttd from "../main.fg"
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+import time from "fogu:time"
+
+// found(cmd): the program exists (whatever its exit code)
+fn found(cmd, args) {
+    const [_r, err] = process.run(cmd, args)
+    return err == nil
+}
+
+fn has(cmd, args) {
+    const [r, err] = process.run(cmd, args)
+    return err == nil && r.code == 0
+}
+
+const dir = Fogu.asset("tests")
+const tmp = path.join(dir, "interop.tmp.d")
+fs.mkdir(tmp)?
+let tlsOpt = nil
+if has("openssl", ["version"]) {
+    const key = path.join(tmp, "key.pem")
+    const cert = path.join(tmp, "cert.pem")
+    const r = process.run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"])?
+    if r.code == 0 {
+        tlsOpt = { addr: "127.0.0.1:0", cert: cert, key: key }
+    }
+}
+const b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0", tls: tlsOpt })?
+print("broker:", b.tcp != nil, b.ws != nil, "tls:", b.tls != nil)
+b.publish("interop/retained", "from fogu", { qos: 1, retain: true })?
+const seen = b.subscribe("interop/#")?
+let failed = 0
+
+const python = Fogu.env.PYTHON ?? "python3"
+if has(python, ["-c", "import paho.mqtt.client"]) {
+    let args = [path.join(dir, "interop_paho.py"), str(b.port), b.ws.split(":")[1]]
+    if b.tls != nil {
+        args.push(b.tls.split(":")[1])
+    }
+    const r = process.run(python, args)?
+    print(r.stdout.trim())
+    if r.code != 0 || r.stdout.contains("FAIL") {
+        print(r.stderr)
+        failed += 1
+    }
+} else {
+    print("skip paho (pip install paho-mqtt, or set PYTHONPATH)")
+}
+
+if found("mosquitto_pub", ["--help"]) && found("mosquitto_sub", ["--help"]) {
+    // mosquitto_sub waits for 2 messages: the retained one and one from the inline client
+    const done = chan(1)
+    fg fn() {
+        done <- process.run("mosquitto_sub", ["-p", str(b.port), "-t", "interop/retained", "-t", "interop/mosq/in", "-C", "2", "-W", "5", "-v", "-i", "mosq-sub"])
+    }()
+    let ok = false
+    for i in 0..200 {
+        if b.clients().any((c) => c.clientId == "mosq-sub" && len(c.subscriptions) == 2) {
+            ok = true
+            break
+        }
+        time.delay(10ms)
+    }
+    b.publish("interop/mosq/in", "inline to mosquitto", { qos: 1 })?
+    const out = <-done
+    print("mosquitto_sub:", out.stdout.trim().lines())
+    const p = process.run("mosquitto_pub", ["-p", str(b.port), "-t", "interop/mosq/out", "-m", "mosquitto to inline", "-q", "2", "-V", "mqttv5"])?
+    print("mosquitto_pub exit:", p.code)
+    if !ok || !out.stdout.contains("inline to mosquitto") || p.code != 0 {
+        failed += 1
+    }
+} else {
+    print("skip mosquitto clients (apt install mosquitto-clients)")
+}
+
+// what the inline subscriber saw from the third-party clients
+let topics = []
+for m in seen.drain(10000) {
+    if !topics.contains(m.topic) {
+        topics.push(m.topic)
+    }
+}
+topics.sort()
+print("inline saw:", topics)
+b.close()
+fs.removeAll(tmp)
+if failed > 0 {
+    print("FAIL interop")
+    Fogu.exit(1)
+}

@@ -1,0 +1,128 @@
+import { test, expect } from "fogu:test"
+import { Pid, DIRECT, REVERSE } from "../control/pid.fg"
+import { RelayAutotune } from "../control/autotune.fg"
+import { OnOff } from "../control/onoff.fg"
+
+test("pid: hand-computed steps", () => {
+    // kp 2, ki 5, kd 1 at 100 ms -> working ki 0.5, kd 10.
+    let pid = new Pid(2.0, 5.0, 1.0)
+    pid.setpoint = 10.0
+    expect(pid.wki).toBeCloseTo(0.5)
+    expect(pid.wkd).toBeCloseTo(10.0)
+    // error 10: sum 5, output 2 * 10 + 5 - 10 * 0 = 25
+    expect(pid.compute(0.0, 1000)).toBe(true)
+    expect(pid.output).toBeCloseTo(25.0)
+    // Too early: nothing happens.
+    expect(pid.compute(2.0, 1050)).toBe(false)
+    expect(pid.output).toBeCloseTo(25.0)
+    // error 8: sum 9, dInput 2, output 16 + 9 - 20 = 5
+    expect(pid.compute(2.0, 1100)).toBe(true)
+    expect(pid.output).toBeCloseTo(5.0)
+    // error 5: sum 11.5, dInput 3, output 10 + 11.5 - 30 = -8.5 -> clamped to 0
+    expect(pid.compute(5.0, 1200)).toBe(true)
+    expect(pid.output).toBeCloseTo(0.0)
+    expect(pid.outputSum).toBeCloseTo(11.5)
+})
+
+test("pid: limits, anti-windup and sample time", () => {
+    let pid = new Pid(1.0, 10.0, 0.0)
+    pid.setOutputLimits(0.0, 20.0)
+    pid.setpoint = 100.0
+    for i in 0..50 { pid.compute(0.0, i * 100) }
+    expect(pid.output).toBeCloseTo(20.0)
+    expect(pid.outputSum).toBeCloseTo(20.0)       // the integral did not wind up
+    // Once the error reverses the output leaves the limit at the next step.
+    pid.compute(110.0, 5000)
+    expect(pid.output).toBeCloseTo(0.0)
+    expect(pid.outputSum).toBeCloseTo(10.0)
+    // Halving the sample time rescales the working gains.
+    let p2 = new Pid(2.0, 5.0, 1.0)
+    p2.setSampleTime(50)
+    expect(p2.wki).toBeCloseTo(0.25)
+    expect(p2.wkd).toBeCloseTo(20.0)
+})
+
+test("pid: reverse action, manual mode and bumpless transfer", () => {
+    let cooler = new Pid(2.0, 0.0, 0.0, REVERSE)
+    cooler.setpoint = 20.0
+    cooler.compute(25.0, 0)                       // too warm -> positive output
+    expect(cooler.output).toBeCloseTo(10.0)
+    cooler.setDirection(DIRECT)
+    cooler.compute(15.0, 100)
+    expect(cooler.output).toBeCloseTo(10.0)
+
+    let pid = new Pid(1.0, 1.0, 0.0)
+    pid.setpoint = 50.0
+    pid.setMode(false)
+    expect(pid.compute(10.0, 0)).toBe(false)
+    pid.output = 80.0                             // the operator sets the output by hand
+    pid.setMode(true, 50.0)                       // back to automatic at the setpoint
+    pid.compute(50.0, 100)
+    expect(pid.output).toBeCloseTo(80.0)          // no bump
+})
+
+test("pid: proportional on measurement", () => {
+    let pid = new Pid(2.0, 5.0, 0.0, DIRECT, false)
+    pid.setpoint = 10.0
+    // sum = 0.5 * 10 - 2 * 0 = 5, output = sum
+    pid.compute(0.0, 0)
+    expect(pid.output).toBeCloseTo(5.0)
+    // sum = 5 + 0.5 * 8 - 2 * 2 = 5, output 5
+    pid.compute(2.0, 100)
+    expect(pid.output).toBeCloseTo(5.0)
+})
+
+test("pid: closes the loop on a first-order plant", () => {
+    let pid = new Pid(2.0, 5.0, 0.0)
+    pid.setSampleTime(10)
+    pid.setOutputLimits(0.0, 100.0)
+    pid.setpoint = 10.0
+    let y = 0.0
+    let peak = 0.0
+    for i in 0..1000 {
+        pid.compute(y, i * 10)
+        y += (pid.output - y) / 1.0 * 0.01        // tau = 1 s, dt = 10 ms
+        if y > peak { peak = y }
+    }
+    expect(y).toBeCloseTo(10.0, 0.01)
+    expect(peak).toBeLessThan(11.5)
+})
+
+test("relay autotune on an integrating plant", () => {
+    // dy/dt = 0.5 * (u - bias); relay step 10 -> slope 5 units/s. With a
+    // noise band of 1 the input swings +-1 around the setpoint: period
+    // 4 * 1 / 5 = 0.8 s, Ku = 4 * 10 / (pi * 1) = 12.732.
+    let tune = new RelayAutotune(50.0, 100.0, 10.0, 1.0, 5)
+    let y = 50.0
+    let t = 0
+    while !tune.done && t < 60000 {
+        const u = tune.update(y, t)
+        y += 0.5 * (u - 100.0) * 0.001
+        t += 1
+    }
+    expect(tune.done).toBe(true)
+    expect(tune.tu).toBeCloseTo(0.8, 0.01)
+    expect(tune.ku).toBeCloseTo(12.732, 0.15)
+    const k = tune.tunings("pid")
+    expect(k.kp).toBeCloseTo(0.6 * tune.ku, 1.0e-9)
+    expect(k.ki).toBeCloseTo(1.2 * tune.ku / tune.tu, 1.0e-9)
+    expect(k.kd).toBeCloseTo(0.075 * tune.ku * tune.tu, 1.0e-9)
+    expect(tune.tunings("pi").kd).toBe(0.0)
+    expect(tune.update(y, t)).toBe(100.0)         // finished: output back to the bias
+})
+
+test("on/off control with hysteresis and minimum times", () => {
+    let heat = new OnOff(21.0, 1.0)
+    expect(heat.update(20.0, 0)).toBe(true)       // below 20.5
+    expect(heat.update(21.2, 1000)).toBe(true)    // inside the band: unchanged
+    expect(heat.update(21.6, 2000)).toBe(false)   // above 21.5
+    expect(heat.update(20.8, 3000)).toBe(false)
+    let cool = new OnOff(5.0, 2.0, true)
+    cool.minOffMs = 10000
+    cool.minOnMs = 5000
+    expect(cool.update(7.0, 0)).toBe(true)        // above 6
+    expect(cool.update(3.0, 1000)).toBe(true)     // wants off, but on for only 1 s
+    expect(cool.update(3.0, 5000)).toBe(false)
+    expect(cool.update(7.0, 9000)).toBe(false)    // wants on, but off for only 4 s
+    expect(cool.update(7.0, 15000)).toBe(true)
+})

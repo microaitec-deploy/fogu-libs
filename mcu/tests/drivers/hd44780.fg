@@ -1,0 +1,29 @@
+// Driver test: hd44780 on a simulated HD44780 wired to six pins
+// (hd44780.json; RS PB0, E PB1, D4..D7 PB2..PB5): the model takes a nibble at
+// each falling edge of E, checks the datasheet's timing (E pulse width, data
+// stable while E is high, 40 ms after power-up, the execution time of every
+// instruction) and prints its display memory at the end. A display that is
+// not there cannot be noticed (R/W is on GND): only what the driver refuses
+// itself is tested as an error.
+// boards: host
+// not on: pico uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hd44780 from "mcu/drivers/hd44780"
+
+const rs = mcu.pin("PB0")
+const e = mcu.pin("PB1")
+const d4 = mcu.pin("PB2")
+const d5 = mcu.pin("PB3")
+const d6 = mcu.pin("PB4")
+const d7 = mcu.pin("PB5")
+// before begin() every call is refused
+print("no begin", hd44780.text(0, 0, "x"), hd44780.write("x"), hd44780.clear(), hd44780.cursor(0, 0), hd44780.writeCode(0))
+// sizes the chip's memory does not hold are refused before anything is sent
+print("bad size", hd44780.begin(rs, e, d4, d5, d6, d7, 0, 2), hd44780.begin(rs, e, d4, d5, d6, d7, 41, 2), hd44780.begin(rs, e, d4, d5, d6, d7, 16, 5), hd44780.begin(rs, e, d4, d5, d6, d7, 21, 4))
+const t0 = mcu.millis()
+print("begin", hd44780.begin(rs, e, d4, d5, d6, d7, 16, 2), mcu.millis() - t0 >= 50)
+print("text", hd44780.text(0, 0, "Hello"), hd44780.text(3, 1, "Fogu 42 and more"))
+print("outside", hd44780.text(0, 2, "x"), hd44780.text(16, 0, "x"), hd44780.cursor(-1, 0))
+print("char", hd44780.createChar(0, [0x04, 0x0E, 0x0E, 0x0E, 0x1F, 0x00, 0x04, 0x00]), hd44780.cursor(15, 0), hd44780.writeCode(0), hd44780.createChar(8, [0, 0, 0, 0, 0, 0, 0, 0]), hd44780.createChar(1, [1, 2, 3]))
+print("show", hd44780.show(true, true, false), hd44780.home(), hd44780.write("J"))
+print("done")

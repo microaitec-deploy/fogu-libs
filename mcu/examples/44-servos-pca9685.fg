@@ -1,0 +1,25 @@
+// 44 - PCA9685: 16 servos (or LEDs) on two wires.
+// Wiring: VCC to 3.3 V (logic), V+ to the servo supply (5..6 V, NOT from the
+// board's regulator), GND common, SDA, SCL; 0x40. Servos plug into the 3-pin rows.
+import mcu from "mcu"
+import pca9685 from "mcu/drivers/pca9685"
+
+const bus = mcu.i2c()
+if !pca9685.begin(bus, 0x40) {
+    print("no PCA9685 at 0x40")
+}
+pca9685.frequency(50)                         // servos: 50 Hz
+// pca9685.servoRange(1000, 2000)             // for servos that want 1..2 ms for 0..180 degrees
+
+let angle: u8 = 0                         // 0..180: one byte of RAM (a write outside 0..255 stops the program)
+let step: i8 = 10
+loop {
+    pca9685.servo(0, angle)                   // channel 0 sweeps
+    pca9685.servo(1, 180 - angle)             // channel 1 mirrors it
+    pca9685.duty(15, angle * 4096 / 180)      // an LED on channel 15 fades with it
+    angle += step
+    if angle >= 180 || angle <= 0 {
+        step = -step
+    }
+    mcu.delay(100ms)
+}

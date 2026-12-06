@@ -1,0 +1,9 @@
+import mqttd from "mqtt-broker"
+
+const b = mqttd.start({ tcp: "127.0.0.1:1883" })?
+print("listening on", b.url)
+const sub = b.subscribe("hello/#")?
+b.publish("hello/world", "hi from the broker")?
+const msg = sub.next(1s)
+print(msg.topic, msg.payload)
+b.close()

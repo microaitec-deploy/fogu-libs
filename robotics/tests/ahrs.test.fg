@@ -1,0 +1,83 @@
+import { test, expect } from "fogu:test"
+import { Madgwick, Mahony } from "../filters/ahrs.fg"
+import { sin, cos, DEG } from "../math/trig.fg"
+
+// Runs `steps` updates of a sensor at rest and returns the Euler angles in degrees.
+fn settleImu(f, ax: float, ay: float, az: float, steps: int): list {
+    for i in 0..steps { f.updateImu(0.0, 0.0, 0.0, ax, ay, az, 0.01) }
+    return f.eulerDeg()
+}
+
+fn settleMarg(f, a: list, m: list, steps: int): list {
+    for i in 0..steps { f.update(0.0, 0.0, 0.0, a[0], a[1], a[2], m[0], m[1], m[2], 0.01) }
+    return f.eulerDeg()
+}
+
+test("madgwick: flat sensor stays at identity", () => {
+    const e = settleImu(new Madgwick(0.1), 0.0, 0.0, 9.81, 200)
+    expect(e[0]).toBeCloseTo(0.0, 1.0e-6)
+    expect(e[1]).toBeCloseTo(0.0, 1.0e-6)
+    expect(e[2]).toBeCloseTo(0.0, 1.0e-6)
+})
+
+test("madgwick: converges to roll and pitch from gravity", () => {
+    // Rolled 30 degrees: gravity reads (0, sin 30, cos 30).
+    // The normalised gradient step leaves a ripple of about beta * dt radians
+    // (0.06 degrees here).
+    const r = settleImu(new Madgwick(0.1), 0.0, sin(30.0 * DEG), cos(30.0 * DEG), 3000)
+    expect(r[0]).toBeCloseTo(30.0, 0.1)
+    expect(r[1]).toBeCloseTo(0.0, 0.1)
+    // Pitched 20 degrees: gravity reads (-sin 20, 0, cos 20).
+    const p = settleImu(new Madgwick(0.1), -sin(20.0 * DEG), 0.0, cos(20.0 * DEG), 3000)
+    expect(p[0]).toBeCloseTo(0.0, 0.1)
+    expect(p[1]).toBeCloseTo(20.0, 0.1)
+})
+
+test("madgwick: integrates the gyro", () => {
+    let f = new Madgwick(0.1)
+    // 1 rad/s about z for one second, level.
+    for i in 0..1000 { f.updateImu(0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.001) }
+    expect(f.eulerDeg()[2]).toBeCloseTo(57.29577951308232, 0.01)
+    const q = f.q
+    expect(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).toBeCloseTo(1.0, 1.0e-12)
+})
+
+test("madgwick: magnetometer fixes the heading", () => {
+    // Level sensor yawed +40 degrees; earth field with 60 degrees of dip:
+    // b = (cos 60, 0, -sin 60) in the earth frame, R(-yaw) b in the sensor frame.
+    const bx = cos(60.0 * DEG)
+    const bz = -sin(60.0 * DEG)
+    const m = [bx * cos(40.0 * DEG), -bx * sin(40.0 * DEG), bz]
+    const e = settleMarg(new Madgwick(0.1), [0.0, 0.0, 1.0], m, 4000)
+    expect(e[0]).toBeCloseTo(0.0, 0.15)
+    expect(e[1]).toBeCloseTo(0.0, 0.15)
+    expect(e[2]).toBeCloseTo(40.0, 0.15)
+})
+
+test("mahony: converges to roll and pitch from gravity", () => {
+    const r = settleImu(new Mahony(2.0, 0.0), 0.0, sin(30.0 * DEG), cos(30.0 * DEG), 3000)
+    expect(r[0]).toBeCloseTo(30.0, 0.05)
+    expect(r[1]).toBeCloseTo(0.0, 0.05)
+    const p = settleImu(new Mahony(2.0, 0.0), -sin(20.0 * DEG), 0.0, cos(20.0 * DEG), 3000)
+    expect(p[1]).toBeCloseTo(20.0, 0.05)
+})
+
+test("mahony: gyro integration and magnetometer heading", () => {
+    let f = new Mahony(0.5, 0.0)
+    for i in 0..1000 { f.updateImu(0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.001) }
+    expect(f.eulerDeg()[2]).toBeCloseTo(57.29577951308232, 0.01)
+    const bx = cos(60.0 * DEG)
+    const bz = -sin(60.0 * DEG)
+    const m = [bx * cos(40.0 * DEG), -bx * sin(40.0 * DEG), bz]
+    const e = settleMarg(new Mahony(2.0, 0.0), [0.0, 0.0, 1.0], m, 4000)
+    expect(e[2]).toBeCloseTo(40.0, 0.1)
+    expect(e[0]).toBeCloseTo(0.0, 0.1)
+})
+
+test("mahony: the integral term removes a gyro bias", () => {
+    let f = new Mahony(2.0, 0.5)
+    // Level and at rest, but the gyro x axis reads a constant 0.05 rad/s.
+    for i in 0..6000 { f.updateImu(0.05, 0.0, 0.0, 0.0, 0.0, 1.0, 0.01) }
+    expect(f.eulerDeg()[0]).toBeCloseTo(0.0, 0.05)
+    expect(f.ix).toBeCloseTo(-0.05, 0.002)
+})

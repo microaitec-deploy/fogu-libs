@@ -1,0 +1,102 @@
+// mcu/drivers/sht31 — Sensirion SHT30 / SHT31 / SHT35 temperature and
+// humidity sensors over I2C.
+//
+//   import mcu from "mcu"
+//   import sht31 from "mcu/drivers/sht31"
+//
+//   const bus = mcu.i2c()
+//   if !sht31.begin(bus, 0x44) { print("no SHT31") }       // 0x45 when ADDR is high
+//   if sht31.read() {
+//       print(sht31.temperature(), sht31.humidity())       // 2312 = 23.12 °C, 4567 = 45.67 %RH
+//   }
+//
+// Units: temperature in hundredths of a degree Celsius, humidity in
+// hundredths of a percent. A read() is one single-shot measurement at high
+// repeatability (about 16 ms); both values are checked against the CRC the
+// sensor sends with them (datasheet §4.12), and a wrong CRC is a failed read.
+//
+// One device at a time (begin() selects it); the sensor has no calibration
+// to load, so switching between two sensors is just begin() again.
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+export const ADDRESS = 0x44
+export const ADDRESS_ALT = 0x45
+
+let bus: i2c = nil
+let addr = 0x44
+let outT = 0
+let outH = 0
+
+// Temperature in 0.01 °C from the 16-bit raw value: -45 + 175 * raw / 65535 °C.
+export fn convertTemperature(raw: int): int {
+    return (17500 * raw + 32767) / 65535 - 4500
+}
+
+// Relative humidity in 0.01 % from the 16-bit raw value: 100 * raw / 65535 %.
+export fn convertHumidity(raw: int): int {
+    return (10000 * raw + 32767) / 65535
+}
+
+// The six bytes of a measurement (T high, T low, CRC, RH high, RH low, CRC)
+// → temperature() and humidity(). False when a CRC is wrong.
+export fn decode(d: bytes): bool {
+    if d.len() < 6 || bits.crc8(d, 0, 2) != d[2] || bits.crc8(d, 3, 2) != d[5] {
+        return false
+    }
+    outT = convertTemperature((d[0] << 8) | d[1])
+    outH = convertHumidity((d[3] << 8) | d[4])
+    return true
+}
+
+// Selects the sensor on `i2cBus` at `address` and resets it (soft reset,
+// 0x30A2). False when nothing answers there.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    if !bus.write(addr, [0x30, 0xA2]) {
+        return false
+    }
+    mcu.delay(2ms)
+    return true
+}
+
+// Measures once (single shot, high repeatability, no clock stretching:
+// command 0x2400, at most 15.5 ms). False when the sensor does not answer or
+// a CRC is wrong; the last good values stay.
+export fn read(): bool {
+    if !bus.write(addr, [0x24, 0x00]) {
+        return false
+    }
+    mcu.delay(16ms)
+    return decode(bus.read(addr, 6))
+}
+
+// The sensor's heater (for removing condensation; it raises the temperature
+// reading by a few degrees while it is on).
+export fn heater(on: bool): bool {
+    if on {
+        return bus.write(addr, [0x30, 0x6D])
+    }
+    return bus.write(addr, [0x30, 0x66])
+}
+
+// The 16-bit status register (bit 13: heater on, bit 4: reset detected), or -1.
+export fn status(): int {
+    const d = bus.writeRead(addr, [0xF3, 0x2D], 3)
+    if d.len() < 3 || bits.crc8(d, 0, 2) != d[2] {
+        return -1
+    }
+    return (d[0] << 8) | d[1]
+}
+
+// Temperature of the last read(), in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// Relative humidity of the last read(), in 0.01 %.
+export fn humidity(): int {
+    return outH
+}

@@ -1,0 +1,82 @@
+// Users and passwords, anonymous clients, the ACL, the authorize hook and
+// the intercept hook.
+import mqttd from "../main.fg"
+import mqtt from "fogu:mqtt"
+import { subscribed } from "./_util.fg"
+import { client } from "./_proc.fg"
+
+const b = mqttd.start({
+    tcp: "127.0.0.1:0",
+    users: { dev: "secret", viewer: "view" },
+    acl: {
+        dev: { publish: ["sensors/%c/#", "cmd/#"], subscribe: ["#"] },
+        viewer: { publish: [], subscribe: ["sensors/#"] },
+    },
+})?
+
+const [_a, e1] = mqtt.connect(b.url, { clientId: "anon", timeout: 2s })
+print("anonymous:", e1 != nil)
+const [_w, e2] = mqtt.connect(b.url, { clientId: "w", username: "dev", password: "wrong", timeout: 2s })
+print("wrong password:", e2 != nil)
+const [_u, e3] = mqtt.connect(b.url, { clientId: "u", username: "nobody", password: "x", timeout: 2s })
+print("unknown user:", e3 != nil)
+print("rejected:", b.stats().rejected)
+
+const dev = mqtt.connect(b.url, { clientId: "k1", username: "dev", password: "secret" })?
+const viewer = mqtt.connect(b.url, { clientId: "screen", username: "viewer", password: "view" })?
+print("clients:", b.clients().map((c) => `${c.clientId}(${c.username})`))
+
+const seen = b.inline().subscribe("#")?
+// ACL: dev may publish under sensors/<its client id>/ only
+dev.publish("sensors/k1/temp", "20", { qos: 1 })?
+dev.publish("sensors/k2/temp", "99", { qos: 1 })?     // denied: dropped (QoS 1 still acknowledged)
+dev.publish("cmd/reboot", "now")?
+viewer.publish("sensors/screen/x", "1", { qos: 1 })?  // viewer may not publish
+print("seen:", seen.next(2s).topic, seen.next(2s).topic, seen.next(200ms))
+
+// subscribe ACL: a denied filter gets no messages
+viewer.subscribe("cmd/#")?
+viewer.subscribe("sensors/#")?
+subscribed(b, "screen", "sensors/#")
+const vs = b.clients().find((c) => c.clientId == "screen").subscriptions
+print("viewer subscriptions:", vs)
+b.inline().publish("cmd/x", "secret")?
+b.inline().publish("sensors/k1/temp", "21")?
+print("viewer got:", viewer.next(2s).topic, viewer.next(200ms))
+dev.close()
+viewer.close()
+b.close()
+
+// The hooks run in this program's `fg` tasks; fogu:mqtt clients wait without
+// yielding, so the clients below run in another process (_client.fg).
+
+// the authorize hook decides for users that are not in `users`
+const h = mqttd.start({
+    tcp: "127.0.0.1:0",
+    users: { admin: "root" },
+    auth: fn(e) {
+        print("auth hook:", e.clientId, e.username, e.password)
+        return e.username == "token" && e.password == "abc123"
+    },
+})?
+print(client({ url: h.url, opts: { clientId: "bad", username: "token", password: "nope" } }))
+print(client({ url: h.url, opts: { clientId: "good", username: "token", password: "abc123" } }))
+print("users are checked first (no hook call):", client({ url: h.url, opts: { clientId: "adm", username: "admin", password: "root" } }))
+
+// intercept: drop, rewrite or pass the publishes of network clients
+h.intercept(fn(m) {
+    if m.topic == "blocked" {
+        return false
+    }
+    if m.topic == "upper" {
+        return { payload: m.payload.upper(), topic: "upper/done" }
+    }
+    return true
+})
+const got = h.inline().subscribe("#")?
+const out = client({ url: h.url, opts: { clientId: "good", username: "token", password: "abc123", version: 5 }, publish: [["blocked", "x", 1], ["upper", "hello", 1], ["plain", "same", 0]] })
+print(out)
+const g1 = got.next(2s)
+const g2 = got.next(2s)
+print("intercepted:", g1.topic, g1.payload, g2.topic, g2.payload, got.next(200ms))
+h.close()

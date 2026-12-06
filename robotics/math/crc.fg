@@ -1,0 +1,196 @@
+// robotics/math/crc — checksums used by sensors and wire protocols.
+//
+// A generic table-driven CRC engine (any width up to 32 bits, reflected or
+// not) and the usual named variants. Data is a buffer, a list of byte ints
+// or a str.
+//
+//   import { crc8Sensirion, crc16Modbus, crc32 } from "robotics/math/crc"
+//   crc8Sensirion([0xBE, 0xEF])       // 0x92 (SHT3x, SGP30, SCD4x words)
+//   crc16Modbus(frame)                // RTU frames, low byte first on the wire
+//   crc32("123456789")                // 0xCBF43926
+
+import { bxor, band, reverseBits, pow2 } from "../core/bits.fg"
+import { toBytes } from "../core/bus.fg"
+
+// A CRC algorithm in the Rocksoft model.
+export struct Crc {
+    width = 8
+    poly = 0x07
+    init = 0
+    refin = false
+    refout = false
+    xorout = 0
+    table = []
+    top = 0
+
+    new(width: int, poly: int, init: int = 0, refin: bool = false, refout: bool = false, xorout: int = 0) {
+        this.width = width
+        this.poly = poly
+        this.init = init
+        this.refin = refin
+        this.refout = refout
+        this.xorout = xorout
+        this.top = pow2(width)
+        let table: list<int> = []
+        this.table = table
+        const half = pow2(width - 1)
+        for n in 0..256 {
+            let c = 0
+            if refin {
+                const rp = reverseBits(poly, width)
+                c = n
+                for k in 0..8 {
+                    if c % 2 == 1 {
+                        c = bxor(c / 2, rp)
+                    } else {
+                        c = c / 2
+                    }
+                }
+            } else {
+                c = n * pow2(width - 8)
+                for k in 0..8 {
+                    if c >= half {
+                        c = bxor((c * 2) % this.top, poly)
+                    } else {
+                        c = c * 2
+                    }
+                }
+            }
+            table.push(c)
+        }
+    }
+
+    // The running register for the first `update` call.
+    start(): int {
+        if this.refin { return reverseBits(this.init, this.width) }
+        return this.init
+    }
+
+    // Feeds bytes into a running register (from `start()`); finish with `finish`.
+    update(reg: int, data): int {
+        let c = reg
+        const t = this.table
+        if this.refin {
+            for b in toBytes(data) { c = bxor(t[bxor(c % 256, b)], c / 256) }
+        } else {
+            const shift = pow2(this.width - 8)
+            const keep = this.top / 256
+            for b in toBytes(data) { c = bxor(t[bxor(c / shift, b)], (c % keep) * 256) }
+        }
+        return c
+    }
+
+    finish(reg: int): int {
+        let c = reg
+        if this.refin != this.refout { c = reverseBits(c, this.width) }
+        return bxor(c, this.xorout)
+    }
+
+    // The CRC of `data` in one call.
+    compute(data): int { return this.finish(this.update(this.start(), data)) }
+}
+
+// The named algorithms are built on first use (a table costs 256 x 8 steps).
+let CACHE = {}
+
+fn named(name: str) {
+    const hit = CACHE.get(name)
+    if hit != nil { return hit }
+    const c = match name {
+        "crc8" => new Crc(8, 0x07)
+        "maxim" => new Crc(8, 0x31, 0x00, true, true)
+        "sensirion" => new Crc(8, 0x31, 0xFF)
+        "ccitt" => new Crc(16, 0x1021, 0xFFFF)
+        "xmodem" => new Crc(16, 0x1021, 0x0000)
+        "kermit" => new Crc(16, 0x1021, 0x0000, true, true)
+        "modbus" => new Crc(16, 0x8005, 0xFFFF, true, true)
+        "mcrf4xx" => new Crc(16, 0x1021, 0xFFFF, true, true)
+        "x25" => new Crc(16, 0x1021, 0xFFFF, true, true, 0xFFFF)
+        _ => new Crc(32, 0x04C11DB7, 0xFFFFFFFF, true, true, 0xFFFFFFFF)
+    }
+    CACHE[name] = c
+    return c
+}
+
+// CRC-8 (SMBus PEC): poly 0x07, init 0x00.
+export fn crc8(data): int { return named("crc8").compute(data) }
+
+// CRC-8/MAXIM (Dallas 1-Wire: DS18B20 ROM and scratchpad).
+export fn crc8Maxim(data): int { return named("maxim").compute(data) }
+
+// CRC-8 of Sensirion sensors: poly 0x31, init 0xFF.
+export fn crc8Sensirion(data): int { return named("sensirion").compute(data) }
+
+// CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF.
+export fn crc16Ccitt(data): int { return named("ccitt").compute(data) }
+
+// CRC-16/XMODEM: poly 0x1021, init 0x0000.
+export fn crc16Xmodem(data): int { return named("xmodem").compute(data) }
+
+// CRC-16/KERMIT (CCITT-TRUE).
+export fn crc16Kermit(data): int { return named("kermit").compute(data) }
+
+// CRC-16/MODBUS (transmitted low byte first).
+export fn crc16Modbus(data): int { return named("modbus").compute(data) }
+
+// CRC-16/MCRF4XX, the X.25 polynomial without the final XOR: MAVLink.
+export fn crc16Mcrf4xx(data): int { return named("mcrf4xx").compute(data) }
+
+// CRC-16/X-25 (HDLC, AX.25).
+export fn crc16X25(data): int { return named("x25").compute(data) }
+
+// CRC-32 (IEEE 802.3, zip, png).
+export fn crc32(data): int { return named("crc32").compute(data) }
+
+// MAVLink accumulation: `mcrf4xxUpdate(0xFFFF, bytes)` chained over parts.
+export fn mcrf4xxUpdate(reg: int, data): int { return named("mcrf4xx").update(reg, data) }
+
+// XOR of all bytes (NMEA sentences).
+export fn xor8(data): int {
+    let c = 0
+    for b in toBytes(data) { c = bxor(c, b) }
+    return c
+}
+
+// Sum of all bytes modulo 256.
+export fn sum8(data): int {
+    let c = 0
+    for b in toBytes(data) { c = (c + b) % 256 }
+    return c
+}
+
+// Two's complement checksum: sum8(data + [lrc8(data)]) == 0 (Modbus ASCII, Intel HEX).
+export fn lrc8(data): int { return (256 - sum8(data)) % 256 }
+
+// Fletcher-16 (also the UBX checksum when read as [ckA, ckB] with modulo 256:
+// see `fletcher8`).
+export fn fletcher16(data): int {
+    let a = 0
+    let b = 0
+    for x in toBytes(data) {
+        a = (a + x) % 255
+        b = (b + a) % 255
+    }
+    return b * 256 + a
+}
+
+// The 8-bit Fletcher pair [ckA, ckB] of u-blox UBX frames (modulo 256).
+export fn fletcher8(data): list {
+    let a = 0
+    let b = 0
+    for x in toBytes(data) {
+        a = (a + x) % 256
+        b = (b + a) % 256
+    }
+    return [a, b]
+}
+
+export fn adler32(data): int {
+    let a = 1
+    let b = 0
+    for x in toBytes(data) {
+        a = (a + x) % 65521
+        b = (b + a) % 65521
+    }
+    return b * 65536 + a
+}

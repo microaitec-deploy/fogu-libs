@@ -1,0 +1,183 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { millis } from "../core/bus.fg"
+import { Eeprom, at24c16, at24c02, at24c32 } from "../storage/eeprom.fg"
+
+// A 24LC256 model: the word address is latched, and a page write that runs
+// past the end of the 64-byte page wraps to its start, as on the real chip.
+struct Chip24 {
+    mem = []
+    ptr = 0
+    pageSize = 64
+
+    new(size, pageSize) {
+        this.pageSize = pageSize
+        this.mem = []
+        for i in 0..size { this.mem.push(0xFF) }
+    }
+
+    i2cWrite(data: list) {
+        this.ptr = (data[0] * 256 + data[1]) % len(this.mem)
+        const page = this.ptr / this.pageSize
+        for i in 2..len(data) {
+            this.mem[this.ptr] = data[i]
+            this.ptr = page * this.pageSize + (this.ptr + 1) % this.pageSize
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        let out = []
+        for i in 0..n {
+            out.push(this.mem[this.ptr])
+            this.ptr = (this.ptr + 1) % len(this.mem)
+        }
+        return out
+    }
+}
+
+test("write splits at page boundaries and waits the write cycle", (): error => {
+    let bus = new MockI2C()
+    bus.attach(0x50, new RegisterDevice(32768, 2))
+    let rom = new Eeprom(bus)
+    let data = []
+    for i in 0..100 { data.push(i + 1) }
+    const t0 = millis()
+    rom.write(60, data)?                 // 4 bytes to the end of page 0, 64 in page 1, 32 in page 2
+    const w = bus.written(0x50)
+    expect(len(w)).toBe(3)
+    expect(w[0]).toEqual([0x00, 60, 1, 2, 3, 4])
+    expect(w[1].slice(0, 3)).toEqual([0x00, 64, 5])
+    expect(len(w[1])).toBe(2 + 64)
+    expect(w[2].slice(0, 3)).toEqual([0x00, 128, 69])
+    expect(len(w[2])).toBe(2 + 32)
+    expect(millis() - t0).toBe(15)       // 3 write cycles of 5 ms
+    expect(rom.pageWrites).toBe(3)
+    expect((rom.read(60, 100)?).toList()).toEqual(data)
+    return nil
+})
+
+test("round trip on a chip model that wraps inside a page", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x50, new Chip24(32768, 64))
+    let rom = new Eeprom(bus)
+    rom.write(0x0100 - 3, "page boundary crossing text")?
+    expect((rom.read(0x0100 - 3, 27)?).text()).toBe("page boundary crossing text")
+    expect(chip.mem[0x00FC]).toBe(0xFF)
+    expect(chip.mem[0x00FD]).toBe(112)       // "p"
+    expect(chip.mem[0x0100]).toBe(101)       // "e"
+    // high addresses use both address bytes
+    rom.write(32766, [0xAB, 0xCD])?
+    expect(chip.mem[32767]).toBe(0xCD)
+    expect((rom.read(32766, 2)?).hex()).toBe("abcd")
+    return nil
+})
+
+test("bounds are checked", () => {
+    let bus = new MockI2C()
+    bus.attach(0x50, new RegisterDevice(32768, 2))
+    let rom = new Eeprom(bus)
+    const [_, e1] = rom.write(32767, [1, 2])
+    expect(e1).toBeError()
+    expect(e1.message).toBe("eeprom: range 32767..32769 is outside the 32768 bytes")
+    const [_2, e2] = rom.read(-1, 2)
+    expect(e2).toBeError()
+    expect(bus.log).toHaveLength(0)
+    const [_3, e3] = new Eeprom(new MockI2C()).read(0, 1)
+    expect(e3.message).toBe("i2c: no device at 0x50 (NACK)")
+})
+
+test("bus buffer limits: maxChunk and readChunk", (): error => {
+    let bus = new MockI2C()
+    bus.attach(0x50, new Chip24(32768, 64))
+    let rom = new Eeprom(bus)
+    rom.maxChunk = 30
+    rom.readChunk = 32
+    let data = []
+    for i in 0..70 { data.push(200 - i) }
+    rom.write(10, data)?                 // page 0 has 54 bytes of room: 30 + 24, then 16 in page 1
+    expect(bus.written(0x50).map((m) => len(m) - 2)).toEqual([30, 24, 16])
+    bus.clearLog()
+    expect((rom.read(10, 70)?).toList()).toEqual(data)
+    const reads = bus.log.filter((e) => e.op == "r").map((e) => len(e.data))
+    expect(reads).toEqual([32, 32, 6])
+    return nil
+})
+
+test("update writes only the pages that changed", (): error => {
+    let bus = new MockI2C()
+    bus.attach(0x50, new Chip24(32768, 64))
+    let rom = new Eeprom(bus)
+    let data = []
+    for i in 0..192 { data.push(i % 251) }
+    rom.write(0, data)?
+    expect(rom.pageWrites).toBe(3)
+    expect(rom.update(0, data)?).toBe(0)
+    expect(rom.pageWrites).toBe(3)
+    data[70] = 0xEE
+    data[71] = 0xEF
+    expect(rom.update(0, data)?).toBe(2)
+    expect(rom.pageWrites).toBe(4)
+    expect(bus.written(0x50)[-1].slice(0, 2)).toEqual([0x00, 64])
+    expect((rom.read(70, 2)?).hex()).toBe("eeef")
+    return nil
+})
+
+test("typed helpers and strings", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x50, new Chip24(32768, 64))
+    let rom = new Eeprom(bus)
+    rom.writeU8(0, 0x7F)?
+    rom.writeU16(1, 0xBEEF)?
+    rom.writeU32(3, 0xDEADBEEF)?
+    rom.writeI32(7, -123456)?
+    rom.writeF32(11, 21.5)?
+    rom.writeF64(15, 3.141592653589793)?
+    expect(chip.mem.slice(1, 3)).toEqual([0xEF, 0xBE])                 // little-endian
+    expect(chip.mem.slice(11, 15)).toEqual([0x00, 0x00, 0xAC, 0x41])   // 21.5f = 0x41AC0000
+    expect(rom.readU8(0)?).toBe(0x7F)
+    expect(rom.readU16(1)?).toBe(0xBEEF)
+    expect(rom.readU32(3)?).toBe(0xDEADBEEF)
+    expect(rom.readI32(7)?).toBe(-123456)
+    expect(rom.readF32(11)?).toBe(21.5)
+    expect(rom.readF64(15)?).toBe(3.141592653589793)
+
+    expect(rom.writeString(100, "olá Fogu")?).toBe(11)                // 9 UTF-8 bytes + 2
+    expect(chip.mem.slice(100, 102)).toEqual([9, 0])
+    expect(rom.readString(100)?).toBe("olá Fogu")
+    const [_, err] = rom.readString(5000)                              // erased: 0xFFFF length
+    expect(err).toBeError()
+    return nil
+})
+
+test("fill", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x57, new Chip24(4096, 32))
+    const rom = at24c32(bus, 0x57)
+    rom.fill(0x00, 30, 40)?              // 2 + 32 + 6
+    expect(rom.pageWrites).toBe(3)
+    expect(chip.mem[29]).toBe(0xFF)
+    expect(chip.mem.slice(30, 70).all((b) => b == 0)).toBe(true)
+    expect(chip.mem[70]).toBe(0xFF)
+    return nil
+})
+
+test("small chips: one address byte and block select", (): error => {
+    let bus = new MockI2C()
+    let blocks = []
+    for i in 0..8 { blocks.push(bus.attach(0x50 + i, new RegisterDevice(256, 1))) }
+    const rom = at24c16(bus)
+    rom.write(0x2FA, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?       // crosses block 2 -> 3 (and a 16-byte page)
+    expect(bus.written(0x52)).toEqual([[0xFA, 1, 2, 3, 4, 5, 6]])
+    expect(bus.written(0x53)).toEqual([[0x00, 7, 8, 9, 10]])
+    expect(blocks[3].get(3)).toBe(10)
+    expect((rom.read(0x2FA, 10)?).toList()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    const [_, err] = rom.read(2040, 9)
+    expect(err).toBeError()
+
+    const small = at24c02(bus)
+    small.write(6, [9, 9, 9])?                               // 8-byte pages: 2 + 1
+    expect(bus.written(0x50)[-2]).toEqual([6, 9, 9])
+    expect(bus.written(0x50)[-1]).toEqual([8, 9])
+    return nil
+})

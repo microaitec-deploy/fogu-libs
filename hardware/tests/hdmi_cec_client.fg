@@ -1,0 +1,20 @@
+// HDMI-CEC through the cec-client backend, against the fake cec-client in
+// fixtures/ (tests/run.fg puts it first on PATH): a TV at 0, a soundbar at 5.
+import hdmi from "../hdmi.fg"
+
+print(len(hdmi.keys), hdmi.keys[0], hdmi.keys[-1])
+const cec = hdmi.open({ backend: "cec-client", name: "Fogu" })?
+print(cec.logicalAddress, cec.physicalAddress, cec.backend)
+cec.on()?
+print(cec.powerStatus("tv")?, cec.osdName("tv")?, cec.vendor(0)?, cec.physicalAddressOf("tv")?)
+print(cec.powerStatus("audio")?, cec.osdName(5)?)
+const [ps, pe] = cec.powerStatus(3)
+print(ps, pe)
+print(cec.scan()?)
+print(cec.send(0, 0x8F, [], { reply: 0x90 })?)
+const [_, err] = cec.on(3)
+print(err)
+cec.inactiveSource()?
+print(cec.receive(3s)?)
+print(cec.receive(100ms)?)
+cec.close()

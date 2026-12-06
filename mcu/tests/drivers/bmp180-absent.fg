@@ -1,0 +1,11 @@
+// Driver test: BMP180 with nothing on the bus (bmp180-absent.json has no
+// device): every call fails as a value, none stops the program.
+import mcu from "mcu"
+import bmp180 from "mcu/drivers/bmp180"
+
+const bus = mcu.i2c()
+print("begin", bmp180.begin(bus), "read", bmp180.read(), "reset", bmp180.reset())
+print("values", bmp180.temperature(), bmp180.pressure())
+// with a calibration but no chip, read() gets no answer to its first command
+print("loaded", bmp180.loadCalibration([0x01, 0x98, 0xFF, 0xB8, 0xC7, 0xD1, 0x7F, 0xE5, 0x7F, 0xF5, 0x5A, 0x71, 0x18, 0x2E, 0x00, 0x04, 0x80, 0x00, 0xDD, 0xF9, 0x0B, 0x34]), bmp180.read())
+print("done")

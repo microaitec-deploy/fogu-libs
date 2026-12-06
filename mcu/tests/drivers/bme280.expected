@@ -1,0 +1,115 @@
+# BMP280 datasheet §3.12: adc_T 519888, adc_P 415148 with its calibration ->
+# 25.08 °C; pressure 100653.27 Pa in double precision, 100656 Pa with the
+# datasheet's 32-bit integer formula (which the driver uses). Humidity: the
+# BME280 integer formula gives 57552 / 1024 = 56.20 % (double: 56.206 %).
+begin true true
+read true 2508 100656 5620
+altitude true true true true
+# adc_T 430000, adc_P 300000, adc_H 22000: -3.17 °C, 115364.26 Pa, 12.164 % in double precision
+cold true -317 115364 1216
+# other oversampling settings change the two control bytes, not the values
+oversampled true 2508 100656 5620
+# BMP280 (id 0x58): the datasheet example again, humidity absent and 0
+bmp280 true false true 2508 100656 0
+other chip false false
+busy true false 2508
+absent false false 2508
+short false
+# dig_H2 = 600 instead of 370: raw humidity 65535 is far past 100 % (double
+# formula: 100 after its limit), raw 0 far below 0 % (0 after its limit)
+saturated true true 10000 true 0
+all ones true
+refused false false
+all zeros false false
+done
+# what the driver did on the bus. BME280: id, reset, calibration (24 + 1 + 7
+# bytes), humidity x1, forced mode with T x1 and P x1 (0x25), status, the 8
+# data bytes; then the same measurement with humidity x4 (0x03) and T x2, P x16 (0x55)
+[i2c] W 0x76: D0
+[i2c] R 0x76: 60
+[i2c] W 0x76: E0 B6
+[i2c] W 0x76: 88
+[i2c] R 0x76: 70 6B 43 67 18 FC 7D 8E 43 D6 D0 0B 27 0B 8C 00 F9 FF 8C 3C F8 C6 70 17
+[i2c] W 0x76: A1
+[i2c] R 0x76: 4B
+[i2c] W 0x76: E1
+[i2c] R 0x76: 72 01 00 13 29 03 1E
+[i2c] W 0x76: F2 01
+[i2c] W 0x76: F4 25
+[i2c] W 0x76: F3
+[i2c] R 0x76: 00
+[i2c] W 0x76: F7
+[i2c] R 0x76: 65 5A C0 7E ED 00 75 30
+[i2c] W 0x76: F2 03
+[i2c] W 0x76: F4 55
+[i2c] W 0x76: F3
+[i2c] R 0x76: 00
+[i2c] W 0x76: F7
+[i2c] R 0x76: 65 5A C0 7E ED 00 75 30
+# BMP280: no humidity calibration, no ctrl_hum, 6 data bytes
+[i2c] W 0x77: D0
+[i2c] R 0x77: 58
+[i2c] W 0x77: E0 B6
+[i2c] W 0x77: 88
+[i2c] R 0x77: 70 6B 43 67 18 FC 7D 8E 43 D6 D0 0B 27 0B 8C 00 F9 FF 8C 3C F8 C6 70 17
+[i2c] W 0x77: F4 25
+[i2c] W 0x77: F3
+[i2c] R 0x77: 00
+[i2c] W 0x77: F7
+[i2c] R 0x77: 65 5A C0 7E ED 00
+# the chip with another id is left alone
+[i2c] W 0x74: D0
+[i2c] R 0x74: 55
+# the busy chip: status is asked 20 times, the data are not read
+[i2c] W 0x75: D0
+[i2c] R 0x75: 60
+[i2c] W 0x75: E0 B6
+[i2c] W 0x75: 88
+[i2c] R 0x75: 70 6B 43 67 18 FC 7D 8E 43 D6 D0 0B 27 0B 8C 00 F9 FF 8C 3C F8 C6 70 17
+[i2c] W 0x75: A1
+[i2c] R 0x75: 00
+[i2c] W 0x75: E1
+[i2c] R 0x75: 00 00 00 00 00 00 00
+[i2c] W 0x75: F2 01
+[i2c] W 0x75: F4 25
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] W 0x75: F3
+[i2c] R 0x75: 08
+[i2c] NACK 0x70

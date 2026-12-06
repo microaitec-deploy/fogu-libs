@@ -1,0 +1,52 @@
+import { test, expect } from "fogu:test"
+import { MockSPI, MockPin } from "../core/mock.fg"
+import { SPIDevice } from "../core/bus.fg"
+import { MAX31855, decode, celsiusToFahrenheit } from "../sensors/max31855.fg"
+
+// Frames assembled from tables 4 and 5 of the datasheet:
+// thermocouple code << 18 | fault << 16 | internal code << 4 | fault bits.
+test("frame decoding: datasheet temperature tables", () => {
+    // +1600.00 C (0x1900), internal +127.0000 C (0x7F0)
+    let m = decode([0x64, 0x00, 0x7F, 0x00])
+    expect([m.thermocouple, m.internal, m.fault]).toEqual([1600.0, 127.0, nil])
+    // +25.00 C (0x0064), internal +25.0000 C (0x190)
+    m = decode([0x01, 0x90, 0x19, 0x00])
+    expect([m.thermocouple, m.internal]).toEqual([25.0, 25.0])
+    expect(m.raw).toBe(0x01901900)
+    // -0.25 C (0x3FFF), internal -0.0625 C (0xFFF)
+    m = decode([0xFF, 0xFC, 0xFF, 0xF0])
+    expect([m.thermocouple, m.internal]).toEqual([-0.25, -0.0625])
+    // -250.00 C (0x3C18), internal -55.0000 C (0xC90)
+    m = decode(bytes([0xF0, 0x60, 0xC9, 0x00]))
+    expect([m.thermocouple, m.internal]).toEqual([-250.0, -55.0])
+    // +1000.75 C (0x0FA3), internal +100.5625 C (0x649)
+    m = decode([0x3E, 0x8C, 0x64, 0x90])
+    expect([m.thermocouple, m.internal]).toEqual([1000.75, 100.5625])
+    expect(celsiusToFahrenheit(25.0)).toBeCloseTo(77.0)
+})
+
+test("fault bits", () => {
+    expect(decode([0x00, 0x01, 0x19, 0x01]).fault).toBe("open circuit")
+    expect(decode([0x00, 0x01, 0x19, 0x02]).fault).toBe("short to GND")
+    expect(decode([0x00, 0x01, 0x19, 0x04]).fault).toBe("short to VCC")
+    expect(decode([0x00, 0x00, 0x19, 0x00]).fault).toBeNil()
+})
+
+test("driver over SPI with chip select", (): error => {
+    let spi = new MockSPI()
+    let cs = new MockPin(8, 1)
+    let tc = new MAX31855(new SPIDevice(spi, cs))
+    spi.responses.push([0x01, 0x90, 0x19, 0x00])
+    expect(tc.temperature()?).toBe(25.0)
+    expect(cs.history).toEqual([0, 1])
+    expect(spi.log).toEqual([[0, 0, 0, 0]])
+    spi.responses.push([0xF0, 0x60, 0xC9, 0x00])
+    expect(tc.internalTemperature()?).toBe(-55.0)
+    spi.responses.push([0x00, 0x01, 0x19, 0x01])
+    const [_, err] = tc.temperature()
+    expect(err.message).toBe("max31855: thermocouple open circuit")
+    // directly on a bus, without an SPIDevice
+    spi.responses.push([0x64, 0x00, 0x7F, 0x00])
+    expect(new MAX31855(spi).temperature()?).toBe(1600.0)
+    return nil
+})

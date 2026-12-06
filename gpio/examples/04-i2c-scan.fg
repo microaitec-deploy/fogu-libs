@@ -1,0 +1,49 @@
+// 04 — Scan an I2C bus, like `i2cdetect -y 1`.
+//
+// Enable I2C first: `sudo raspi-config nonint do_i2c 0` (SDA = GPIO2 / pin 3,
+// SCL = GPIO3 / pin 5). Your user must be in the `i2c` group.
+//
+//   fogu examples/04-i2c-scan.fg [bus]            on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/04-i2c-scan.fg simulated devices at 0x3c, 0x48, 0x76
+import gpio from "gpio"
+
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const busNo = int(arg(0, "1"))
+if gpio.isMock() {
+    gpio.mockI2c(busNo, 0x3c)
+    gpio.mockI2c(busNo, 0x48)
+    gpio.mockI2c(busNo, 0x76, bytes(256))
+}
+const bus = gpio.i2c(busNo)?
+const found = bus.scan()?
+const hex = gpio.bits.hex
+
+print("     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f")
+for row in 0..8 {
+    let line = hex(row * 16).slice(2) + ":"
+    for col in 0..16 {
+        const a = row * 16 + col
+        if a < 0x08 || a > 0x77 {
+            line += "   "
+        } else if found.contains(a) {
+            line += " " + hex(a).slice(2)
+        } else {
+            line += " --"
+        }
+    }
+    print(line)
+}
+print(`${len(found)} device(s):`, found.map((a) => hex(a)))
+const known = { "0x3c": "SSD1306 OLED", "0x48": "ADS1115 / TMP102", "0x68": "DS3231 RTC / MPU6050", "0x76": "BME280 / BMP280", "0x77": "BME280 / BMP180" }
+for a in found {
+    if known.has(hex(a)) {
+        print(`  ${hex(a)}: maybe a ${known[hex(a)]}`)
+    }
+}
+bus.close()

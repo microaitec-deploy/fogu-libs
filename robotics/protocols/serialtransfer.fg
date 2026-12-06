@@ -1,0 +1,253 @@
+// robotics/protocols/serialtransfer — packets compatible with the Arduino
+// "SerialTransfer" library (PowerBroking) and its Python twin pySerialTransfer.
+//
+// Wire format:  0x7E | packet id | overhead | length | payload (1..254) | CRC-8 | 0x81
+// The payload is stuffed so that it never contains the start byte 0x7E: the
+// overhead byte is the index of the first 0x7E (0xFF when there is none) and
+// each 0x7E is replaced by the distance to the next one (0 for the last).
+// The CRC (polynomial 0x9B, init 0) covers the stuffed payload.
+//
+//   import { pack, Parser, Writer, Reader } from "robotics/protocols/serialtransfer"
+//   let w = new Writer()
+//   w.f32(21.5).u16(1013).str("ok")
+//   port.write(pack(w.bytes(), 3)?)                    // packet id 3
+//   let rx = new Parser()
+//   for p in rx.feed(port.read()) {                    // { id, payload }
+//       let r = new Reader(p.payload)
+//       print(p.id, r.f32(), r.u16(), r.str(2))
+//   }
+
+import { toBytes } from "../core/bus.fg"
+import { Crc } from "../math/crc.fg"
+
+export const START_BYTE = 0x7E
+export const STOP_BYTE = 0x81
+export const MAX_PACKET_SIZE = 254
+
+let CRC = new Crc(8, 0x9B)
+
+// CRC-8 (poly 0x9B) of the stuffed payload.
+export fn crc(data): int { return CRC.compute(data) }
+
+// Stuffs a payload: returns [overheadByte, stuffed list].
+export fn stuff(data): list {
+    let p = toBytes(data).slice(0)
+    let overhead = 0xFF
+    for i in 0..len(p) {
+        if p[i] == START_BYTE {
+            overhead = i
+            break
+        }
+    }
+    let ref = -1
+    let i = len(p) - 1
+    while i >= 0 {
+        if p[i] == START_BYTE {
+            if ref < 0 {
+                p[i] = 0
+            } else {
+                p[i] = ref - i
+            }
+            ref = i
+        }
+        i -= 1
+    }
+    return [overhead, p]
+}
+
+// Restores the start bytes of a stuffed payload.
+export fn unstuff(data, overhead: int) {
+    let p = toBytes(data).slice(0)
+    let idx = overhead
+    if idx <= MAX_PACKET_SIZE {
+        while true {
+            if idx >= len(p) { return nil, error("serialtransfer: stuffing chain leaves the payload") }
+            const delta = p[idx]
+            p[idx] = START_BYTE
+            if delta == 0 { break }
+            idx += delta
+        }
+    }
+    return p, nil
+}
+
+// A complete packet for `payload` (1..254 bytes) with the given packet id.
+export fn pack(payload, id: int = 0) {
+    const src = toBytes(payload)
+    if len(src) == 0 || len(src) > MAX_PACKET_SIZE {
+        return nil, error("serialtransfer: payload must be 1..254 bytes, got " + str(len(src)))
+    }
+    if id < 0 || id > 255 { return nil, error("serialtransfer: packet id must be 0..255") }
+    const s = stuff(src)
+    const body = s[1]
+    const out = [START_BYTE, id, s[0], len(body)].concat(body)
+    out.push(CRC.compute(body))
+    out.push(STOP_BYTE)
+    return bytes(out), nil
+}
+
+// Streaming receiver: the state machine of `Packet::parse`.
+export struct Parser {
+    state = 0             // 0 start, 1 id, 2 overhead, 3 length, 4 payload, 5 crc, 6 stop
+    id = 0
+    overhead = 0
+    length = 0
+    payload = []
+    packets = 0
+    crcErrors = 0
+    payloadErrors = 0
+    stopErrors = 0
+
+    new() {
+        this.payload = []
+    }
+
+    // Feeds a chunk; returns the packets completed by it as
+    // `{ id, payload: buffer }` maps.
+    feed(data): list {
+        let out = []
+        for b in toBytes(data) {
+            const s = this.state
+            if s == 0 {
+                if b == START_BYTE { this.state = 1 }
+            } else if s == 1 {
+                this.id = b
+                this.state = 2
+            } else if s == 2 {
+                this.overhead = b
+                this.state = 3
+            } else if s == 3 {
+                if b > 0 && b <= MAX_PACKET_SIZE {
+                    this.length = b
+                    this.payload = []
+                    this.state = 4
+                } else {
+                    this.payloadErrors += 1
+                    this.state = 0
+                }
+            } else if s == 4 {
+                this.payload.push(b)
+                if len(this.payload) == this.length { this.state = 5 }
+            } else if s == 5 {
+                if CRC.compute(this.payload) == b {
+                    this.state = 6
+                } else {
+                    this.crcErrors += 1
+                    this.state = 0
+                }
+            } else {
+                this.state = 0
+                if b == STOP_BYTE {
+                    const [p, err] = unstuff(this.payload, this.overhead)
+                    if err != nil {
+                        this.payloadErrors += 1
+                    } else {
+                        this.packets += 1
+                        out.push({ id: this.id, payload: bytes(p) })
+                    }
+                } else {
+                    this.stopErrors += 1
+                }
+            }
+        }
+        return out
+    }
+}
+
+// Builds a payload field by field (little-endian, like `txObj` on AVR/ARM).
+export struct Writer {
+    data = nil
+
+    new() {
+        this.data = bytes(0)
+    }
+
+    put(size: int): int {
+        const at = len(this.data)
+        for i in 0..size { this.data.push(0) }
+        return at
+    }
+
+    u8(v: int) {
+        this.data.writeU8(this.put(1), v)
+        return this
+    }
+    i8(v: int) {
+        this.data.writeI8(this.put(1), v)
+        return this
+    }
+    u16(v: int) {
+        this.data.writeU16(this.put(2), v)
+        return this
+    }
+    i16(v: int) {
+        this.data.writeI16(this.put(2), v)
+        return this
+    }
+    u32(v: int) {
+        this.data.writeU32(this.put(4), v)
+        return this
+    }
+    i32(v: int) {
+        this.data.writeI32(this.put(4), v)
+        return this
+    }
+    f32(v) {
+        this.data.writeF32(this.put(4), float(v))
+        return this
+    }
+    f64(v) {
+        this.data.writeF64(this.put(8), float(v))
+        return this
+    }
+    bool(v: bool) {
+        if v { return this.u8(1) }
+        return this.u8(0)
+    }
+    // Raw bytes or text, no terminator.
+    str(v) {
+        this.data.append(v)
+        return this
+    }
+
+    bytes(): buffer { return this.data.copy() }
+    size(): int { return len(this.data) }
+}
+
+// Reads fields back in the same order (`rxObj`).
+export struct Reader {
+    data = nil
+    pos = 0
+
+    new(data) {
+        this.data = bytes(toBytes(data))
+        this.pos = 0
+    }
+
+    take(size: int): int {
+        const at = this.pos
+        if at + size > len(this.data) { panic("serialtransfer: read past the end of the payload") }
+        this.pos += size
+        return at
+    }
+
+    remaining(): int { return len(this.data) - this.pos }
+
+    u8(): int { return this.data.readU8(this.take(1)) }
+    i8(): int { return this.data.readI8(this.take(1)) }
+    u16(): int { return this.data.readU16(this.take(2)) }
+    i16(): int { return this.data.readI16(this.take(2)) }
+    u32(): int { return this.data.readU32(this.take(4)) }
+    i32(): int { return this.data.readI32(this.take(4)) }
+    f32(): float { return this.data.readF32(this.take(4)) }
+    f64(): float { return this.data.readF64(this.take(8)) }
+    bool(): bool { return this.u8() != 0 }
+    str(n: int): str {
+        const at = this.take(n)
+        return this.data.slice(at, at + n).text()
+    }
+    raw(n: int): buffer {
+        const at = this.take(n)
+        return this.data.slice(at, at + n)
+    }
+}

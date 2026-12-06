@@ -1,0 +1,30 @@
+# HTU21D datasheet examples: 0x683A as a temperature is 24.7 °C, 0x4E85 as a humidity 32.3 %RH.
+# Status bits cleared: 0x6838 = 26680: -46.85 + 175.72 * 26680 / 65536 = -46.85 + 71.536 = 24.69 °C
+#                      0x4E84 = 20100: -6 + 125 * 20100 / 65536 = -6 + 38.338 = 32.34 %
+begin true
+read true 2469 3234
+# the user register after power-on is 0x02; heater on sets bit 2 (0x06), off clears it
+user register 2 heater true true
+# datasheet: CRC of DC is 0x79 = 121, of 68 3A 0x7C = 124, of 4E 85 0x6B = 107
+crc 121 124 107
+# 0x683A = 26682
+decode 26682 -1 -1
+# S = 0: -46.85 °C, -6 % limited to 0; S = 0xFFFC = 65532: -46.85 + 175.72 * 65532 / 65536 = 128.86 °C,
+# 118.99 % limited to 100
+ends -4685 12886 0 10000
+# S = 0x8000: -46.85 + 87.86 = 41.01 °C, -6 + 62.5 = 56.50 %; the status bits (0x8003) change nothing
+middle 4101 5650 5650
+done
+[i2c] W 0x40: FE
+[i2c] W 0x40: F3
+[i2c] R 0x40: 68 3A 7C
+[i2c] W 0x40: F5
+[i2c] R 0x40: 4E 85 6B
+[i2c] W 0x40: E7
+[i2c] R 0x40: 02
+[i2c] W 0x40: E7
+[i2c] R 0x40: 02
+[i2c] W 0x40: E6 06
+[i2c] W 0x40: E7
+[i2c] R 0x40: 02
+[i2c] W 0x40: E6 02

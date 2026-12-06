@@ -1,0 +1,121 @@
+// mcu/drivers/mcp4725 — Microchip MCP4725 12-bit digital-to-analog converter
+// over I2C (0x60..0x67; the usual boards are at 0x60 / 0x61 or 0x62 / 0x63,
+// chosen with the A0 pin).
+//
+//   import mcu from "mcu"
+//   import mcp4725 from "mcu/drivers/mcp4725"
+//
+//   const bus = mcu.i2c()
+//   if !mcp4725.begin(bus, 0x62) { print("no MCP4725") }
+//   mcp4725.write(2048)                                     // half of the supply voltage
+//   mcp4725.writeEeprom(0)                                  // and 0 V from the next power-up on
+//   print(mcp4725.read(), mcp4725.readEeprom())             // 0 0
+//
+// The output is value / 4096 of the supply voltage (the chip has no other
+// reference), value 0..4095. write() changes only the output; writeEeprom()
+// also stores the value as the one the chip starts with (the EEPROM lasts
+// about a million writes and one write takes up to 50 ms: do not use it for
+// a signal).
+//
+// One device at a time (begin() selects it).
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x60
+
+let bus: i2c = nil
+let addr: uint8 = 0x60
+
+// Selects the converter on `i2cBus` at `address`. False when nothing answers
+// there. The output is not changed.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    return bus.probe(addr)
+}
+
+// Sets the output to `value` (0..4095) in normal mode (the two-byte "fast
+// mode" command). False for a value out of range or when the chip does not
+// answer. While the chip stores a value in its EEPROM (see ready()) it
+// acknowledges this command and ignores it: writeEeprom() waits for that
+// reason.
+export fn write(value: int): bool {
+    if value < 0 || value > 4095 {
+        return false
+    }
+    return bus.write(addr, [value >> 8, value & 0xFF])
+}
+
+// The five bytes the chip sends when read: status, the output register (2
+// bytes), the EEPROM (2 bytes). Empty when it does not answer.
+fn status(): bytes {
+    const d = bus.read(addr, 5)
+    if d.len() < 5 {
+        return mcu.bytes(0)
+    }
+    return d
+}
+
+// True when the chip answers and is not storing a value in its EEPROM (the
+// RDY/BSY bit, bit 7 of the first byte it sends).
+export fn ready(): bool {
+    const d = bus.read(addr, 1)
+    return d.len() == 1 && (d[0] & 0x80) != 0
+}
+
+// Sets the output to `value` (0..4095) and stores it in the EEPROM as the
+// power-up value (normal mode), then waits until the chip has stored it.
+// False for a value out of range, when the chip does not answer, or when it
+// is still busy after 60 ms.
+export fn writeEeprom(value: int): bool {
+    if value < 0 || value > 4095 {
+        return false
+    }
+    // command 011 (write DAC register and EEPROM), power-down bits 00, then
+    // the 12 bits left-aligned in two bytes
+    if !bus.write(addr, [0x60, value >> 4, (value & 0x0F) << 4]) {
+        return false
+    }
+    for i in 0..12 {
+        if ready() {
+            return true
+        }
+        mcu.delay(5ms)
+    }
+    return ready()
+}
+
+// The value of the output register (0..4095), or -1 when the chip does not
+// answer.
+export fn read(): int {
+    const d = status()
+    if d.len() < 5 {
+        return -1
+    }
+    return (d[1] << 4) | (d[2] >> 4)
+}
+
+// The value stored in the EEPROM (0..4095), or -1 when the chip does not
+// answer.
+export fn readEeprom(): int {
+    const d = status()
+    if d.len() < 5 {
+        return -1
+    }
+    return ((d[3] & 0x0F) << 8) | d[4]
+}
+
+// Turns the output stage off, keeping the value: the pin is then tied to
+// ground through 1 kΩ (`mode` 1), 100 kΩ (2) or 500 kΩ (3). write() turns it
+// on again. The EEPROM is not changed, so this does not last beyond the next
+// power-up. False for another mode or when the chip does not answer.
+export fn powerDown(mode: int): bool {
+    if mode < 1 || mode > 3 {
+        return false
+    }
+    const value = read()
+    if value < 0 {
+        return false
+    }
+    return bus.write(addr, [(mode << 4) | (value >> 8), value & 0xFF])
+}

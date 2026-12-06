@@ -1,0 +1,199 @@
+// robotics/displays/hd44780 — HD44780 character LCD (16x2, 20x4…) in 4-bit mode
+// behind a PCF8574 I2C backpack, as LiquidCrystal_I2C drives it.
+//
+// Backpack wiring: P0 = RS, P1 = RW, P2 = EN, P3 = backlight, P4..P7 = D4..D7.
+// Each nibble is written three times: data, data + EN, data (EN pulse).
+//
+//   import { LcdI2C } from "robotics/displays/hd44780"
+//   let lcd = new LcdI2C(bus, 0x27, 16, 2)      // 0x3F on PCF8574A boards
+//   lcd.begin()?
+//   lcd.print("Temp: 21.5")?
+//   lcd.setCursor(0, 1)?
+//   lcd.createChar(0, [0x04, 0x0A, 0x0A, 0x0E, 0x1F, 0x1F, 0x0E, 0x00])?   // thermometer
+//   lcd.write(0)?
+
+import { delayMs } from "../core/bus.fg"
+
+// Commands.
+export const CLEAR_DISPLAY = 0x01
+export const RETURN_HOME = 0x02
+export const ENTRY_MODE_SET = 0x04
+export const DISPLAY_CONTROL = 0x08
+export const CURSOR_SHIFT = 0x10
+export const FUNCTION_SET = 0x20
+export const SET_CGRAM_ADDR = 0x40
+export const SET_DDRAM_ADDR = 0x80
+
+// Backpack bits.
+const RS = 0x01
+const EN = 0x04
+const BACKLIGHT = 0x08
+
+export struct LcdI2C {
+    bus = nil
+    addr = 0x27
+    cols = 16
+    rows = 2
+    backlightOn = true
+    displayOn = true
+    cursorOn = false
+    blinkOn = false
+    leftToRight = true
+    autoscrollOn = false
+    rowOffsets = []
+
+    new(bus, addr: int = 0x27, cols: int = 16, rows: int = 2) {
+        this.bus = bus
+        this.addr = addr
+        this.cols = cols
+        this.rows = rows
+        this.rowOffsets = [0x00, 0x40, cols, 0x40 + cols]
+    }
+
+    // One byte to the expander, with the backlight bit.
+    expander(value: int) {
+        let v = value
+        if this.backlightOn { v += BACKLIGHT }
+        return this.bus.write(this.addr, [v])
+    }
+
+    // Presents the upper nibble of `value` (bits 4..7, plus RS) and pulses EN.
+    write4(value: int) {
+        this.expander(value)?
+        this.expander(value + EN)?
+        this.expander(value)?
+        return nil
+    }
+
+    // A full byte as two nibbles; `rs` 0 = command, 1 = data.
+    send(value: int, rs: int) {
+        this.write4((value / 16) * 16 + rs)?
+        this.write4((value % 16) * 16 + rs)?
+        return nil
+    }
+
+    command(value: int) { return this.send(value, 0) }
+
+    // Writes one character code (or custom character 0..7) at the cursor.
+    write(code: int) { return this.send(code % 256, RS) }
+
+    // The "initialising by instruction" sequence of the datasheet (figure 24).
+    begin() {
+        delayMs(50)                       // > 40 ms after Vcc rises
+        this.expander(0)?
+        this.write4(0x30)?
+        delayMs(5)                        // > 4.1 ms
+        this.write4(0x30)?
+        delayMs(5)
+        this.write4(0x30)?
+        delayMs(1)                        // > 100 us
+        this.write4(0x20)?                // 4-bit interface
+        let lines = 0x08                  // N = 1: two (or four) lines
+        if this.rows == 1 { lines = 0x00 }
+        this.command(FUNCTION_SET + lines)?
+        this.displayOn = true
+        this.cursorOn = false
+        this.blinkOn = false
+        this.updateDisplayControl()?
+        this.clear()?
+        this.leftToRight = true
+        this.autoscrollOn = false
+        this.updateEntryMode()?
+        return this.home()
+    }
+
+    clear() {
+        this.command(CLEAR_DISPLAY)?
+        delayMs(2)                        // 1.52 ms
+        return nil
+    }
+
+    home() {
+        this.command(RETURN_HOME)?
+        delayMs(2)
+        return nil
+    }
+
+    setCursor(col: int, row: int) {
+        let r = row
+        if r >= this.rows { r = this.rows - 1 }
+        if r < 0 { r = 0 }
+        return this.command(SET_DDRAM_ADDR + this.rowOffsets[r] + col)
+    }
+
+    // Text at the cursor. Characters outside ASCII are sent as "?"; use
+    // `write(code)` for the controller's own character ROM.
+    print(text) {
+        for ch in str(text).chars() {
+            const b = bytes(ch)
+            let code = 63
+            if len(b) == 1 { code = b[0] }
+            this.send(code, RS)?
+        }
+        return nil
+    }
+
+    // Text at a position, in one call.
+    printAt(col: int, row: int, text) {
+        this.setCursor(col, row)?
+        return this.print(text)
+    }
+
+    updateDisplayControl() {
+        let v = DISPLAY_CONTROL
+        if this.displayOn { v += 0x04 }
+        if this.cursorOn { v += 0x02 }
+        if this.blinkOn { v += 0x01 }
+        return this.command(v)
+    }
+
+    updateEntryMode() {
+        let v = ENTRY_MODE_SET
+        if this.leftToRight { v += 0x02 }
+        if this.autoscrollOn { v += 0x01 }
+        return this.command(v)
+    }
+
+    display(on: bool = true) {
+        this.displayOn = on
+        return this.updateDisplayControl()
+    }
+
+    cursor(on: bool = true) {
+        this.cursorOn = on
+        return this.updateDisplayControl()
+    }
+
+    blink(on: bool = true) {
+        this.blinkOn = on
+        return this.updateDisplayControl()
+    }
+
+    backlight(on: bool = true) {
+        this.backlightOn = on
+        return this.expander(0)
+    }
+
+    // Shifts the whole display one position without changing the RAM.
+    scrollLeft() { return this.command(CURSOR_SHIFT + 0x08) }
+    scrollRight() { return this.command(CURSOR_SHIFT + 0x08 + 0x04) }
+
+    // Text direction and autoscroll (entry mode).
+    direction(leftToRight: bool) {
+        this.leftToRight = leftToRight
+        return this.updateEntryMode()
+    }
+
+    autoscroll(on: bool = true) {
+        this.autoscrollOn = on
+        return this.updateEntryMode()
+    }
+
+    // Defines custom character `location` (0..7) from 8 rows of 5 bits,
+    // then returns the cursor to the home position.
+    createChar(location: int, rows: list) {
+        this.command(SET_CGRAM_ADDR + (location % 8) * 8)?
+        for i in 0..8 { this.send(rows[i] % 32, RS)? }
+        return this.command(SET_DDRAM_ADDR)
+    }
+}

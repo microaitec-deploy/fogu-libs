@@ -1,0 +1,92 @@
+# The bytes are those of the datasheet (DS22039): figure 6-1 (fast mode write: 0 0 PD1 PD0
+# D11..D8, D7..D0), figure 6-2 (write DAC register and EEPROM: 0 1 1 x x PD1 PD0 x, D11..D4,
+# D3..D0 0000) and figure 6-3 (read: status, DAC register, EEPROM). The datasheet has no
+# numeric examples: the values are worked out here.
+# EEPROM 0xABC = 2748, loaded into the output register at power-up
+begin true 2748 2748 true
+# 2048 = 0x800: only the output register changes
+write true 2048 2748
+ends true 4095 true 0
+out of range false false false false false false
+# 1234 = 0x4D2
+eeprom true 1234 1234
+# 0x123 = 291 was sent with the EEPROM command; the write(100) that follows is ignored
+while storing false true 291
+stored true 291 291
+# status 0xC4 = 196: ready (0x80), power-on reset done (0x40), PD1 PD0 = 10 (0x04); 0xC0 = 192
+power down true 196 291 true 192
+# EEPROM bytes 6F FF: 0 PD1 PD0 0 then 0xFFF = 4095
+stored power-down true 4095 4095
+timeout true false true
+absent false false -1 -1 false false false
+done
+# begin: the address alone; read() and readEeprom() read five bytes each, ready() one
+[i2c] W 0x62:
+[i2c] R 0x62: C0 AB C0 0A BC
+[i2c] R 0x62: C0 AB C0 0A BC
+[i2c] R 0x62: C0
+# write(2048): fast mode, 0x0800
+[i2c] W 0x62: 08 00
+[i2c] R 0x62: C0 80 00 0A BC
+[i2c] R 0x62: C0 80 00 0A BC
+[i2c] W 0x62: 0F FF
+[i2c] R 0x62: C0 FF F0 0A BC
+[i2c] W 0x62: 00 00
+[i2c] R 0x62: C0 00 00 0A BC
+# writeEeprom(1234): command 0x60, then 0x4D2 left-aligned. The chip stores for 25 ms: the
+# driver asks 0.2, 5.4, 10.6, 15.8 and 21.0 ms after the command (busy: 0x40) and at 26.2 ms
+# (ready: 0xC0); a bus byte takes 0.1 ms in the simulator
+[i2c] W 0x62: 60 4D 20
+[i2c] R 0x62: 40
+[i2c] R 0x62: 40
+[i2c] R 0x62: 40
+[i2c] R 0x62: 40
+[i2c] R 0x62: 40
+[i2c] R 0x62: C0
+[i2c] R 0x62: C0 4D 20 04 D2
+[i2c] R 0x62: C0 4D 20 04 D2
+# the test's own EEPROM command (0x123), then ready(), write(100) = 0x0064 and read()
+[i2c] W 0x62: 60 12 30
+[i2c] R 0x62: 40
+[i2c] W 0x62: 00 64
+[i2c] R 0x62: 40 12 30 01 23
+[i2c] R 0x62: C0
+[i2c] R 0x62: C0 12 30 01 23
+[i2c] R 0x62: C0 12 30 01 23
+# powerDown(2): reads the value, then fast mode with PD1 PD0 = 10: 0x20 | 0x01, 0x23
+[i2c] R 0x62: C0 12 30 01 23
+[i2c] W 0x62: 21 23
+[i2c] R 0x62: C4
+[i2c] R 0x62: C4 12 30 01 23
+[i2c] W 0x62: 01 23
+[i2c] R 0x62: C0
+# 0x61: power-down bits 11 in the status (0x06) and in the EEPROM bytes (0x60)
+[i2c] W 0x61:
+[i2c] R 0x61: C6 FF F0 6F FF
+[i2c] R 0x61: C6 FF F0 6F FF
+# 0x63 stays busy: 12 questions 5 ms apart and a last one
+[i2c] W 0x63:
+[i2c] W 0x63: 60 00 10
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+[i2c] R 0x63: 40
+# nothing at 0x60: begin, write, read, readEeprom, ready, writeEeprom, powerDown
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+[i2c] NACK 0x60
+# the converter at 0x62 at the end
+[mcp4725] dac=291 pd=0 eeprom=291 eeprom_pd=0

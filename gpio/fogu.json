@@ -1,0 +1,13 @@
+{
+  "name": "gpio",
+  "version": "0.1.0",
+  "description": "GPIO, PWM, I2C and SPI for the Raspberry Pi (Pi 3/4/5/Zero 2, Pi OS 64/32-bit) through the Linux GPIO character device, with edge events, debounce and a mock backend for development on a PC (native core through fogu:ffi)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path native/Cargo.toml",
+    "build-arm64": "cargo build --release --manifest-path native/Cargo.toml --target aarch64-unknown-linux-gnu",
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

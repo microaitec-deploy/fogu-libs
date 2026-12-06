@@ -1,0 +1,19 @@
+true [100, 200, 300, 0]
+[100, 200, 300] [7, 8] [true, false, true]
+[false, true, false] [true, false, true] [65534]
+21.5 -2
+[{address: 5, table: coils, values: [true]}, {address: 10, table: coils, values: [true, false, true]}, {address: 50, table: holding, values: [65534]}, {address: 60, table: holding, values: [16812, 0]}]
+[]
+error: modbus: exception 2 (illegal data address)
+1 true
+[65535, 65535] -1 65536
+[16256, 0] [0, 16256] 1.0
+hello
+<buffer 6 bytes: 77 6f 72 6c 64 7c> rest
+<buffer 3 bytes: 01 02 ff> <buffer 0 bytes>
+error: serial: timed out waiting for a line
+[11, 22]
+[1, 2, 3] [true]
+error: modbus: exception 2 (illegal data address)
+error: modbus: timed out waiting for the response
+error: serial: the port is closed false

@@ -1,0 +1,108 @@
+# begin() resets the chip (power-down and up): the first conversion (1000) comes 400 ms later.
+# On the simulator a pin call takes 2 us: slow enough, no wait in the clock pulses (0)
+begin true 0 1000 0
+begin took 400 ms true
+# 0x7FFFFF = 8 388 607
+largest true 8388607
+# 0x800000 = -8 388 608; DOUT is high again after the 25th pulse (not ready)
+smallest true -8388608 false
+a reading every 100 ms true
+# raw - offset = -8 388 608 - 8 388 607 = -16 777 215; * 127 / 1 = -2 130 706 305 (above -2^31)
+# offset 0, -2 counts per unit: -8 388 608 / -2 = 4 194 304
+limits true true -2130706305 true true 4194304 true
+# 0xFFFFFF = -1
+all ones true -1 -1
+# (84210 + 84220 + 84230 + 84240) / 4 = 84225
+average true 84225 84225
+# (84224 + 84226) / 2 = 84225 is the new zero
+tare true 84225 0
+# the 1000 g weight reads 514 225: 514 225 - 84 225 = 430 000 counts per 1000 g
+calibrate true 430000 1000
+# 299 225 - 84 225 = 215 000 -> * 1000 / 430 000 = 500
+500 g true 299225 500
+empty true 0
+# 79 925 - 84 225 = -4300 -> -10
+-10 g true -10
+# +430 counts -> 1.0; +429 -> 0.997, rounded toward zero
+1 g true 1
+just under 1 g true 0
+# The first read() after setGain() takes two conversions: one more on the old setting (111,
+# dropped) with 27 pulses, then the first on channel A / gain 64
+A / 64 true true 50000
+# 26 pulses: channel B (50001 is dropped)
+B / 32 true true -2000
+# 25 pulses: back to channel A / gain 128 (-2001 is dropped)
+A / 128 true true 222
+gain false true
+clock wait true 1 true 333 false false true
+timeout false false true
+# powered down, DOUT stays high: TIMEOUT (1), the last good reading stays
+asleep false 1 333
+gave up after 200 ms true
+# powerUp() resets the chip: 400 ms to the first conversion (555, dropped: it puts the channel
+# back), 100 ms to the next (666). The 444 that was waiting at the power-down is lost.
+awake true true 666 0
+settled and read twice in 500 ms true
+# refused: 0 counts; 128 units per count (127 at most); counts above 16 777 215; 16 777 215 * 129
+# above 2^31; 0 units. 16 777 215 * 128 = 2 147 483 520 fits.
+scale false false false false false true 16777215
+offset false false 84225
+average false false false
+# PB3 / PB4: the 30th rising edge of PD_SCK (1 in begin(), 25 for the first reading, the 4th of
+# the second) is stretched to 100 us: SPOILED (2), the bits are not used, the last reading stays.
+# This chip has been converting since the start of the test: its 7000 was waiting, unread, and
+# is lost in the reset of begin(); the first reading after it is 7001.
+begin true 7001
+spoiled false 2 7001
+# the chip was reset: 7002 was lost with the pulse, 7003 is dropped (it puts the channel back), 7004
+next true 7004 0
+# nothing on the pins: DOUT stays high (pull-up), TIMEOUT (1) after 1 s, in begin() and in read()
+no chip false 1 false 1
+no chip took 2 s true
+# DOUT low all the time: 24 zeros, and still low after the 25th pulse: STUCK (3)
+DOUT stuck low false 3 false 3
+done
+# What the two chips saw, in the order of time. A reading is logged when the chip starts the next
+# conversion, 100 ms after its 25th pulse.
+[hx711] power down
+[hx711] reset: channel A, gain 128
+[hx711] read 1000 with 25 pulses: next is channel A, gain 128
+[hx711] read 8388607 with 25 pulses: next is channel A, gain 128
+[hx711] read -8388608 with 25 pulses: next is channel A, gain 128
+[hx711] read -1 with 25 pulses: next is channel A, gain 128
+[hx711] read 84210 with 25 pulses: next is channel A, gain 128
+[hx711] read 84220 with 25 pulses: next is channel A, gain 128
+[hx711] read 84230 with 25 pulses: next is channel A, gain 128
+[hx711] read 84240 with 25 pulses: next is channel A, gain 128
+[hx711] read 84224 with 25 pulses: next is channel A, gain 128
+[hx711] read 84226 with 25 pulses: next is channel A, gain 128
+[hx711] read 514225 with 25 pulses: next is channel A, gain 128
+[hx711] read 514225 with 25 pulses: next is channel A, gain 128
+[hx711] read 299225 with 25 pulses: next is channel A, gain 128
+[hx711] read 84225 with 25 pulses: next is channel A, gain 128
+[hx711] read 79925 with 25 pulses: next is channel A, gain 128
+[hx711] read 84655 with 25 pulses: next is channel A, gain 128
+[hx711] read 84654 with 25 pulses: next is channel A, gain 128
+[hx711] read 111 with 27 pulses: next is channel A, gain 64
+[hx711] read 50000 with 27 pulses: next is channel A, gain 64
+[hx711] read 50001 with 26 pulses: next is channel B, gain 32
+[hx711] read -2000 with 26 pulses: next is channel B, gain 32
+[hx711] read -2001 with 25 pulses: next is channel A, gain 128
+[hx711] read 222 with 25 pulses: next is channel A, gain 128
+[hx711] read 333 with 25 pulses: next is channel A, gain 128
+# powerDown(), powerUp()
+[hx711] power down
+[hx711] reset: channel A, gain 128
+[hx711] read 555 with 25 pulses: next is channel A, gain 128
+# begin() on the second chip
+[hx711] power down
+[hx711] reset: channel A, gain 128
+[hx711] read 666 with 25 pulses: next is channel A, gain 128
+[hx711] read 7001 with 25 pulses: next is channel A, gain 128
+# the stretched pulse powers the chip down; the driver's own reset follows
+[hx711] power down
+[hx711] reset: channel A, gain 128
+[hx711] power down
+[hx711] reset: channel A, gain 128
+[hx711] read 7003 with 25 pulses: next is channel A, gain 128
+[hx711] read 7004 with 25 pulses: next is channel A, gain 128

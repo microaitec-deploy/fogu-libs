@@ -1,0 +1,63 @@
+# 0x4E85 as a temperature: 0x4E84 = 20100: -46.85 + 175.72 * 20100 / 65536 = -46.85 + 53.893 = 7.04 °C
+begin true
+temperature true 704
+# 68 3A with 7D in place of the CRC 7C: refused, the humidity stays 0
+humidity false 0
+# read() stops at the humidity too
+read false 704 0
+done
+[i2c] W 0x40: FE
+# the driver asks 5.1, 10.2 … ms after the command (5 ms of waiting and 0.1 ms for the address,
+# in the simulator): 11 times before 60 ms have passed (56.1 ms), the 12th (61.2 ms) is answered
+[i2c] W 0x40: F3
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] R 0x40: 4E 85 6B
+[i2c] W 0x40: F5
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] R 0x40: 68 3A 7D
+[i2c] W 0x40: F3
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] R 0x40: 4E 85 6B
+[i2c] W 0x40: F5
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] R 0x40: 68 3A 7D

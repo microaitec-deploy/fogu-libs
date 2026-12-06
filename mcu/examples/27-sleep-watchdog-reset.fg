@@ -1,0 +1,86 @@
+
+// 27. Deep sleep, the watchdog and resets, as a self-test that runs across
+// four starts of the program, with its phase kept in the flash store:
+//   phase 0: prints why the chip started, sleeps 1 s (the ESP chips restart
+//            after a deep sleep with reason "deep-sleep"; the others go on)
+//   phase 1: checks the wake-up, then resets the chip on purpose
+//   phase 2: checks the reason "software", starts a 1 s watchdog, feeds it
+//            for 1.5 s (survives), then stops feeding: the watchdog resets
+//   phase 3: checks the reason "watchdog", prints `done: N ok, M failed`
+// The ok / FAIL counts live in the store too. A `--seconds 15` monitor sees
+// it all. The first boot after flashing reports "reset-pin", "software" or
+// "usb" depending on how the flasher reset the board.
+//
+//   fogu mcu run examples/27-sleep-watchdog-reset.fg --board esp32c3-supermini --port COM7 --seconds 15
+
+import mcu from "mcu"
+
+let passed = mcu.storage.getInt("passed", 0)
+let failed = mcu.storage.getInt("failed", 0)
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+    mcu.storage.set("passed", passed)
+    mcu.storage.set("failed", failed)
+}
+
+const reason = mcu.resetReason()
+let phase = mcu.storage.getInt("phase", 0)
+print(`start: reason ${reason}, phase ${phase}, ${mcu.millis()} ms`)
+if phase > 3 {
+    phase = 0
+}
+
+if phase == 0 {
+    passed = 0
+    failed = 0
+    check(`first reason "${reason}"`, reason != "watchdog" && reason != "deep-sleep")
+    mcu.storage.set("phase", 1)
+    const t0 = mcu.millis()
+    mcu.storage.set("t0", t0)
+    print("deep sleep 1 s…")
+    mcu.deepSleep(1s)
+    // the chips that go on after the sleep arrive here; the ESP chips restart in phase 1
+    check(`slept ${mcu.elapsed(t0)} ms`, mcu.elapsed(t0) >= 900 && mcu.elapsed(t0) <= 1400)
+    phase = 1
+    mcu.storage.set("woke", 1)
+}
+
+if phase == 1 {
+    if mcu.storage.getInt("woke", 0) == 0 {
+        // a restart: the ESP chips wake from deep sleep this way
+        check(`woke by restart, reason "${reason}"`, reason == "deep-sleep")
+    }
+    mcu.storage.set("woke", 0)
+    mcu.storage.set("phase", 2)
+    print("reset…")
+    mcu.reset()
+}
+
+if phase == 2 {
+    check(`after reset: "${reason}"`, reason == "software")
+    const wd = mcu.watchdog(1s)
+    check(`watchdog ${wd.timeout()} ms`, wd.timeout() >= 1000 && wd.timeout() <= 2000)
+    const t1 = mcu.millis()
+    while mcu.elapsed(t1) < 1500 {
+        wd.feed()
+        mcu.delay(100ms)
+    }
+    check("fed: still running", true)
+    mcu.storage.set("phase", 3)
+    print("not feeding: the watchdog resets…")
+    mcu.delay(5s)
+    check("watchdog did not reset", false)
+    mcu.storage.set("phase", 0)
+}
+
+if phase == 3 {
+    check(`after watchdog: "${reason}"`, reason == "watchdog")
+    mcu.storage.set("phase", 0)
+    print(`done: ${passed} ok, ${failed} failed`)
+}

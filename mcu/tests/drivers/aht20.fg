@@ -1,0 +1,20 @@
+// Driver test: AHT20 on simulated sensors (aht20.json): one calibrated and
+// ready, one that is not calibrated and stays busy.
+// emulator: 4 s
+import mcu from "mcu"
+import aht20 from "mcu/drivers/aht20"
+
+const bus = mcu.i2c()
+print("begin", aht20.begin(bus, 0x38))
+print("read", aht20.read(), aht20.temperature(), aht20.humidity())
+// the conversion alone
+print("decode", aht20.decode([0x1C, 0x33, 0x33, 0x35, 0x99, 0x9A, 146]), aht20.temperature(), aht20.humidity())
+print("ends", aht20.convertTemperature(0), aht20.convertTemperature(1048575), aht20.convertHumidity(0), aht20.convertHumidity(1048575))
+print("cold", aht20.convertTemperature(209715), aht20.convertTemperature(262144), aht20.convertHumidity(1), aht20.convertHumidity(105))
+print("bad crc", aht20.decode([0x1C, 0x33, 0x33, 0x35, 0x99, 0x9A, 147]), aht20.temperature())
+// too few bytes, and a frame whose status says "busy" (its CRC is right)
+print("short", aht20.decode([0x1C, 0x33, 0x33]), "busy frame", aht20.decode([0x9C, 0x33, 0x33, 0x35, 0x99, 0x9A, 126]), aht20.temperature())
+// not calibrated (it gets the initialization command) and always busy: read gives up
+print("busy", aht20.begin(bus, 0x39), aht20.read(), aht20.temperature())
+print("absent", aht20.begin(bus, 0x3A), aht20.read())
+print("done")

@@ -1,0 +1,6 @@
+{
+  "i2c": [
+    { "addr": "0x40", "kind": "stream", "busy_ms": 1000, "replies": { "F3": ["0x4E", "0x85", "0x6B"] } }
+  ],
+  "log": true
+}

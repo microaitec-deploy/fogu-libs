@@ -1,0 +1,6 @@
+mach create "nucleo"
+machine LoadPlatformDescription @platforms/cpus/stm32f4.repl
+sysbus LoadELF $elf
+sysbus.usart2 CreateFileBackend $out true
+emulation RunFor "1.5"
+quit

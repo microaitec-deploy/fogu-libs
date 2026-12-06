@@ -1,0 +1,29 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { BH1750, convertLux } from "../sensors/bh1750.fg"
+
+test("lux conversion (datasheet example: 0x8390 -> 28067 lx)", () => {
+    expect(convertLux(0x8390)).toBeCloseTo(28066.666666666668, 1.0e-6)
+    expect(convertLux(0x8390, "high2")).toBeCloseTo(14033.333333333334, 1.0e-6)
+    expect(convertLux(1000, "high", 31)).toBeCloseTo(1854.8387096774193, 1.0e-6)
+    expect(convertLux(1000, "high2", 254)).toBeCloseTo(113.18897637795276, 1.0e-6)
+})
+
+test("continuous, one shot and measurement time", (): error => {
+    let bus = new MockI2C()
+    const dev = bus.attach(0x23, new CommandDevice((cmd) => [0x83, 0x90]))
+    let s = new BH1750(bus)
+    s.begin()?
+    expect(s.lux()?).toBeCloseTo(28066.666666666668, 1.0e-6)
+    expect(s.oneShot("high2")?).toBeCloseTo(14033.333333333334, 1.0e-6)
+    s.setMeasurementTime(254)?
+    expect(s.measureTimeMs()).toBe(663)
+    expect(s.oneShot("low")?).toBeCloseTo(0x8390 / 1.2 * 69.0 / 254.0, 1.0e-6)
+    s.reset()?
+    s.powerDown()?
+    // MTreg 254 = 0b111_11110: high bits 01000_111, low bits 011_11110
+    expect(dev.commands).toEqual([[0x01], [0x10], [0x21], [0x47], [0x7E], [0x23], [0x01], [0x07], [0x00]])
+    const [_, err] = s.setMeasurementTime(10)
+    expect(err).toBeError()
+    return nil
+})

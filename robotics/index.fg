@@ -1,0 +1,235 @@
+// robotics — robotics and embedded toolkit for Fogu.
+//
+// The entry re-exports every module, grouped by category:
+//
+//   import robotics from "robotics"
+//   print(robotics.math.crc.crc32("123456789"))
+//   const bus = robotics.core.mock.MockI2C          // struct types are values too
+//
+// Importing the entry loads the whole package. Programs normally import
+// just the files they use, which is also the way to get struct types by name
+// (`new ns.Type()` is not valid Fogu):
+//
+//   import { BME280 } from "robotics/sensors/bme280"
+//   import { Pid } from "robotics/control/pid"
+//
+// See README.md for the module list.
+
+import core_bits from "./core/bits.fg"
+import core_bus from "./core/bus.fg"
+import core_firmata from "./core/firmata.fg"
+import core_firmata_sim from "./core/firmata_sim.fg"
+import core_linux_i2c from "./core/linux_i2c.fg"
+import core_mock from "./core/mock.fg"
+import core_sysfs from "./core/sysfs.fg"
+import math_crc from "./math/crc.fg"
+import math_fft from "./math/fft.fg"
+import math_matrix from "./math/matrix.fg"
+import math_quaternion from "./math/quaternion.fg"
+import math_trig from "./math/trig.fg"
+import math_util from "./math/util.fg"
+import filters_ahrs from "./filters/ahrs.fg"
+import filters_average from "./filters/average.fg"
+import filters_biquad from "./filters/biquad.fg"
+import filters_complementary from "./filters/complementary.fg"
+import filters_ema from "./filters/ema.fg"
+import filters_kalman from "./filters/kalman.fg"
+import filters_median from "./filters/median.fg"
+import control_autotune from "./control/autotune.fg"
+import control_onoff from "./control/onoff.fg"
+import control_pid from "./control/pid.fg"
+import protocols_cobs from "./protocols/cobs.fg"
+import protocols_mavlink from "./protocols/mavlink.fg"
+import protocols_nmea from "./protocols/nmea.fg"
+import protocols_serialtransfer from "./protocols/serialtransfer.fg"
+import protocols_slip from "./protocols/slip.fg"
+import protocols_ubx from "./protocols/ubx.fg"
+import motion_ik from "./motion/ik.fg"
+import motion_kinematics from "./motion/kinematics.fg"
+import motion_odometry from "./motion/odometry.fg"
+import motion_servo from "./motion/servo.fg"
+import motion_stepper from "./motion/stepper.fg"
+import sensors_ads1115 from "./sensors/ads1115.fg"
+import sensors_adxl345 from "./sensors/adxl345.fg"
+import sensors_aht20 from "./sensors/aht20.fg"
+import sensors_apds9960 from "./sensors/apds9960.fg"
+import sensors_bh1750 from "./sensors/bh1750.fg"
+import sensors_bme280 from "./sensors/bme280.fg"
+import sensors_bmp180 from "./sensors/bmp180.fg"
+import sensors_bno055 from "./sensors/bno055.fg"
+import sensors_ccs811 from "./sensors/ccs811.fg"
+import sensors_compass from "./sensors/compass.fg"
+import sensors_dht from "./sensors/dht.fg"
+import sensors_ds18b20 from "./sensors/ds18b20.fg"
+import sensors_hcsr04 from "./sensors/hcsr04.fg"
+import sensors_hmc5883l from "./sensors/hmc5883l.fg"
+import sensors_htu21d from "./sensors/htu21d.fg"
+import sensors_ina219 from "./sensors/ina219.fg"
+import sensors_ina226 from "./sensors/ina226.fg"
+import sensors_lis3dh from "./sensors/lis3dh.fg"
+import sensors_lm75 from "./sensors/lm75.fg"
+import sensors_max31855 from "./sensors/max31855.fg"
+import sensors_mcp23017 from "./sensors/mcp23017.fg"
+import sensors_mcp3008 from "./sensors/mcp3008.fg"
+import sensors_mcp9808 from "./sensors/mcp9808.fg"
+import sensors_mlx90614 from "./sensors/mlx90614.fg"
+import sensors_mpu6050 from "./sensors/mpu6050.fg"
+import sensors_pca9685 from "./sensors/pca9685.fg"
+import sensors_pcf8574 from "./sensors/pcf8574.fg"
+import sensors_qmc5883l from "./sensors/qmc5883l.fg"
+import sensors_scd30 from "./sensors/scd30.fg"
+import sensors_scd4x from "./sensors/scd4x.fg"
+import sensors_sgp30 from "./sensors/sgp30.fg"
+import sensors_sht31 from "./sensors/sht31.fg"
+import sensors_tcs34725 from "./sensors/tcs34725.fg"
+import sensors_tsl2561 from "./sensors/tsl2561.fg"
+import sensors_vl53l0x from "./sensors/vl53l0x.fg"
+import displays_font5x7 from "./displays/font5x7.fg"
+import displays_framebuffer from "./displays/framebuffer.fg"
+import displays_hd44780 from "./displays/hd44780.fg"
+import displays_max7219 from "./displays/max7219.fg"
+import displays_neopixel from "./displays/neopixel.fg"
+import displays_ssd1306 from "./displays/ssd1306.fg"
+import input_button from "./input/button.fg"
+import input_debounce from "./input/debounce.fg"
+import input_encoder from "./input/encoder.fg"
+import input_joystick from "./input/joystick.fg"
+import input_keypad from "./input/keypad.fg"
+import storage_datetime from "./storage/datetime.fg"
+import storage_ds1307 from "./storage/ds1307.fg"
+import storage_ds3231 from "./storage/ds3231.fg"
+import storage_eeprom from "./storage/eeprom.fg"
+import util_scheduler from "./util/scheduler.fg"
+import util_timing from "./util/timing.fg"
+
+export const VERSION = "0.2.0"
+
+// bus contracts, simulation and hardware backends
+export const core = {
+    bits: core_bits,
+    bus: core_bus,
+    firmata: core_firmata,
+    firmata_sim: core_firmata_sim,
+    linux_i2c: core_linux_i2c,
+    mock: core_mock,
+    sysfs: core_sysfs
+}
+
+// bit operations, elementary functions, CRC, matrices, FFT, quaternions
+export const math = {
+    crc: math_crc,
+    fft: math_fft,
+    matrix: math_matrix,
+    quaternion: math_quaternion,
+    trig: math_trig,
+    util: math_util
+}
+
+// signal filters and sensor fusion
+export const filters = {
+    ahrs: filters_ahrs,
+    average: filters_average,
+    biquad: filters_biquad,
+    complementary: filters_complementary,
+    ema: filters_ema,
+    kalman: filters_kalman,
+    median: filters_median
+}
+
+// PID, auto-tuning, on/off control
+export const control = {
+    autotune: control_autotune,
+    onoff: control_onoff,
+    pid: control_pid
+}
+
+// wire protocol codecs
+export const protocols = {
+    cobs: protocols_cobs,
+    mavlink: protocols_mavlink,
+    nmea: protocols_nmea,
+    serialtransfer: protocols_serialtransfer,
+    slip: protocols_slip,
+    ubx: protocols_ubx
+}
+
+// servos, steppers, kinematics, odometry
+export const motion = {
+    ik: motion_ik,
+    kinematics: motion_kinematics,
+    odometry: motion_odometry,
+    servo: motion_servo,
+    stepper: motion_stepper
+}
+
+// sensor, converter and I/O expander drivers
+export const sensors = {
+    ads1115: sensors_ads1115,
+    adxl345: sensors_adxl345,
+    aht20: sensors_aht20,
+    apds9960: sensors_apds9960,
+    bh1750: sensors_bh1750,
+    bme280: sensors_bme280,
+    bmp180: sensors_bmp180,
+    bno055: sensors_bno055,
+    ccs811: sensors_ccs811,
+    compass: sensors_compass,
+    dht: sensors_dht,
+    ds18b20: sensors_ds18b20,
+    hcsr04: sensors_hcsr04,
+    hmc5883l: sensors_hmc5883l,
+    htu21d: sensors_htu21d,
+    ina219: sensors_ina219,
+    ina226: sensors_ina226,
+    lis3dh: sensors_lis3dh,
+    lm75: sensors_lm75,
+    max31855: sensors_max31855,
+    mcp23017: sensors_mcp23017,
+    mcp3008: sensors_mcp3008,
+    mcp9808: sensors_mcp9808,
+    mlx90614: sensors_mlx90614,
+    mpu6050: sensors_mpu6050,
+    pca9685: sensors_pca9685,
+    pcf8574: sensors_pcf8574,
+    qmc5883l: sensors_qmc5883l,
+    scd30: sensors_scd30,
+    scd4x: sensors_scd4x,
+    sgp30: sensors_sgp30,
+    sht31: sensors_sht31,
+    tcs34725: sensors_tcs34725,
+    tsl2561: sensors_tsl2561,
+    vl53l0x: sensors_vl53l0x
+}
+
+// framebuffer graphics and display drivers
+export const displays = {
+    font5x7: displays_font5x7,
+    framebuffer: displays_framebuffer,
+    hd44780: displays_hd44780,
+    max7219: displays_max7219,
+    neopixel: displays_neopixel,
+    ssd1306: displays_ssd1306
+}
+
+// buttons, encoders, keypads, joysticks
+export const input = {
+    button: input_button,
+    debounce: input_debounce,
+    encoder: input_encoder,
+    joystick: input_joystick,
+    keypad: input_keypad
+}
+
+// real-time clocks and EEPROMs
+export const storage = {
+    datetime: storage_datetime,
+    ds1307: storage_ds1307,
+    ds3231: storage_ds3231,
+    eeprom: storage_eeprom
+}
+
+// schedulers and timing helpers
+export const util = {
+    scheduler: util_scheduler,
+    timing: util_timing
+}

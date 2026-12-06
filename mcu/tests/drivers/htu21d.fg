@@ -1,0 +1,15 @@
+// Driver test: HTU21D on a simulated sensor that answers each command with
+// fixed bytes (htu21d.json): the examples of the HTU21D datasheet.
+import mcu from "mcu"
+import htu21d from "mcu/drivers/htu21d"
+
+const bus = mcu.i2c()
+print("begin", htu21d.begin(bus))
+print("read", htu21d.read(), htu21d.temperature(), htu21d.humidity())
+print("user register", htu21d.userRegister(), "heater", htu21d.heater(true), htu21d.heater(false))
+// the checks alone: the CRC examples of the datasheet, a wrong CRC, too few bytes
+print("crc", htu21d.crc([0xDC], 0, 1), htu21d.crc([0x68, 0x3A], 0, 2), htu21d.crc([0x4E, 0x85], 0, 2))
+print("decode", htu21d.decode([0x68, 0x3A, 0x7C]), htu21d.decode([0x68, 0x3A, 0x7D]), htu21d.decode([0x68, 0x3A]))
+print("ends", htu21d.convertTemperature(0), htu21d.convertTemperature(65535), htu21d.convertHumidity(0), htu21d.convertHumidity(65535))
+print("middle", htu21d.convertTemperature(0x8000), htu21d.convertHumidity(0x8000), htu21d.convertHumidity(0x8003))
+print("done")

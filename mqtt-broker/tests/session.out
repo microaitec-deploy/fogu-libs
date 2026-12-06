@@ -1,0 +1,14 @@
+[connected]
+will: wills/dev1 dev1 died 1 dev1
+[connected]
+no will after DISCONNECT: nil
+kick: true false
+will: wills/dev3 kicked retained: [kicked]
+connack: 20020000
+keep-alive will: wills/raw timeout true
+socket closed by the broker: true
+offline session: false [jobs/#] 2
+resumed: first second nil
+after a clean session: []
+takeover will: replaced
+sessions named same: [true]

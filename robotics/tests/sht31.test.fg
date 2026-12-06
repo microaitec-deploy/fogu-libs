@@ -1,0 +1,64 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { SHT31, convertTemperature, convertHumidity } from "../sensors/sht31.fg"
+
+// CRC bytes below were computed independently (poly 0x31, init 0xFF):
+// 0x6666 -> 0x93, 0x8000 -> 0xA2, 0x2010 -> 0x1E, 0x0010 -> 0xC2, 0xBEEF -> 0x92.
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        if cmd == [0x24, 0x00] || cmd == [0x24, 0x16] {
+            if state.corrupt { return [0x66, 0x66, 0x00, 0x80, 0x00, 0xA2] }
+            return [0x66, 0x66, 0x93, 0x80, 0x00, 0xA2]
+        }
+        if cmd == [0x30, 0x6D] { state.heater = true }
+        if cmd == [0x30, 0x66] { state.heater = false }
+        if cmd == [0xF3, 0x2D] {
+            if state.heater { return [0x20, 0x10, 0x1E] }
+            return [0x00, 0x10, 0xC2]
+        }
+        return nil
+    })
+}
+
+test("conversion formulas", () => {
+    expect(convertTemperature(0x6666)).toBeCloseTo(25.0, 0.002)
+    expect(convertTemperature(0)).toBeCloseTo(-45.0)
+    expect(convertTemperature(65535)).toBeCloseTo(130.0)
+    expect(convertHumidity(0x8000)).toBeCloseTo(50.00076, 1.0e-4)
+})
+
+test("single shot measurement", (): error => {
+    let bus = new MockI2C()
+    const state = { heater: false, corrupt: false }
+    const dev = bus.attach(0x44, sim(state))
+    let s = new SHT31(bus)
+    expect(s.begin()?).toBe(0x0010)
+    const m = s.read()?
+    expect(m.temperature).toBeCloseTo(-45.0 + 175.0 * 26214 / 65535, 1.0e-9)
+    expect(m.humidity).toBeCloseTo(100.0 * 32768 / 65535, 1.0e-9)
+    s.repeatability = "low"
+    s.read()?
+    expect(dev.commands).toEqual([[0x30, 0xA2], [0xF3, 0x2D], [0x24, 0x00], [0x24, 0x16]])
+    return nil
+})
+
+test("heater and status", (): error => {
+    let bus = new MockI2C()
+    const state = { heater: false, corrupt: false }
+    bus.attach(0x45, sim(state))
+    let s = new SHT31(bus, 0x45)
+    expect(s.heaterOn()?).toBe(false)
+    s.setHeater(true)?
+    expect(s.heaterOn()?).toBe(true)
+    s.setHeater(false)?
+    expect(s.heaterOn()?).toBe(false)
+    return nil
+})
+
+test("a corrupted word is an error", () => {
+    let bus = new MockI2C()
+    bus.attach(0x44, sim({ heater: false, corrupt: true }))
+    const [m, err] = new SHT31(bus).read()
+    expect(m).toBeNil()
+    expect(err.message).toBe("sht31: CRC mismatch")
+})

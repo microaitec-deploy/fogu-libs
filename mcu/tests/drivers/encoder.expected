@@ -1,0 +1,32 @@
+no begin 0 0 0 0
+begin true 0
+# Each line: raw() in transitions, position() in clicks (4 transitions), delta().
+# The program reads every 20 ms; the script (encoder.json) between the readings:
+# 10 ms: one click clockwise (A closes, B closes, A opens, B opens): +4
+cw 1 4 1 1
+# 30 ms: two clicks clockwise: +8
+cw 2 12 3 2
+# 50 ms: one click the other way (B first): -4
+ccw 1 8 2 -1
+# 70 ms: a click clockwise with bounce on A: closing it goes down, up, down, up,
+# down, up, down (+1 -1 +1 -1 +1 -1 +1 = +1), B closes (+1), opening A goes up,
+# down, up, down, up (+1 -1 +1 -1 +1 = +1), B opens (+1): +4, nothing missed
+bounce 12 3 1 0
+# 90 ms: A closes and opens again (+1 -1): no click
+one and back 12 3 0
+# 110 ms: A and B close (+2): raw 14, halfway between click 3 and 4, reads 4
+# (14 + 2) / 4 = 4
+halfway 14 4
+# 116 ms: B and A open again (-2): back at click 3; delta() since the last call: 0
+and back 12 3 0
+# 130 ms: the switch closes with 3 bounces, 180 ms: opens with 2: one click
+switch 1 12
+# raw 12: 6 clicks of 2 transitions, 12 of 1; 3 and 0 are refused; 3 clicks of 4
+detents true 6 true 12 false false true 3
+reset 0 0 0 0
+# 210 ms: two clicks counter-clockwise (-8), 220 ms: three more transitions (-11).
+# -11 / 4 = -2.75 → click -3; -11 / 2 = -5.5 → -5 (halves round up); -11 / 1
+ccw 2.75 -11 -3 -3 true -5 true -11 true
+# 240 ms: the fourth transition: -12, click -3
+ccw 3 -12 -3 0 0
+done

@@ -1,0 +1,48 @@
+// Driver test: keypad on a simulated 4x4 matrix keypad (keypad.json; rows on
+// PB0..PB3, columns on PB4..PB7) whose keys are pressed at scripted times.
+// The program polls every 10 ms and prints each key with the number of the
+// scan that reported it (the times are worked out in keypad.expected).
+// boards: host
+// not on: pico uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import keypad from "mcu/drivers/keypad"
+
+let scans = 0
+
+fn run(n: int) {
+    for i in 0..n {
+        const k = keypad.poll()
+        if k >= 0 {
+            print("key", k, keypad.name(k), "scan", scans, "down", keypad.down())
+        }
+        scans += 1
+        mcu.delay(10ms)
+    }
+}
+
+fn runNames(n: int) {
+    for i in 0..n {
+        const k = keypad.key()
+        if k != "" {
+            print("key", k, "scan", scans, "down", keypad.down())
+        }
+        scans += 1
+        mcu.delay(10ms)
+    }
+}
+
+print("no begin", keypad.scan(), keypad.poll(), keypad.key() == "", keypad.down(), keypad.isDown(0))
+print("begin", keypad.begin(mcu.pin("PB0"), mcu.pin("PB1"), mcu.pin("PB2"), mcu.pin("PB3"), mcu.pin("PB4"), mcu.pin("PB5"), mcu.pin("PB6"), mcu.pin("PB7")))
+run(25)
+print("held", keypad.isDown(0), keypad.isDown(15), keypad.isDown(5), keypad.isDown(16), keypad.isDown(-1))
+run(15)
+print("all up", keypad.down(), scans)
+
+// the same keypad read as 4 rows x 3 columns: the fourth column is not looked at
+print("names", keypad.name(0), keypad.name(3), keypad.name(12), keypad.name(15), keypad.name(16) == "", keypad.name(-1) == "")
+print("begin 4x3", keypad.begin4x3(mcu.pin("PB0"), mcu.pin("PB1"), mcu.pin("PB2"), mcu.pin("PB3"), mcu.pin("PB4"), mcu.pin("PB5"), mcu.pin("PB6")))
+scans = 0
+runNames(7)
+print("raw", keypad.scan())
+print("layout", keypad.layout("0123456789ABCDEF"), keypad.name(14), keypad.layout("123"), keypad.layout(""), keypad.name(14))
+print("done")

@@ -1,0 +1,9 @@
+// 01 — Find the faces in a photo.
+// Run from this folder: fogu 01-detect.fg
+import face from "face"
+
+const faces = face.detect("data/group.jpg")?     // largest face first
+print(`found ${len(faces)} faces`)
+for f in faces.slice(0, 3) {
+    print(`  at (${f.x}, ${f.y}) size ${f.width}x${f.height} score ${f.score}`)
+}

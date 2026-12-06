@@ -1,0 +1,44 @@
+import { test, expect } from "fogu:test"
+import {
+    min, max, constrain, mapRange, mapFloat, lerp, sign, sq, round, roundTo, fmod, wrap180, wrap360,
+    wrapPi, deadband, isNaN, mean, stddev
+} from "../math/util.fg"
+
+test("arduino helpers", () => {
+    expect(min(3, 7)).toBe(3)
+    expect(max(3, 7)).toBe(7)
+    expect(constrain(300, 0, 255)).toBe(255)
+    expect(constrain(-5, 0, 255)).toBe(0)
+    expect(constrain(77, 0, 255)).toBe(77)
+    expect(mapRange(512, 0, 1023, 0, 255)).toBe(127)
+    expect(mapRange(1023, 0, 1023, 0, 255)).toBe(255)
+    expect(mapRange(5, 0, 10, 100, 0)).toBe(50)
+    expect(mapFloat(2.5, 0, 5, 0, 100)).toBeCloseTo(50.0)
+    expect(lerp(10, 20, 0.25)).toBeCloseTo(12.5)
+    expect(sign(-3.2)).toBe(-1)
+    expect(sign(0)).toBe(0)
+    expect(sq(4)).toBe(16)
+})
+
+test("rounding and wrapping", () => {
+    expect(round(2.5)).toBe(3)
+    expect(round(-2.5)).toBe(-3)
+    expect(round(2.4)).toBe(2)
+    expect(roundTo(3.14159, 2)).toBeCloseTo(3.14)
+    expect(fmod(-1.0, 360.0)).toBeCloseTo(359.0)
+    expect(wrap180(190)).toBeCloseTo(-170.0)
+    expect(wrap180(-190)).toBeCloseTo(170.0)
+    expect(wrap360(-10)).toBeCloseTo(350.0)
+    expect(wrapPi(4.0)).toBeCloseTo(4.0 - 6.283185307179586)
+    expect(deadband(0.05, 0.1)).toBe(0.0)
+    expect(deadband(0.5, 0.1)).toBeCloseTo(0.4)
+    expect(deadband(-0.5, 0.1)).toBeCloseTo(-0.4)
+})
+
+test("statistics", () => {
+    expect(mean([1, 2, 3, 4])).toBeCloseTo(2.5)
+    expect(stddev([2, 4, 4, 4, 5, 5, 7, 9])).toBeCloseTo(2.0)
+    const inf = 1.0e308 * 10.0
+    expect(isNaN(inf - inf)).toBe(true)
+    expect(isNaN(1.0)).toBe(false)
+})

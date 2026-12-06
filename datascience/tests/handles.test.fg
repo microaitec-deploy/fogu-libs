@@ -1,0 +1,58 @@
+// Native handles: lifetime, release and the library lookup.
+import { test, expect } from "fogu:test"
+import np from "../array.fg"
+import df from "../dataframe.fg"
+import ml from "../ml.fg"
+
+test("the native library is found", () => {
+    expect(np.load()).toBe(true)
+    expect(np.libraryPath()).toContain("fogu_datascience")
+})
+
+test("free() releases arrays", () => {
+    const before = np.handles()
+    const a = np.array([1, 2, 3])
+    const b = a.mul(2)
+    expect(np.handles()).toBe(before + 2)
+    a.free()
+    b.free()
+    b.free()
+    expect(np.handles()).toBe(before)
+})
+
+test("intermediate results are handles too", () => {
+    const before = np.handles()
+    const total = np.arange(10).mul(2).add(1).sum()
+    expect(total).toBe(100.0)
+    expect(np.handles()).toBe(before + 3)
+})
+
+test("frames, models and scalers are released by free()/close()", () => {
+    const before = df.handles()
+    const f = df.frame({ x: [1, 2, 3, 4], y: [2, 4, 6, 8] })
+    const X = f.array("x")
+    const m = ml.train("linear", X, f.col("y"))?
+    const s = ml.scaler(X)
+    expect(m.predict([5])?).toBeCloseTo(10.0)
+    expect(ml.handles()).toBe(before + 4)
+    f.free()
+    X.close()
+    m.free()
+    s.free()
+    expect(ml.handles()).toBe(before)
+})
+
+test("freeAll() releases everything", () => {
+    np.zeros(3)
+    df.frame([{ a: 1 }])
+    np.freeAll()
+    expect(np.handles()).toBe(0)
+})
+
+test("set() changes an array in place", () => {
+    const a = np.zeros([2, 2])
+    const b = a
+    a.set(1, 1, 5)
+    expect(b.get(1, 1)).toBe(5.0)
+    expect(a.copy().toList()).toEqual([[0, 0], [0, 5]])
+})

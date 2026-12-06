@@ -1,0 +1,12 @@
+// Quick start: load a table, add a column, summarize, then fit a model.
+import df from "datascience/dataframe"
+import ml from "datascience/ml"
+
+const sales = df.fromCsv("city,qty,price\nLisbon,10,4.5\nPorto,30,0.8\nFaro,5,4.5\n")?
+const withTotal = sales.withColumn("total", "qty * price")
+print(withTotal.sort("total", { desc: true }).toString())
+print("revenue:", withTotal.sum("total"))
+
+const model = ml.train("knn", [[1, 1], [1, 2], [8, 8], [9, 8]], ["small", "small", "big", "big"], { k: 3 })?
+const label = model.predict([7, 9])?
+print("[7, 9] is", label)

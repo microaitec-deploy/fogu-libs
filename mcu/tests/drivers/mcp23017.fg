@@ -1,0 +1,15 @@
+// Driver test: MCP23017 on a simulated register map (mcp23017.json) whose
+// port reads 0x01FE: pin 0 low, pins 1..8 high, pins 9..15 low.
+import mcu from "mcu"
+import mcp23017 from "mcu/drivers/mcp23017"
+
+const bus = mcu.i2c()
+print("begin", mcp23017.begin(bus, 0x20))
+print("setup", mcp23017.output(0), mcp23017.inputPullUp(8), mcp23017.write(0, true))
+print("read", mcp23017.read(8), mcp23017.read(0), mcp23017.readPort())
+print("port", mcp23017.writePort(0xA55A), mcp23017.write(1, false), mcp23017.input(8))
+print("pin 15", mcp23017.output(15), mcp23017.write(15, false), mcp23017.read(15), mcp23017.read(7))
+print("bad pin", mcp23017.write(16, true), mcp23017.read(-1), mcp23017.output(16), mcp23017.input(-1), mcp23017.inputPullUp(16), mcp23017.read(16))
+// nothing at 0x21: every call fails, none stops the program
+print("absent", mcp23017.begin(bus, 0x21), mcp23017.readPort(), mcp23017.read(1), mcp23017.output(0), mcp23017.write(0, true), mcp23017.writePort(0), mcp23017.inputPullUp(1), mcp23017.input(1))
+print("done")

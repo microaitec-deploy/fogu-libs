@@ -1,0 +1,12 @@
+{
+  "name": "hardware",
+  "version": "0.2.0",
+  "description": "Serial ports, Modbus (TCP/RTU, client and server), raw USB and HDMI-CEC for Fogu (native core through fogu:ffi)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path native/Cargo.toml",
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

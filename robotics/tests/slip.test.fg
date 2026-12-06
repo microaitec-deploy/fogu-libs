@@ -1,0 +1,32 @@
+import { test, expect } from "fogu:test"
+import { encode, decode, SlipStream, END, ESC } from "../protocols/slip.fg"
+
+test("encode escapes END and ESC (RFC 1055)", () => {
+    expect(encode([1, 2, 3]).hex()).toBe("c0010203c0")
+    expect(encode([1, 0xC0, 2]).hex()).toBe("c001dbdc02c0")
+    expect(encode([0xDB]).hex()).toBe("c0dbddc0")
+    expect(encode([]).hex()).toBe("c0c0")
+    expect(END).toBe(192)
+    expect(ESC).toBe(219)
+})
+
+test("decode", () => {
+    const [a, e1] = decode(encode([0xC0, 0xDB, 0xDC, 0xDD, 0]))
+    expect(e1).toBeNil()
+    expect(a.toList()).toEqual([0xC0, 0xDB, 0xDC, 0xDD, 0])
+    const [_b, e2] = decode([0xDB, 0x01])
+    expect(e2.message).toBe("slip: invalid escape sequence")
+    const [_c, e3] = decode([0x01, 0xDB])
+    expect(e3).toBeError()
+})
+
+test("stream: chunked packets, empty packets dropped, bad escapes counted", () => {
+    let rx = new SlipStream()
+    const wire = encode("ab").concat(encode([0xC0, 0xDB]), [0xC0, 1, 0xDB, 7, 0xC0], encode([9]))
+    let got = []
+    for b in wire {
+        for p in rx.feed([b]) { got.push(p.toList()) }
+    }
+    expect(got).toEqual([[97, 98], [0xC0, 0xDB], [9]])
+    expect(rx.errors).toBe(1)
+})

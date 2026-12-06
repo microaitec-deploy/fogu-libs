@@ -1,0 +1,50 @@
+// Colour bars on VGA: the timing generator plus a little logic.
+//
+//   fogu examples/04-vga-bars.fg
+//
+// The simulation uses a tiny video mode so that a whole frame can be drawn
+// in the terminal; the Verilog printed at the end is the real 640x480 one
+// (it needs a 25.175 MHz pixel clock, usually from a PLL).
+
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { vgaTiming } from "../components.fg"
+
+// Eight vertical bars: the top three bits of x choose blue, green and red.
+fn bars(timing, barShift) {
+    let m = new Module("vga_bars")
+    const clk = m.input("clk")
+    const hsync = m.output("hsync")
+    const vsync = m.output("vsync")
+    const r = m.output("r")
+    const g = m.output("g")
+    const b = m.output("b")
+    const xw = timing.port("x").width
+    const yw = timing.port("y").width
+    const x = m.wire("x", xw)
+    const y = m.wire("y", yw)
+    const active = m.wire("active")
+    m.instance(timing, "u_timing", { clk: clk, rst: 0, hsync: hsync, vsync: vsync, active: active, x: x, y: y })
+    m.assign(b, active.and(x.bit(barShift)))
+    m.assign(g, active.and(x.bit(barShift + 1)))
+    m.assign(r, active.and(x.bit(barShift + 2)))
+    return m
+}
+
+const small = { hVisible: 32, hFront: 2, hSync: 4, hBack: 2, vVisible: 6, vFront: 1, vSync: 1, vBack: 1 }
+const sim = simulate(bars(vgaTiming(small), 2))?
+const names = [".", "b", "g", "c", "r", "m", "y", "w"]      // black blue green cyan red magenta yellow white
+for row in 0..9 {
+    let line = ""
+    for col in 0..40 {
+        sim.eval()
+        const colour = sim.get("r") * 4 + sim.get("g") * 2 + sim.get("b")
+        line += match sim.get("hsync") == 0 { true => "_", false => names[colour] }
+        sim.tick()
+    }
+    print(line, match sim.get("vsync") == 0 { true => " <- vsync after this line", false => "" })
+}
+
+print()
+print(emit(bars(vgaTiming(), 7))?)

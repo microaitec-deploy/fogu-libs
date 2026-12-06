@@ -1,0 +1,125 @@
+// robotics/sensors/bmp180 — Bosch BMP180 / BMP085 barometric pressure and
+// temperature sensor (I2C address 0x77).
+//
+// The compensation is the integer algorithm of the datasheet
+// (BST-BMP180-DS000 §3.5), bit for bit.
+//
+//   import { BMP180 } from "robotics/sensors/bmp180"
+//   let s = new BMP180(bus)
+//   s.begin()?
+//   const m = s.read(3)?                    // oversampling 0..3
+//   print(m.temperature, "C", m.pressure, "Pa")
+
+import math from "fogu:math"
+import { I2CDevice } from "../core/bus.fg"
+import { hex } from "../core/bits.fg"
+
+export const REG_CALIB = 0xAA
+export const REG_ID = 0xD0
+export const REG_RESET = 0xE0
+export const REG_CTRL = 0xF4
+export const REG_DATA = 0xF6
+export const CMD_TEMP = 0x2E
+export const CMD_PRESSURE = 0x34
+
+// Arithmetic shift right (rounds towards minus infinity, like C on int32).
+fn sar(a: int, n: int): int { return math.floor(float(a) / 2 ** n) }
+
+// Conversion time in ms per oversampling setting (datasheet table 3).
+const PRESSURE_MS = [5, 8, 14, 26]
+
+export struct BMP180 {
+    dev = nil
+    AC1 = 0
+    AC2 = 0
+    AC3 = 0
+    AC4 = 0
+    AC5 = 0
+    AC6 = 0
+    B1 = 0
+    B2 = 0
+    MB = 0
+    MC = 0
+    MD = 0
+    B5 = 0
+
+    new(bus, addr: int = 0x77) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the chip id (0x55) and loads the 11 calibration words.
+    begin() {
+        const id = this.dev.readU8(REG_ID)?
+        if id != 0x55 { return nil, error("bmp180: unexpected chip id 0x" + hex(id)) }
+        const c = this.dev.readReg(REG_CALIB, 22)?
+        this.AC1 = c.readI16(0, true)
+        this.AC2 = c.readI16(2, true)
+        this.AC3 = c.readI16(4, true)
+        this.AC4 = c.readU16(6, true)
+        this.AC5 = c.readU16(8, true)
+        this.AC6 = c.readU16(10, true)
+        this.B1 = c.readI16(12, true)
+        this.B2 = c.readI16(14, true)
+        this.MB = c.readI16(16, true)
+        this.MC = c.readI16(18, true)
+        this.MD = c.readI16(20, true)
+        return id, nil
+    }
+
+    reset() { return this.dev.writeU8(REG_RESET, 0xB6) }
+
+    // Uncompensated temperature UT.
+    readRawTemperature() {
+        this.dev.writeU8(REG_CTRL, CMD_TEMP)?
+        this.dev.delay(5)
+        return this.dev.readU16BE(REG_DATA)
+    }
+
+    // Uncompensated pressure UP for oversampling `oss` (0..3).
+    readRawPressure(oss: int = 0) {
+        this.dev.writeU8(REG_CTRL, CMD_PRESSURE + oss * 64)?
+        this.dev.delay(PRESSURE_MS[oss])
+        const raw = this.dev.readU24BE(REG_DATA)?
+        return raw / 2 ** (8 - oss), nil
+    }
+
+    // Temperature in 0.1 C from UT; keeps B5 for the pressure calculation.
+    compensateT(ut: int): int {
+        const x1 = sar((ut - this.AC6) * this.AC5, 15)
+        const x2 = this.MC * 2048 / (x1 + this.MD)
+        this.B5 = x1 + x2
+        return sar(this.B5 + 8, 4)
+    }
+
+    // Pressure in Pa from UP (call compensateT first).
+    compensateP(up: int, oss: int = 0): int {
+        const b6 = this.B5 - 4000
+        let x1 = sar(this.B2 * sar(b6 * b6, 12), 11)
+        let x2 = sar(this.AC2 * b6, 11)
+        let x3 = x1 + x2
+        const b3 = ((this.AC1 * 4 + x3) * 2 ** oss + 2) / 4
+        x1 = sar(this.AC3 * b6, 13)
+        x2 = sar(this.B1 * sar(b6 * b6, 12), 16)
+        x3 = sar(x1 + x2 + 2, 2)
+        const b4 = sar(this.AC4 * (x3 + 32768), 15)
+        const b7 = (up - b3) * (50000 / 2 ** oss)
+        let p = 0
+        if b7 < 0x80000000 {
+            p = b7 * 2 / b4
+        } else {
+            p = b7 / b4 * 2
+        }
+        x1 = sar(p, 8) * sar(p, 8)
+        x1 = sar(x1 * 3038, 16)
+        x2 = sar(-7357 * p, 16)
+        return p + sar(x1 + x2 + 3791, 4)
+    }
+
+    // { temperature (C), pressure (Pa) }.
+    read(oss: int = 0) {
+        const ut = this.readRawTemperature()?
+        const t = this.compensateT(ut)
+        const up = this.readRawPressure(oss)?
+        return { temperature: t / 10.0, pressure: this.compensateP(up, oss) }, nil
+    }
+}

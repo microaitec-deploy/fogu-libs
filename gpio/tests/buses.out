@@ -1,0 +1,22 @@
+<I2c /dev/i2c-1> scan: [0x48, 0x76]
+<I2cDevice i2c-1 0x48> exists: true false
+readReg(0): 25 readRegs(0, 4): 1980004b
+readU16(0): 6528 le: 32793 readI16: 6528
+temperature: 25.5
+writeReg(3, 0x2a): 42
+writeReg(4, [1, 2, 3]): [1, 2, 3]
+writeReg(7, buffer): hi
+writeU16: 1234 4660
+updateReg(3, 0x0f, 0x05): 0x25
+writeRead: 1980 read(2): 0025
+write: [9, 8]
+no device: i2c-1: no device answered at 0x50 (check the wiring and the address)
+closed bus: i2c: closed
+<Spi /dev/spidev0.0> 0 0
+info: 2000000 1 8 /dev/spidev0.0
+transfer list: [1, 128, 0]
+transfer buffer: ab
+read(3): [0, 0, 0] read(2, 0xff): [255, 255]
+write: nil
+configured: 3 100000 true transfers: 5
+handles: 0

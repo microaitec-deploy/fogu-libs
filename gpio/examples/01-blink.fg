@@ -1,0 +1,28 @@
+// 01 — Blink an LED.
+//
+// Wiring: GPIO17 (header pin 11) → 330 Ω resistor → LED (long leg) → LED
+// (short leg) → GND (pin 9).
+//
+//   fogu examples/01-blink.fg [times]       on a Raspberry Pi
+//   FOGU_GPIO_MOCK=1 fogu examples/01-blink.fg    anywhere (simulated chip)
+import gpio from "gpio"
+import time from "fogu:time"
+
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const times = int(arg(0, "10"))
+const led = gpio.output(17)?
+print(`blinking ${led.name} ${times} times on ${gpio.info().model ?? gpio.info().backend}`)
+for i in 0..times {
+    led.write(1)?
+    time.delay(250ms)
+    led.write(0)?
+    time.delay(250ms)
+    print(`  ${i + 1}`)
+}
+led.close()

@@ -1,0 +1,179 @@
+// robotics/core/bits — bitwise arithmetic on non-negative integers.
+//
+// Fogu has no bitwise operators, so every driver and codec of this package
+// goes through these helpers. Values are plain ints treated as unsigned
+// words of up to 48 bits.
+//
+//   import { band, bor, bxor, shl, shr, toSigned } from "robotics/core/bits"
+//   const raw = bor(shl(msb, 8), lsb)        // 16-bit word from two bytes
+//   const t = toSigned(raw, 16) / 256.0      // two's complement
+
+// AND of two nibbles, flat 16x16 table (index a * 16 + b).
+let AND4: list<u8> = []
+for a in 0..16 {
+    for b in 0..16 {
+        let r = 0
+        let bit = 1
+        let x = a
+        let y = b
+        for i in 0..4 {
+            if x % 2 == 1 && y % 2 == 1 { r += bit }
+            x = x / 2
+            y = y / 2
+            bit *= 2
+        }
+        AND4.push(r)
+    }
+}
+
+let POW2: list<int> = [1]
+for i in 1..62 { POW2.push(POW2[i - 1] * 2) }
+
+// 2 ** n for 0 <= n <= 61.
+export fn pow2(n: int): int { return POW2[n] }
+
+// Bitwise AND of two non-negative ints.
+export fn band(a: int, b: int): int {
+    let r = 0
+    let m = 1
+    let x = a
+    let y = b
+    while x > 0 && y > 0 {
+        r += AND4[(x % 16) * 16 + y % 16] * m
+        x = x / 16
+        y = y / 16
+        m *= 16
+    }
+    return r
+}
+
+// Bitwise OR of two non-negative ints.
+export fn bor(a: int, b: int): int { return a + b - band(a, b) }
+
+// Bitwise XOR of two non-negative ints.
+export fn bxor(a: int, b: int): int { return a + b - 2 * band(a, b) }
+
+// One's complement inside a word of `bits` bits (default 8).
+export fn bnot(a: int, bits: int = 8): int { return POW2[bits] - 1 - a % POW2[bits] }
+
+// Logical shift left (no truncation: mask the result with u8/u16/u32).
+export fn shl(a: int, n: int): int { return a * POW2[n] }
+
+// Logical shift right of a non-negative int.
+export fn shr(a: int, n: int): int { return a / POW2[n] }
+
+// Truncation to an unsigned word (also folds negative values, like a C cast).
+export fn mask(a: int, bits: int): int {
+    const m = POW2[bits]
+    const r = a % m
+    if r < 0 { return r + m }
+    return r
+}
+export fn u8(a: int): int { return mask(a, 8) }
+export fn u16(a: int): int { return mask(a, 16) }
+export fn u32(a: int): int { return mask(a, 32) }
+
+// Two's complement: unsigned word of `bits` bits -> signed int.
+export fn toSigned(a: int, bits: int): int {
+    if a >= POW2[bits - 1] { return a - POW2[bits] }
+    return a
+}
+
+// Signed int -> unsigned word of `bits` bits.
+export fn toUnsigned(a: int, bits: int): int { return mask(a, bits) }
+
+// True when bit `n` (0 = least significant) is set.
+export fn bit(a: int, n: int): bool { return (a / POW2[n]) % 2 == 1 }
+
+export fn setBit(a: int, n: int): int {
+    if bit(a, n) { return a }
+    return a + POW2[n]
+}
+
+export fn clearBit(a: int, n: int): int {
+    if bit(a, n) { return a - POW2[n] }
+    return a
+}
+
+export fn writeBit(a: int, n: int, on: bool): int {
+    if on { return setBit(a, n) }
+    return clearBit(a, n)
+}
+
+export fn toggleBit(a: int, n: int): int {
+    if bit(a, n) { return a - POW2[n] }
+    return a + POW2[n]
+}
+
+// The field of `width` bits starting at bit `pos`.
+export fn field(a: int, pos: int, width: int): int { return (a / POW2[pos]) % POW2[width] }
+
+// `a` with the field of `width` bits at `pos` replaced by `value`.
+export fn setField(a: int, pos: int, width: int, value: int): int {
+    const old = field(a, pos, width)
+    return a + (value % POW2[width] - old) * POW2[pos]
+}
+
+export fn lowByte(a: int): int { return a % 256 }
+export fn highByte(a: int): int { return (a / 256) % 256 }
+
+// 16-bit word from a high and a low byte.
+export fn word(hi: int, lo: int): int { return hi * 256 + lo }
+
+// Bit order reversed inside a word of `bits` bits.
+export fn reverseBits(a: int, bits: int = 8): int {
+    let r = 0
+    let x = a
+    for i in 0..bits {
+        r = r * 2 + x % 2
+        x = x / 2
+    }
+    return r
+}
+
+// Number of bits set.
+export fn popcount(a: int): int {
+    let n = 0
+    let x = a
+    while x > 0 {
+        n += x % 2
+        x = x / 2
+    }
+    return n
+}
+
+// Rotations inside a word of `bits` bits.
+export fn rotl(a: int, n: int, bits: int = 8): int {
+    const k = n % bits
+    return (a * POW2[k]) % POW2[bits] + a / POW2[bits - k]
+}
+export fn rotr(a: int, n: int, bits: int = 8): int { return rotl(a, bits - n % bits, bits) }
+
+// BCD byte (0x59) <-> decimal (59), as used by RTC chips.
+export fn bcdToDec(b: int): int { return (b / 16) * 10 + b % 16 }
+export fn decToBcd(d: int): int { return (d / 10) * 16 + d % 10 }
+
+const HEX = "0123456789abcdef".chars()
+
+// Lower-case hex text with at least `digits` digits.
+export fn hex(a: int, digits: int = 2): str {
+    let s = ""
+    let x = a
+    while x > 0 || len(s) < digits {
+        s = HEX[x % 16] + s
+        x = x / 16
+        if x == 0 && len(s) >= digits { break }
+    }
+    return s
+}
+
+// Binary text with at least `digits` digits.
+export fn bin(a: int, digits: int = 8): str {
+    let s = ""
+    let x = a
+    while x > 0 || len(s) < digits {
+        s = str(x % 2) + s
+        x = x / 2
+    }
+    return s
+}

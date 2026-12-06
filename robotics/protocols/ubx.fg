@@ -1,0 +1,142 @@
+// robotics/protocols/ubx — u-blox UBX binary protocol (NEO-6/7/8/9, ZED-F9P…).
+//
+// Frame: 0xB5 0x62 | class | id | length (LE) | payload | CK_A CK_B, where
+// the 8-bit Fletcher checksum covers class..payload.
+//
+//   import { encode, UbxStream, navPvt, cfgRate, NAV, NAV_PVT } from "robotics/protocols/ubx"
+//   port.write(cfgRate(200))                       // 5 Hz navigation rate
+//   port.write(encode(NAV, NAV_PVT, []))           // poll one NAV-PVT
+//   let rx = new UbxStream()
+//   for f in rx.feed(port.read()) {
+//       if f.cls == NAV && f.id == NAV_PVT { print(navPvt(f.payload)?) }
+//   }
+
+import { toBytes } from "../core/bus.fg"
+import { fletcher8 } from "../math/crc.fg"
+
+export const SYNC1 = 0xB5
+export const SYNC2 = 0x62
+export const NAV = 0x01
+export const ACK = 0x05
+export const CFG = 0x06
+export const NAV_PVT = 0x07
+export const NAV_POSLLH = 0x02
+export const CFG_RATE = 0x08
+export const CFG_MSG = 0x01
+export const ACK_ACK = 0x01
+export const ACK_NAK = 0x00
+
+// A complete frame for a class, id and payload.
+export fn encode(cls: int, id: int, payload = []): buffer {
+    const p = toBytes(payload)
+    const body = [cls, id, len(p) % 256, len(p) / 256].concat(p)
+    const ck = fletcher8(body)
+    return bytes([SYNC1, SYNC2].concat(body, ck))
+}
+
+// Decodes exactly one frame into `{ cls, id, payload }`.
+export fn decode(data) {
+    const b = toBytes(data)
+    if len(b) < 8 || b[0] != SYNC1 || b[1] != SYNC2 { return nil, error("ubx: missing sync bytes") }
+    const n = b[4] + b[5] * 256
+    if len(b) != n + 8 { return nil, error("ubx: length field does not match the frame size") }
+    const ck = fletcher8(b.slice(2, 6 + n))
+    if ck[0] != b[6 + n] || ck[1] != b[7 + n] { return nil, error("ubx: checksum mismatch") }
+    return { cls: b[2], id: b[3], payload: bytes(b.slice(6, 6 + n)) }, nil
+}
+
+// CFG-RATE: measurement period in ms, navigation ratio, time reference (1 = GPS).
+export fn cfgRate(measMs: int, navRate: int = 1, timeRef: int = 1): buffer {
+    const p = bytes(6)
+    p.writeU16(0, measMs)
+    p.writeU16(2, navRate)
+    p.writeU16(4, timeRef)
+    return encode(CFG, CFG_RATE, p)
+}
+
+// CFG-MSG: output rate of a message on the current port (0 disables it).
+export fn cfgMsg(msgClass: int, msgId: int, rate: int): buffer {
+    return encode(CFG, CFG_MSG, [msgClass, msgId, rate])
+}
+
+// Decodes a NAV-PVT payload (92 bytes) into engineering units.
+export fn navPvt(payload) {
+    const p = bytes(toBytes(payload))
+    if len(p) < 92 { return nil, error("ubx: NAV-PVT payload must be 92 bytes, got " + str(len(p))) }
+    const valid = p[11]
+    const flags = p[21]
+    return {
+        iTOW: p.readU32(0),
+        year: p.readU16(4), month: p[6], day: p[7], hour: p[8], minute: p[9], second: p[10],
+        validDate: valid % 2 == 1,
+        validTime: (valid / 2) % 2 == 1,
+        nano: p.readI32(16),
+        fixType: p[20],                       // 0 none, 1 DR, 2 2D, 3 3D, 4 GNSS+DR, 5 time only
+        gnssFixOk: flags % 2 == 1,
+        carrierSolution: (flags / 64) % 4,    // 0 none, 1 float RTK, 2 fixed RTK
+        satellites: p[23],
+        lon: p.readI32(24) * 1.0e-7,          // degrees
+        lat: p.readI32(28) * 1.0e-7,
+        height: p.readI32(32) / 1000.0,       // metres above the ellipsoid
+        altitude: p.readI32(36) / 1000.0,     // metres above mean sea level
+        hAcc: p.readU32(40) / 1000.0,         // metres
+        vAcc: p.readU32(44) / 1000.0,
+        velN: p.readI32(48) / 1000.0,         // m/s
+        velE: p.readI32(52) / 1000.0,
+        velD: p.readI32(56) / 1000.0,
+        groundSpeed: p.readI32(60) / 1000.0,  // m/s
+        heading: p.readI32(64) * 1.0e-5,      // degrees, heading of motion
+        sAcc: p.readU32(68) / 1000.0,
+        headingAcc: p.readU32(72) * 1.0e-5,
+        pDOP: p.readU16(76) * 0.01
+    }, nil
+}
+
+// Splits a byte stream (possibly mixed with NMEA text) into UBX frames.
+export struct UbxStream {
+    pending = []
+    frames = 0
+    badChecksum = 0
+    maxPayload = 1024
+
+    new() {
+        this.pending = []
+    }
+
+    // Feeds a chunk; returns the frames completed by it: `{ cls, id, payload }`.
+    feed(data): list {
+        const buf = this.pending.concat(toBytes(data))
+        const n = len(buf)
+        let out = []
+        let i = 0
+        while i < n {
+            if buf[i] != SYNC1 {
+                i += 1
+                continue
+            }
+            if i + 1 >= n { break }
+            if buf[i + 1] != SYNC2 {
+                i += 1
+                continue
+            }
+            if i + 6 > n { break }
+            const plen = buf[i + 4] + buf[i + 5] * 256
+            if plen > this.maxPayload {
+                i += 1
+                continue
+            }
+            if i + 8 + plen > n { break }
+            const ck = fletcher8(buf.slice(i + 2, i + 6 + plen))
+            if ck[0] != buf[i + 6 + plen] || ck[1] != buf[i + 7 + plen] {
+                this.badChecksum += 1
+                i += 1
+                continue
+            }
+            out.push({ cls: buf[i + 2], id: buf[i + 3], payload: bytes(buf.slice(i + 6, i + 6 + plen)) })
+            this.frames += 1
+            i += 8 + plen
+        }
+        this.pending = buf.slice(i)
+        return out
+    }
+}

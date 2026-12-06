@@ -1,0 +1,209 @@
+// robotics/math/matrix — small dense matrices as lists of rows (BasicLinearAlgebra /
+// MatrixMath style), enough for Kalman filters, kinematics and calibration.
+//
+//   import { mul, inverse, transpose, identity } from "robotics/math/matrix"
+//   const a = [[4.0, 7.0], [2.0, 6.0]]
+//   const inv = inverse(a)?            // [[0.6, -0.7], [-0.2, 0.4]]
+//   print(mul(a, inv))                 // identity
+
+import math from "fogu:math"
+
+export fn zeros(rows: int, cols: int): list {
+    let m = []
+    for r in 0..rows {
+        let row = []
+        for c in 0..cols { row.push(0.0) }
+        m.push(row)
+    }
+    return m
+}
+
+export fn identity(n: int): list {
+    let m = zeros(n, n)
+    for i in 0..n { m[i][i] = 1.0 }
+    return m
+}
+
+// A diagonal matrix from a list of values.
+export fn diag(values: list): list {
+    let m = zeros(len(values), len(values))
+    for i in 0..len(values) { m[i][i] = float(values[i]) }
+    return m
+}
+
+export fn copy(a: list): list { return a.map((row) => row.slice(0)) }
+
+export fn rows(a: list): int { return len(a) }
+export fn cols(a: list): int { return len(a[0]) }
+
+export fn add(a: list, b: list): list {
+    let m = []
+    for r in 0..len(a) {
+        let row = []
+        for c in 0..len(a[r]) { row.push(a[r][c] + b[r][c]) }
+        m.push(row)
+    }
+    return m
+}
+
+export fn sub(a: list, b: list): list {
+    let m = []
+    for r in 0..len(a) {
+        let row = []
+        for c in 0..len(a[r]) { row.push(a[r][c] - b[r][c]) }
+        m.push(row)
+    }
+    return m
+}
+
+export fn scale(a: list, k): list { return a.map((row) => row.map((x) => x * k)) }
+
+// Matrix product (panics when the shapes do not agree: a programming error).
+export fn mul(a: list, b: list): list {
+    const n = len(a)
+    const k = len(b)
+    const p = len(b[0])
+    if len(a[0]) != k { panic(`matrix.mul: ${n}x${len(a[0])} times ${k}x${p}`) }
+    let m = []
+    for r in 0..n {
+        let row: list<float> = []
+        const ar = a[r]
+        for c in 0..p {
+            let s = 0.0
+            for i in 0..k { s += ar[i] * b[i][c] }
+            row.push(s)
+        }
+        m.push(row)
+    }
+    return m
+}
+
+// Matrix times a vector (a flat list).
+export fn mulVec(a: list, v: list): list {
+    let out: list<float> = []
+    for r in 0..len(a) {
+        let s = 0.0
+        for i in 0..len(v) { s += a[r][i] * v[i] }
+        out.push(s)
+    }
+    return out
+}
+
+export fn transpose(a: list): list {
+    let m = []
+    for c in 0..len(a[0]) {
+        let row = []
+        for r in 0..len(a) { row.push(a[r][c]) }
+        m.push(row)
+    }
+    return m
+}
+
+// Determinant by Gaussian elimination with partial pivoting.
+export fn det(a: list): float {
+    const n = len(a)
+    let m = a.map((row) => row.map((x) => float(x)))
+    let d = 1.0
+    for i in 0..n {
+        let p = i
+        for r in (i + 1)..n {
+            if math.abs(m[r][i]) > math.abs(m[p][i]) { p = r }
+        }
+        if m[p][i] == 0.0 { return 0.0 }
+        if p != i {
+            const t = m[p]
+            m[p] = m[i]
+            m[i] = t
+            d = -d
+        }
+        d *= m[i][i]
+        for r in (i + 1)..n {
+            const f = m[r][i] / m[i][i]
+            for c in i..n { m[r][c] = m[r][c] - f * m[i][c] }
+        }
+    }
+    return d
+}
+
+// Inverse by Gauss-Jordan elimination; a singular matrix is an error value.
+export fn inverse(a: list) {
+    const n = len(a)
+    let m = []
+    for r in 0..n {
+        let row: list<float> = a[r].map((x) => float(x))
+        for c in 0..n {
+            if c == r {
+                row.push(1.0)
+            } else {
+                row.push(0.0)
+            }
+        }
+        m.push(row)
+    }
+    for i in 0..n {
+        let p = i
+        for r in (i + 1)..n {
+            if math.abs(m[r][i]) > math.abs(m[p][i]) { p = r }
+        }
+        if math.abs(m[p][i]) < 1.0e-12 { return nil, error("matrix.inverse: singular matrix") }
+        if p != i {
+            const t = m[p]
+            m[p] = m[i]
+            m[i] = t
+        }
+        const piv = m[i][i]
+        for c in 0..(2 * n) { m[i][c] = m[i][c] / piv }
+        for r in 0..n {
+            if r != i {
+                const f = m[r][i]
+                if f != 0.0 {
+                    for c in 0..(2 * n) { m[r][c] = m[r][c] - f * m[i][c] }
+                }
+            }
+        }
+    }
+    return m.map((row) => row.slice(n)), nil
+}
+
+// Solves a x = b for the vector x.
+export fn solve(a: list, b: list) {
+    const inv = inverse(a)?
+    return mulVec(inv, b), nil
+}
+
+// Least-squares fit: the x minimising |a x - b| (normal equations).
+export fn leastSquares(a: list, b: list) {
+    const at = transpose(a)
+    return solve(mul(at, a), mulVec(at, b))
+}
+
+// Vector helpers on flat lists.
+export fn dot(a: list, b: list): float {
+    let s = 0.0
+    for i in 0..len(a) { s += a[i] * b[i] }
+    return s
+}
+
+export fn cross(a: list, b: list): list {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+export fn norm(a: list): float { return math.sqrt(dot(a, a)) }
+
+export fn normalize(a: list): list {
+    const n = norm(a)
+    if n == 0.0 { return a.map((x) => 0.0) }
+    return a.map((x) => x / n)
+}
+
+// True when every element differs by less than `eps`.
+export fn approx(a: list, b: list, eps: float = 1.0e-9): bool {
+    if len(a) != len(b) { return false }
+    for r in 0..len(a) {
+        if len(a[r]) != len(b[r]) { return false }
+        for c in 0..len(a[r]) {
+            if math.abs(a[r][c] - b[r][c]) > eps { return false }
+        }
+    }
+    return true
+}

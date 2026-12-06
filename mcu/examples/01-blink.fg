@@ -1,0 +1,20 @@
+// 1. Blink: toggle the board's LED every 500 ms and print a tick on the console.
+// The same file builds for every board: mcu.led() is the board's user LED
+// (PA5 on a NUCLEO, PC13 on a Blue/Black Pill, GP25 on a Pico, D13 on an
+// Uno/Nano, GPIO8 on an ESP32-C3-DevKitM, GPIO2 on most ESP32 boards).
+//
+//   fogu mcu build examples/01-blink.fg --board uno
+//   fogu mcu run   examples/01-blink.fg --board uno --port /dev/ttyUSB0
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+let n = 0
+
+print("blink: started")
+loop {
+    led.toggle()
+    n += 1
+    print(`tick ${n}`)
+    mcu.delay(500ms)
+}

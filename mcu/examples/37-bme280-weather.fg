@@ -1,0 +1,27 @@
+// 37 - BME280 / BMP280: temperature, pressure, humidity and altitude.
+// Wiring: VCC to 3.3 V, GND, SDA and SCL to the board's I2C pins (Uno: A4 / A5,
+// Pico: GP4 / GP5, ESP32: GPIO21 / GPIO22, NUCLEO: PB9 / PB8 - see "Peripheral pins").
+// The chip has no floats: values are ints in small units.
+import mcu from "mcu"
+import bme280 from "mcu/drivers/bme280"
+
+const bus = mcu.i2c()
+if !bme280.begin(bus, 0x76) {
+    // most modules are at 0x76; SDO tied high gives 0x77
+    if !bme280.begin(bus, 0x77) {
+        print("no BME280 / BMP280 at 0x76 or 0x77: check the wiring")
+    }
+}
+
+loop {
+    if bme280.read() {
+        const t = bme280.temperature()        // 2508 = 25.08 C
+        const p = bme280.pressure()           // 100656 Pa = 1006.56 hPa
+        const h = bme280.humidity()           // 5620 = 56.20 % (0 on a BMP280)
+        const a = bme280.altitude(101325)     // decimetres above the 1013.25 hPa level
+        print(t, "x 0.01 C ", p, "Pa ", h, "x 0.01 % ", a / 10, "m")
+    } else {
+        print("read failed")
+    }
+    mcu.delay(2s)
+}

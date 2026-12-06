@@ -1,0 +1,56 @@
+// Driver test: uln2003 on a simulated 28BYJ-48 (uln2003.json) whose rotor
+// follows the coil pattern on PB0..PB3 and counts every move that a real
+// rotor would not make.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import uln2003 from "mcu/drivers/uln2003"
+
+const a = mcu.pin("PB0")
+const b = mcu.pin("PB1")
+const c = mcu.pin("PB2")
+const d = mcu.pin("PB3")
+print("no begin", uln2003.move(5), uln2003.tick(), uln2003.moving())
+// half steps
+print("begin", uln2003.begin(a, b, c, d, true), uln2003.position())
+print("move 8", uln2003.move(8), uln2003.position())
+mcu.delay(60ms)
+uln2003.release()
+mcu.delay(60ms)
+print("move -7", uln2003.move(-7), uln2003.position(), uln2003.remaining())
+mcu.delay(60ms)
+print("speed", uln2003.speed(1000), uln2003.speed(1001), uln2003.speed(0), uln2003.speed(500))
+print("refused", uln2003.target(1000000001), uln2003.move(-1000000001), uln2003.moveTo(-1000000001), uln2003.position())
+// full steps: two coils on, 250 steps per second
+print("begin full", uln2003.begin(a, b, c, d, false), uln2003.position())
+mcu.delay(60ms)
+print("speed full", uln2003.speed(500), uln2003.speed(501), uln2003.speed(250))
+print("move 4", uln2003.move(4), uln2003.position())
+mcu.delay(60ms)
+// without blocking
+uln2003.target(2)
+print("target", uln2003.moving(), uln2003.setPosition(0))
+let ticks = 0
+loop {
+    if !uln2003.tick() {
+        break
+    }
+    ticks += 1
+}
+print("arrived", uln2003.position(), uln2003.moving(), ticks > 2, uln2003.setPosition(100), uln2003.position())
+mcu.delay(60ms)
+uln2003.release()
+mcu.delay(60ms)
+// not the driver: what the simulated motor says to patterns no rotor follows
+// (opposite coils A and C; then A alone, three states away from where it stands)
+a.high()
+c.high()
+mcu.delay(1ms)
+a.low()
+c.low()
+mcu.delay(1ms)
+a.high()
+mcu.delay(1ms)
+a.low()
+mcu.delay(60ms)
+print("done")

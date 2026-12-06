@@ -1,0 +1,111 @@
+// mcu/drivers/servo — hobby servos (SG90, MG90S, MG996R…) on the chip's own
+// hardware PWM at 50 Hz: the equivalent of the Arduino Servo library.
+//
+//   import mcu from "mcu"
+//   import servo from "mcu/drivers/servo"
+//
+//   const s = mcu.pwm("D9", { freq: 50 })     // the program makes the PWM: 50 Hz, a pin that can do it
+//   servo.write(s, 90)                        // 0..180 degrees → a pulse of 544..2400 µs
+//   servo.writeMicros(s, 1500)                // or the pulse itself
+//   // servo.range(1000, 2000)                // for servos that want 1..2 ms for 0..180 degrees
+//   servo.detach(s)                           // no pulses: the servo stops holding
+//
+// Units: angles in whole degrees (0..180), pulses in microseconds.
+//
+// The functions take the PWM handle, so any number of servos work, one
+// mcu.pwm each; the pulse range (range()) is one setting for all of them — a
+// servo with another travel is driven with writeMicros(). The driver cannot
+// see whether a servo is connected (it only sends pulses), and it cannot
+// check the handle's frequency: it must be made with { freq: 50 }.
+//
+// Resolution: pwm.dutyFine has 10000 steps of the 20 ms period, 2 µs each, so
+// a pulse is rounded to the nearest even number of microseconds (at most 1 µs
+// off; 928 steps over the default range, about 0.2° each). The timer then
+// rounds down to its own count: exact on the Uno (0.5 µs counts), within
+// 0.32 µs on the Pico and the STM32, within 1.23 µs on the ESP chips (14 bits).
+//
+// Which pins can do 50 Hz (from the runtime of each chip):
+//   Uno          D9 and D10 only (Timer1, and then mcu.timer cannot be used:
+//                it needs Timer1 too). D3 / D11 (Timer2, 8 bits) get 61 Hz with
+//                64 µs steps and D5 is fixed at 1 kHz: not usable for a servo.
+//   Pico         every GPIO. The two pins of a slice (GP0/GP1, GP2/GP3, …)
+//                share the frequency, which is fine for two servos.
+//   STM32        the timer pins (PA0..PA3, PA6..PA11, PB0, PB1, PB6..PB9, more
+//                on the F4); the channels of one timer share the frequency.
+//   ESP32 / C3   every output pin (LEDC), 6 pins on the C3, 8 on the ESP32.
+// The servo's supply is not the board's regulator: a servo draws 0.5..2.5 A
+// when it starts moving. Power it separately and join the grounds.
+
+// The period of the 50 Hz signal in µs.
+export const PERIOD_US = 20000
+// The default pulse range, that of the Arduino Servo library.
+export const MIN_US = 544
+export const MAX_US = 2400
+
+let minUs = 544
+let maxUs = 2400
+
+// Sets the pulses for 0° and 180° (for example 1000 and 2000). False, with
+// the range unchanged, unless 0 < lo < hi < 20000.
+export fn range(lo: int, hi: int): bool {
+    if lo <= 0 || hi <= lo || hi >= PERIOD_US {
+        return false
+    }
+    minUs = lo
+    maxUs = hi
+    return true
+}
+
+// The pulse in µs for an angle: 0° → the low end of the range, 180° → the
+// high end, rounded to the nearest µs. Angles outside 0..180 are limited.
+export fn pulseFor(angle: int): int {
+    let a = angle
+    if a < 0 {
+        a = 0
+    }
+    if a > 180 {
+        a = 180
+    }
+    // a * (maxUs - minUs) is below 180 * 20000 = 3.6 million: fits
+    return minUs + (a * (maxUs - minUs) + 90) / 180
+}
+
+// The dutyFine value (1/10000 of 20 ms = 2 µs steps) nearest to a pulse of
+// `us` microseconds (halves round up): 1500 → 750, 1501 → 751. 0..10000.
+export fn dutyFor(us: int): int {
+    if us <= 0 {
+        return 0
+    }
+    if us >= PERIOD_US {
+        return 10000
+    }
+    return (us + 1) / 2
+}
+
+// Sends pulses of `us` microseconds, limited to the range (as the Arduino
+// library's writeMicroseconds does: a pulse outside it can drive a servo into
+// its end stop). Returns the pulse really set, an even number of µs.
+export fn writeMicros(s: pwm, us: int): int {
+    let u = us
+    if u < minUs {
+        u = minUs
+    }
+    if u > maxUs {
+        u = maxUs
+    }
+    const d = dutyFor(u)
+    s.dutyFine(d)
+    return d * 2
+}
+
+// Moves the servo to `angle` degrees (0..180; other values are limited).
+// Returns the pulse really set in µs.
+export fn write(s: pwm, angle: int): int {
+    return writeMicros(s, pulseFor(angle))
+}
+
+// Stops the pulses (the pin stays low): an analog servo stops holding its
+// position and can be turned by hand; write() starts them again.
+export fn detach(s: pwm) {
+    s.off()
+}

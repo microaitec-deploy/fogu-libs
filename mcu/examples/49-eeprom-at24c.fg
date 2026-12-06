@@ -1,0 +1,36 @@
+// 49 - AT24C32 EEPROM (the 4 KB memory on DS3231 clock modules, or a bare
+// AT24C32 / 64 / 128 / 256 / 512): a start counter that survives power-off, and a text.
+// Wiring: VCC to 3.3 V or 5 V, GND, SDA, SCL; WP to GND (or open on a module).
+// Address 0x57 on the clock modules, 0x50 with A0..A2 at GND.
+import mcu from "mcu"
+import at24c from "mcu/drivers/at24c"
+
+const bus = mcu.i2c()
+// address, size in bytes, page size: 4096 / 32 for an AT24C32 (the driver's header lists the others)
+if !at24c.begin(bus, 0x57, 4096, 32) {
+    print("no EEPROM at 0x57")
+}
+
+// positions 0 and 1: how often the program started (low byte first); an erased chip reads 255 255
+const count = at24c.read(0, 2)
+if count.len() == 2 {
+    let starts = count[0] | (count[1] << 8)
+    if starts == 0xFFFF {
+        starts = 0
+    }
+    starts += 1
+    // one write per start: a cell lasts about a million writes
+    print("start number", starts, "stored:", at24c.write(0, [starts & 0xFF, starts >> 8]))
+}
+
+// a text from position 100 on: written once, read at every start
+const first = at24c.readByte(100)
+if first == 255 {
+    print("writing the text:", at24c.write(100, "hello from Fogu".bytes()))
+} else if first >= 0 {
+    print("text:", at24c.read(100, 15).text())
+}
+
+loop {
+    mcu.delay(1s)
+}

@@ -1,0 +1,18 @@
+// Driver test: the integer helpers of drivers/bits. No device: every value
+// is computed, and bits.expected has each one worked out by hand.
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+print("u16", bits.u16(0x12, 0x34), bits.u16(0, 0), bits.u16(0xFF, 0xFF))
+print("s16", bits.s16(0x12, 0x34), bits.s16(0, 0), bits.s16(0x7F, 0xFF), bits.s16(0x80, 0x00), bits.s16(0xFF, 0xFF), bits.s16(0xFF, 0x38))
+print("signed", bits.signed(0xFFF, 12), bits.signed(0x7FF, 12), bits.signed(0x800, 12), bits.signed(0, 12), bits.signed(1, 1), bits.signed(0, 1), bits.signed(0x3FF, 10), bits.signed(0x7FFF, 16), bits.signed(0x8000, 16))
+print("signed 31", bits.signed(0x40000000, 31), bits.signed(0x7FFFFFFF, 31), bits.signed(0x3FFFFFFF, 31))
+print("mulShr", bits.mulShr(1000, 3, 1), bits.mulShr(-1000, 3, 1), bits.mulShr(7, 3, 2), bits.mulShr(-7, 3, 2), bits.mulShr(-1, 1, 1), bits.mulShr(5, -3, 1), bits.mulShr(0, 65535, 15))
+print("mulShr big", bits.mulShr(1000000000, 40000, 15), bits.mulShr(-1000000000, 40000, 15), bits.mulShr(2147483647, 2, 1), bits.mulShr(32767, 65535, 15), bits.mulShr(-2147483647, 1, 15))
+print("mulDiv", bits.mulDiv(32767, 4096, 32768), bits.mulDiv(-32767, 4096, 32768), bits.mulDiv(7, 5, 2), bits.mulDiv(-7, 5, 2), bits.mulDiv(7, -5, 2), bits.mulDiv(7, 5, -2), bits.mulDiv(0, 5, 3))
+print("mulDiv big", bits.mulDiv(2000000000, 3, 4), bits.mulDiv(-2000000000, 3, 4), bits.mulDiv(2147483647, 1000, 1000), bits.mulDiv(123456789, 1000, 4096), bits.mulDiv(2147483647, 46340, 46341))
+print("divRound", bits.divRound(7, 2), bits.divRound(-7, 2), bits.divRound(5, 10), bits.divRound(-5, 10), bits.divRound(4, 10), bits.divRound(-4, 10), bits.divRound(14, 10), bits.divRound(15, 10), bits.divRound(0, 7), bits.divRound(10, 3), bits.divRound(11, 3), bits.divRound(-11, 3), bits.divRound(2147483000, 1000))
+print("clamp", bits.clamp(5, 0, 10), bits.clamp(-1, 0, 10), bits.clamp(11, 0, 10), bits.clamp(0, 0, 10), bits.clamp(10, 0, 10), bits.clamp(-200, -100, -50), bits.clamp(2147483647, -5, 5))
+print("bcd", bits.fromBcd(0x59), bits.fromBcd(0x00), bits.fromBcd(0x99), bits.fromBcd(0x10), bits.toBcd(59), bits.toBcd(0), bits.toBcd(99), bits.toBcd(10), bits.fromBcd(bits.toBcd(47)))
+print("crc8", bits.crc8([0xBE, 0xEF], 0, 2), bits.crc8([0x00, 0x00], 0, 2), bits.crc8([0xFF, 0xFF], 0, 2), bits.crc8([0x12, 0xBE, 0xEF, 0x92], 1, 2), bits.crc8([0xBE, 0xEF, 0x92], 0, 3), bits.crc8([0xBE], 0, 1), bits.crc8([0xBE, 0xEF], 0, 0))
+print("done")

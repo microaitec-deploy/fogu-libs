@@ -1,0 +1,54 @@
+import { test, expect } from "fogu:test"
+import {
+    Crc, crc8, crc8Maxim, crc8Sensirion, crc16Ccitt, crc16Xmodem, crc16Kermit, crc16Modbus,
+    crc16Mcrf4xx, crc16X25, crc32, mcrf4xxUpdate, xor8, sum8, lrc8, fletcher16, fletcher8, adler32
+} from "../math/crc.fg"
+
+// Check values of the CRC catalogue (reveng) for the ASCII text "123456789".
+const CHECK = "123456789"
+
+test("8-bit CRCs", () => {
+    expect(crc8(CHECK)).toBe(0xF4)
+    expect(crc8Maxim(CHECK)).toBe(0xA1)
+    expect(crc8Sensirion(CHECK)).toBe(0xF7)
+    expect(crc8Sensirion([0xBE, 0xEF])).toBe(0x92)      // Sensirion datasheet example
+})
+
+test("16-bit CRCs", () => {
+    expect(crc16Ccitt(CHECK)).toBe(0x29B1)
+    expect(crc16Xmodem(CHECK)).toBe(0x31C3)
+    expect(crc16Kermit(CHECK)).toBe(0x2189)
+    expect(crc16Modbus(CHECK)).toBe(0x4B37)
+    expect(crc16Mcrf4xx(CHECK)).toBe(0x6F91)
+    expect(crc16X25(CHECK)).toBe(0x906E)
+    // Modbus RTU request "01 03 00 00 00 0A" ends with C5 CD on the wire.
+    expect(crc16Modbus([0x01, 0x03, 0x00, 0x00, 0x00, 0x0A])).toBe(0xCDC5)
+})
+
+test("32-bit CRC", () => {
+    expect(crc32(CHECK)).toBe(0xCBF43926)
+    expect(crc32("")).toBe(0)
+    expect(crc32(bytes("The quick brown fox jumps over the lazy dog"))).toBe(0x414FA339)
+})
+
+test("incremental update equals one shot", () => {
+    const part = mcrf4xxUpdate(mcrf4xxUpdate(0xFFFF, "1234"), "56789")
+    expect(part).toBe(0x6F91)
+    let c = new Crc(16, 0x1021, 0xFFFF)
+    expect(c.finish(c.update(c.update(c.start(), "12345"), "6789"))).toBe(0x29B1)
+})
+
+test("custom algorithm: CRC-16/ARC and CRC-32/MPEG-2", () => {
+    expect(new Crc(16, 0x8005, 0, true, true).compute(CHECK)).toBe(0xBB3D)
+    expect(new Crc(32, 0x04C11DB7, 0xFFFFFFFF).compute(CHECK)).toBe(0x0376E6E7)
+    expect(new Crc(5, 0x05, 0x1F, true, true, 0x1F).compute(CHECK)).toBe(0x19)   // CRC-5/USB
+})
+
+test("simple checksums", () => {
+    expect(xor8("GPGGA")).toBe(0x56)
+    expect(sum8([200, 100])).toBe(44)
+    expect(sum8([1, 2, 3, lrc8([1, 2, 3])])).toBe(0)
+    expect(fletcher16("abcde")).toBe(0xC8F0)
+    expect(fletcher8([0x06, 0x01, 0x02, 0x00, 0xF0, 0x05])).toEqual([0xFE, 0x16])
+    expect(adler32("Wikipedia")).toBe(0x11E60398)
+})

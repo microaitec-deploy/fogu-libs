@@ -1,0 +1,287 @@
+// fpga/toolchain — drives the open-source FPGA tools when they are installed.
+//
+//   import { build, flash, find } from "fpga/toolchain"
+//
+//   const r = build(top, "icebreaker", { clk: "clk", led: "led_g" }, { dir: "build" })?
+//   flash("icebreaker", r.bitstream)?
+//
+// Flows (each tool must be on the PATH; nothing is installed for you):
+//   ice40   yosys synth_ice40 -> nextpnr-ice40 -> icepack   -> iceprog / tinyprog
+//   ecp5    yosys synth_ecp5  -> nextpnr-ecp5  -> ecppack   -> openFPGALoader
+//   gowin   yosys synth_gowin -> nextpnr-himbaechel -> gowin_pack -> openFPGALoader
+//
+// A missing tool, a failing tool and an unsound design are error values.
+// `build` with { dryRun: true } writes the Verilog and the constraint file
+// and returns the commands without running anything.
+//
+// The Vivado and Quartus functions only write project scripts. They were
+// never run by this library's tests.
+
+import fs from "fogu:fs"
+import path from "fogu:path"
+import process from "fogu:process"
+import types from "fogu:types"
+import { emit } from "./verilog.fg"
+import { board, constraints } from "./boards.fg"
+
+const HINT = "install the OSS CAD Suite (github.com/YosysHQ/oss-cad-suite-build) or your distribution's packages"
+
+// Where a program is on the PATH, or nil. `opts.path` replaces the PATH
+// (a list of folders or a PATH-style text).
+export fn which(name, opts = nil) {
+    const windows = Fogu.os == "windows"
+    let dirs = []
+    const given = match opts == nil { true => nil, false => opts["path"] }
+    if typeof(given) == "list" {
+        dirs = given
+    } else {
+        const text = given ?? Fogu.env["PATH"] ?? ""
+        dirs = text.split(match windows { true => ";", false => ":" })
+    }
+    for dir in dirs {
+        if dir == "" { continue }
+        const candidates = match windows { true => [name + ".exe", name + ".bat", name + ".cmd", name], false => [name] }
+        for c in candidates {
+            const full = path.join(dir, c)
+            if fs.isFile(full) { return full }
+        }
+    }
+    return nil
+}
+
+const ALL_TOOLS = [
+    "yosys", "nextpnr-ice40", "icepack", "iceprog", "tinyprog", "nextpnr-ecp5", "ecppack",
+    "nextpnr-himbaechel", "gowin_pack", "openFPGALoader", "iverilog", "vvp", "verilator",
+]
+
+// Every tool the library knows, with its path or nil.
+export fn find(opts = nil) {
+    let out = {}
+    for name in ALL_TOOLS { out[name] = which(name, opts) }
+    return out
+}
+
+fn buildTools(b) {
+    return match b.family {
+        "ice40" => ["yosys", "nextpnr-ice40", "icepack"]
+        "ecp5" => ["yosys", "nextpnr-ecp5", "ecppack"]
+        _ => ["yosys", "nextpnr-himbaechel", "gowin_pack"]
+    }
+}
+
+// The tools a board needs that are not installed: { build: [...], flash: [...] }.
+export fn missing(boardName, opts = nil) {
+    const [b, err] = board(boardName)
+    if err != nil { return nil, err }
+    return {
+        build: buildTools(b).filter((t) => which(t, opts) == nil),
+        flash: [b.flash.tool].filter((t) => which(t, opts) == nil),
+    }, nil
+}
+
+// The files and commands of a build, without touching anything:
+// { verilog, constraints, bitstream, steps: [{ tool, args }], flash: { tool, args } }.
+// Paths are inside `opts.dir` ("build") and named after the top module.
+export fn plan(top, boardName, opts = nil) {
+    if types.of(top) != "Module" { return nil, error("fpga: plan expects a Module") }
+    const [b, err] = board(boardName)
+    if err != nil { return nil, err }
+    const o = opts ?? {}
+    const dir = o["dir"] ?? "build"
+    const base = path.join(dir, top.name)
+    const mhz = str(float(o["clockHz"] ?? b.clockHz) / 1000000.0)
+    const v = base + ".v"
+    const json = base + ".json"
+    const cons = `${base}.${b.format}`
+    let steps = []
+    let bitstream = ""
+    if b.family == "ice40" {
+        bitstream = base + ".bin"
+        steps.push({ tool: "yosys", args: ["-q", "-p", `read_verilog ${v}; synth_ice40 -top ${top.name} -json ${json}`] })
+        steps.push({ tool: "nextpnr-ice40", args: b.pnr.concat(["--json", json, "--pcf", cons, "--asc", base + ".asc", "--freq", mhz]) })
+        steps.push({ tool: "icepack", args: [base + ".asc", bitstream] })
+    } else if b.family == "ecp5" {
+        bitstream = base + ".bit"
+        steps.push({ tool: "yosys", args: ["-q", "-p", `read_verilog ${v}; synth_ecp5 -top ${top.name} -json ${json}`] })
+        steps.push({ tool: "nextpnr-ecp5", args: b.pnr.concat(["--json", json, "--lpf", cons, "--textcfg", base + ".config", "--freq", mhz]) })
+        steps.push({ tool: "ecppack", args: ["--compress", base + ".config", bitstream] })
+    } else if b.family == "gowin" {
+        bitstream = base + ".fs"
+        steps.push({ tool: "yosys", args: ["-q", "-p", `read_verilog ${v}; synth_gowin -top ${top.name} -json ${json}`] })
+        steps.push({ tool: "nextpnr-himbaechel", args: ["--json", json, "--write", base + "_pnr.json"].concat(b.pnr).concat(["--vopt", `cst=${cons}`, "--freq", mhz]) })
+        steps.push({ tool: "gowin_pack", args: ["-d", b.gowinFamily, "-o", bitstream, base + "_pnr.json"] })
+    } else {
+        return nil, error(`fpga: no open flow for the family '${b.family}'`)
+    }
+    return {
+        dir: dir,
+        verilog: v,
+        constraints: cons,
+        bitstream: bitstream,
+        steps: steps,
+        flash: { tool: b.flash.tool, args: b.flash.args.concat([bitstream]) },
+    }, nil
+}
+
+fn tail(text, n) {
+    const lines = text.trim().lines()
+    if len(lines) <= n { return lines.join("\n") }
+    return lines.slice(len(lines) - n).join("\n")
+}
+
+fn runStep(step, opts) {
+    const exe = which(step.tool, opts)
+    if exe == nil { return nil, error(`fpga: tool not found: ${step.tool} (${HINT})`) }
+    const [r, err] = process.run(exe, step.args)
+    if err != nil { return nil, error(`fpga: could not start ${step.tool}: ${err.message}`) }
+    const log = { tool: step.tool, cmd: `${step.tool} ${step.args.join(" ")}`, code: r.code, stdout: r.stdout, stderr: r.stderr }
+    if !r.ok {
+        return log, error(`fpga: ${step.tool} failed with exit code ${r.code}:\n${tail(r.stderr + "\n" + r.stdout, 15)}`)
+    }
+    return log, nil
+}
+
+// Builds a bitstream for `top` on a board.
+//
+// `pins` maps the top module's ports to board pins (see boards.constraints).
+// Options: dir ("build"), clockHz (the board's), dryRun (false), path (where
+// to look for the tools instead of the PATH).
+//
+// Returns { ok, verilog, constraints, bitstream, steps, logs }. With dryRun
+// nothing is run and `logs` is empty. On a failure the error value says
+// which tool failed; a missing tool is reported before anything runs.
+export fn build(top, boardName, pins, opts = nil) {
+    const o = opts ?? {}
+    for key in o.keys() {
+        if !["dir", "clockHz", "dryRun", "path"].contains(key) { return nil, error(`fpga: build: unknown option '${key}'`) }
+    }
+    const [p, perr] = plan(top, boardName, o)
+    if perr != nil { return nil, perr }
+    const [text, verr] = emit(top)
+    if verr != nil { return nil, verr }
+    const [cons, cerr] = constraints(top, boardName, pins, o)
+    if cerr != nil { return nil, cerr }
+    const merr = fs.mkdir(p.dir)
+    if typeof(merr) == "error" { return nil, merr }
+    const w1 = fs.writeText(p.verilog, text)
+    if typeof(w1) == "error" { return nil, w1 }
+    const w2 = fs.writeText(p.constraints, cons.text)
+    if typeof(w2) == "error" { return nil, w2 }
+    let result = { ok: false, verilog: p.verilog, constraints: p.constraints, bitstream: p.bitstream, steps: p.steps, logs: [] }
+    if o["dryRun"] == true {
+        result.ok = true
+        return result, nil
+    }
+    for step in p.steps {
+        if which(step.tool, o) == nil { return nil, error(`fpga: tool not found: ${step.tool} (${HINT})`) }
+    }
+    for step in p.steps {
+        const [log, err] = runStep(step, o)
+        if log != nil { result.logs.push(log) }
+        if err != nil { return result, err }
+    }
+    if !fs.isFile(p.bitstream) {
+        return result, error(`fpga: the tools ran but ${p.bitstream} was not written`)
+    }
+    result.ok = true
+    return result, nil
+}
+
+// Writes a bitstream to the board with the board's programmer.
+// Returns the programmer's { tool, cmd, code, stdout, stderr }.
+export fn flash(boardName, bitstream, opts = nil) {
+    const [b, err] = board(boardName)
+    if err != nil { return nil, err }
+    if !fs.isFile(bitstream) { return nil, error(`fpga: no bitstream at ${bitstream}`) }
+    return runStep({ tool: b.flash.tool, args: b.flash.args.concat([bitstream]) }, opts)
+}
+
+fn portList(top, pins) {
+    let rows = []
+    for port in top.ports() {
+        const value = pins[port.name]
+        if value == nil { return nil, error(`fpga: port '${port.name}' of ${top.name} has no pin`) }
+        const list = match typeof(value) == "list" { true => value, false => [value] }
+        if len(list) != port.width {
+            return nil, error(`fpga: port '${port.name}' has ${port.width} bits but ${len(list)} pins were given`)
+        }
+        for i, pin in list {
+            rows.push([match port.width == 1 { true => port.name, false => `${port.name}[${i}]` }, pin])
+        }
+    }
+    return rows, nil
+}
+
+// UNTESTED: a Vivado project script. Nothing here was run with Vivado.
+//
+// Options: part (e.g. "xc7a35tcpg236-1"), pins (port -> package pin, lists
+// for buses), clockPort ("clk"), clockHz, ioStandard ("LVCMOS33").
+// Returns { verilog, xdc, tcl }: three texts. Save them as <top>.v, <top>.xdc
+// and build.tcl in one folder and run `vivado -mode batch -source build.tcl`.
+export fn vivado(top, opts) {
+    const [text, err] = emit(top)
+    if err != nil { return nil, err }
+    if typeof(opts) != "map" || typeof(opts["part"]) != "str" || typeof(opts["pins"]) != "map" {
+        return nil, error("fpga: vivado needs { part, pins }")
+    }
+    const [rows, rerr] = portList(top, opts.pins)
+    if rerr != nil { return nil, rerr }
+    const io = opts["ioStandard"] ?? "LVCMOS33"
+    let xdc = ["# UNTESTED: generated by the Fogu fpga library, never run through Vivado."]
+    for r in rows {
+        xdc.push(`set_property -dict { PACKAGE_PIN ${r[1]} IOSTANDARD ${io} } [get_ports {${r[0]}}]`)
+    }
+    const clockPort = opts["clockPort"] ?? "clk"
+    if top.port(clockPort) != nil && opts["clockHz"] != nil {
+        const ns = 1000000000.0 / float(opts.clockHz)
+        xdc.push(`create_clock -name ${clockPort} -period ${ns} [get_ports {${clockPort}}]`)
+    }
+    const n = top.name
+    let tcl = [
+        "# UNTESTED: generated by the Fogu fpga library, never run through Vivado.",
+        `read_verilog ${n}.v`,
+        `read_xdc ${n}.xdc`,
+        `synth_design -top ${n} -part ${opts.part}`,
+        "opt_design",
+        "place_design",
+        "route_design",
+        `report_timing_summary -file ${n}_timing.rpt`,
+        `report_utilization -file ${n}_utilization.rpt`,
+        `write_bitstream -force ${n}.bit`,
+    ]
+    return { verilog: text, xdc: xdc.join("\n") + "\n", tcl: tcl.join("\n") + "\n" }, nil
+}
+
+// UNTESTED: a Quartus project script. Nothing here was run with Quartus.
+//
+// Options: family (e.g. "Cyclone IV E"), device (e.g. "EP4CE22F17C6"), pins
+// (port -> pin such as "PIN_R8", lists for buses), ioStandard ("3.3-V LVTTL").
+// Returns { verilog, tcl }. Save them as <top>.v and build.tcl and run
+// `quartus_sh -t build.tcl`.
+export fn quartus(top, opts) {
+    const [text, err] = emit(top)
+    if err != nil { return nil, err }
+    if typeof(opts) != "map" || typeof(opts["device"]) != "str" || typeof(opts["family"]) != "str" || typeof(opts["pins"]) != "map" {
+        return nil, error("fpga: quartus needs { family, device, pins }")
+    }
+    const [rows, rerr] = portList(top, opts.pins)
+    if rerr != nil { return nil, rerr }
+    const io = opts["ioStandard"] ?? "3.3-V LVTTL"
+    const n = top.name
+    let tcl = [
+        "# UNTESTED: generated by the Fogu fpga library, never run through Quartus.",
+        "load_package flow",
+        `project_new ${n} -overwrite`,
+        `set_global_assignment -name FAMILY "${opts.family}"`,
+        `set_global_assignment -name DEVICE ${opts.device}`,
+        `set_global_assignment -name TOP_LEVEL_ENTITY ${n}`,
+        `set_global_assignment -name VERILOG_FILE ${n}.v`,
+    ]
+    for r in rows {
+        tcl.push(`set_location_assignment ${r[1]} -to ${r[0]}`)
+        tcl.push(`set_instance_assignment -name IO_STANDARD "${io}" -to ${r[0]}`)
+    }
+    tcl.push("execute_flow -compile")
+    tcl.push("project_close")
+    return { verilog: text, tcl: tcl.join("\n") + "\n" }, nil
+}

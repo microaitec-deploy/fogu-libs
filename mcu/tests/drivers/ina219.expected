@@ -1,0 +1,56 @@
+# shunt register 0x0FA0 = 4000 * 10 µV = 40 mV; bus register 0x5DC2: (0x5DC2 >> 3) * 4 mV = 12000 mV
+# 40 mV / 0.1 Ω = 400 mA; 12 V * 0.4 A = 4.8 W
+begin true
+read true 12000 40000 400000 4800 false
+# shunt 0xF060 = -4000: -40 mV, -400 mA; bus 0x2713: 1250 * 4 = 5000 mV, bit 0 = overflow; 5 V * -0.4 A = -2 W
+reverse true true 5000 -40000 -400000 -2000 true
+# datasheet table 7: 0x7D00 = +320 mV, 0x8300 = -320 mV, 0xFFFF = -10 µV
+shunt 320000 -320000 -10 10
+# 0xFFF8 >> 3 = 8191 * 4 mV = 32764 mV (the end of the register); 0x1F40 >> 3 = 1000 -> 4 V
+bus 32764 4000 0
+# 320 mV / 0.1 Ω = 3.2 A; -320 mV / 2 mΩ = -160 A; 10 µV / 0.1 Ω = 100 µA; no shunt: 0
+current 3200000 -160000000 100 0
+configure true
+# datasheet's calibration example: shunt register 0x07D0 = 20 mV across 2 mΩ = 10 A;
+# bus register 0x5D98: (0x5D98 >> 3) * 4 mV = 2995 * 4 = 11.98 V; 119.8 W
+datasheet true true 11980 20000 10000000 119800
+# 0x7D00 = 320 mV across 1 mΩ = 320 A; 0xFFF8 = 32.764 V; 320 A * 32.764 V = 10484.48 W
+largest true true 32764 320000000 10484480
+other chip false
+absent false false false 32764
+done
+[i2c] W 0x40: 00 80 00
+[i2c] W 0x40: 00
+[i2c] R 0x40: 39 9F
+[i2c] W 0x40: 01
+[i2c] R 0x40: 0F A0
+[i2c] W 0x40: 02
+[i2c] R 0x40: 5D C2
+[i2c] W 0x41: 00 80 00
+[i2c] W 0x41: 00
+[i2c] R 0x41: 39 9F
+[i2c] W 0x41: 01
+[i2c] R 0x41: F0 60
+[i2c] W 0x41: 02
+[i2c] R 0x41: 27 13
+[i2c] W 0x41: 00 19 9F
+[i2c] W 0x42: 00 80 00
+[i2c] W 0x42: 00
+[i2c] R 0x42: 39 9F
+[i2c] W 0x42: 01
+[i2c] R 0x42: 07 D0
+[i2c] W 0x42: 02
+[i2c] R 0x42: 5D 98
+[i2c] W 0x44: 00 80 00
+[i2c] W 0x44: 00
+[i2c] R 0x44: 39 9F
+[i2c] W 0x44: 01
+[i2c] R 0x44: 7D 00
+[i2c] W 0x44: 02
+[i2c] R 0x44: FF F8
+[i2c] W 0x43: 00 80 00
+[i2c] W 0x43: 00
+[i2c] R 0x43: 80 00
+[i2c] NACK 0x45
+[i2c] NACK 0x45
+[i2c] NACK 0x45

@@ -1,0 +1,76 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { SCD30, frame } from "../sensors/scd30.fg"
+
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        state.last = cmd
+        if cmd == [0xD1, 0x00] { return [0x03, 0x42, 0xF3] }             // firmware 3.66
+        if cmd == [0x02, 0x02] { return [0x00, 0x01, 0xB0] }
+        if cmd == [0x46, 0x00] { return [0x00, 0x02, 0xE3] }
+        if cmd == [0x54, 0x03] { return [0x01, 0xF4, 0x33] }             // 5.00 C
+        // The example of the SCD30 interface description (§1.4.5):
+        // 439.09 ppm, 27.2 C, 48.8 % RH.
+        if cmd == [0x03, 0x00] {
+            let f = [0x43, 0xDB, 0xCB, 0x8C, 0x2E, 0x8F, 0x41, 0xD9, 0x70, 0xE7, 0xFF, 0xF5, 0x42, 0x43, 0xBF, 0x3A, 0x1B, 0x74]
+            if state.corrupt { f[5] = 0 }
+            return f
+        }
+        return nil
+    })
+}
+
+test("frames carry a CRC per word (interface description examples)", () => {
+    expect(frame(0x0010, [0])).toEqual([0x00, 0x10, 0x00, 0x00, 0x81])
+    expect(frame(0x4600, [2])).toEqual([0x46, 0x00, 0x00, 0x02, 0xE3])
+    expect(frame(0x5204, [450])).toEqual([0x52, 0x04, 0x01, 0xC2, 0x50])
+    expect(frame(0x0104)).toEqual([0x01, 0x04])
+})
+
+test("measurement floats", (): error => {
+    let bus = new MockI2C()
+    const state = { last: nil, corrupt: false }
+    const dev = bus.attach(0x61, sim(state))
+    let s = new SCD30(bus)
+    expect(s.begin(1013)?).toBe("3.66")
+    expect(dev.commands[1]).toEqual(frame(0x0010, [1013]))
+    expect(s.dataReady()?).toBe(true)
+    const m = s.read()?
+    expect(m.co2).toBeCloseTo(439.09515380859375, 1.0e-9)
+    expect(m.temperature).toBeCloseTo(27.238279342651367, 1.0e-9)
+    expect(m.humidity).toBeCloseTo(48.80674362182617, 1.0e-9)
+    expect(s.interval()?).toBe(2)
+    expect(s.temperatureOffset()?).toBeCloseTo(5.0)
+    return nil
+})
+
+test("configuration commands", (): error => {
+    let bus = new MockI2C()
+    const state = { last: nil, corrupt: false }
+    bus.attach(0x61, sim(state))
+    let s = new SCD30(bus)
+    s.setInterval(2)?
+    expect(state.last).toEqual([0x46, 0x00, 0x00, 0x02, 0xE3])
+    s.setAutoCalibration(true)?
+    expect(state.last).toEqual([0x53, 0x06, 0x00, 0x01, 0xB0])
+    s.forceRecalibration(450)?
+    expect(state.last).toEqual([0x52, 0x04, 0x01, 0xC2, 0x50])
+    s.setTemperatureOffset(5.0)?
+    expect(state.last).toEqual([0x54, 0x03, 0x01, 0xF4, 0x33])
+    s.setAltitude(1100)?
+    expect(state.last).toEqual([0x51, 0x02, 0x04, 0x4C, 0x42])
+    s.stop()?
+    expect(state.last).toEqual([0x01, 0x04])
+    const [_, e1] = s.setInterval(1)
+    expect(e1).toBeError()
+    const [_2, e2] = s.forceRecalibration(100)
+    expect(e2).toBeError()
+    return nil
+})
+
+test("CRC failure", () => {
+    let bus = new MockI2C()
+    bus.attach(0x61, sim({ last: nil, corrupt: true }))
+    const [_, err] = new SCD30(bus).read()
+    expect(err.message).toBe("scd30: CRC mismatch")
+})

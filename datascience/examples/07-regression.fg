@@ -1,0 +1,29 @@
+// Predict house prices: features from a data frame, train/test split,
+// a linear model vs a random forest, and regression metrics.
+import np from "datascience/array"
+import df from "datascience/dataframe"
+import ml from "datascience/ml"
+
+// round a number to d decimals (negative d: to tens, hundreds, thousands…)
+fn round(x, d) {
+    return np.array([x]).round(d).toList()[0]
+}
+
+const houses = df.readCsv("examples/data/houses.csv")?
+const X = houses.array("size_m2", "rooms", "age")    // 2-D array, one row per house
+const y = houses.col("price")
+
+// hold out 25% of the rows to measure the models on data they did not see
+const sp = ml.split(X, y, { test: 0.25, seed: 7 })
+print("train rows:", len(sp.xTrain), "test rows:", len(sp.xTest))
+
+for kind in ["linear", "ridge", "forestRegressor"] {
+    const model = ml.train(kind, sp.xTrain, sp.yTrain, { seed: 1, trees: 50 })?
+    const pred = model.predict(sp.xTest)?
+    print(`${kind}: R² ${round(ml.r2(sp.yTest, pred), 3)}, mean abs error ${round(ml.mae(sp.yTest, pred), 0)}`)
+}
+
+// fit on all rows and price a new house: 100 m², 3 rooms, 10 years old
+const model = ml.train("linear", X, y)?
+const price = model.predict([100, 3, 10])?
+print("estimated price:", round(price, -3))

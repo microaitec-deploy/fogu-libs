@@ -1,0 +1,200 @@
+import { test, expect } from "fogu:test"
+import math from "fogu:math"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { fifo, ramSinglePort, ramDualPort, sevenSegment, sevenSegmentMux, vgaTiming, SEGMENTS } from "../components.fg"
+
+test("fifo keeps order, reports full and empty, ignores bad operations", () => {
+    const sim = simulate(fifo({ width: 8, depth: 4 }))?
+    sim.eval()
+    expect([sim.get("empty"), sim.get("full"), sim.get("count")]).toEqual([1, 0, 0])
+    sim.set("rd_en", 1)                         // read when empty: ignored
+    sim.tick()
+    sim.set("rd_en", 0)
+    expect(sim.get("count")).toBe(0)
+    sim.set("wr_en", 1)
+    for v in [11, 22, 33, 44, 55] {             // the fifth does not fit
+        sim.set("din", v)
+        sim.tick()
+    }
+    sim.set("wr_en", 0)
+    sim.eval()
+    expect([sim.get("empty"), sim.get("full"), sim.get("count")]).toEqual([0, 1, 4])
+    expect(sim.get("dout")).toBe(11)            // first word falls through
+    sim.set("rd_en", 1)
+    let out = []
+    for i in 0..4 {
+        sim.eval()
+        out.push(sim.get("dout"))
+        sim.tick()
+    }
+    expect(out).toEqual([11, 22, 33, 44])
+    sim.eval()
+    expect([sim.get("empty"), sim.get("full"), sim.get("count")]).toEqual([1, 0, 0])
+})
+
+test("fifo matches a queue under random traffic", () => {
+    const sim = simulate(fifo({ width: 6, depth: 8 }))?
+    math.seed(42)
+    let model = []
+    let checked = 0
+    for i in 0..600 {
+        const wr = math.randomInt(0, 1)
+        const rd = math.randomInt(0, 1)
+        const value = math.randomInt(0, 63)
+        sim.set("wr_en", wr)
+        sim.set("rd_en", rd)
+        sim.set("din", value)
+        sim.eval()
+        expect(sim.get("count")).toBe(len(model))
+        expect(sim.get("empty")).toBe(match len(model) == 0 { true => 1, false => 0 })
+        expect(sim.get("full")).toBe(match len(model) == 8 { true => 1, false => 0 })
+        const canWrite = wr == 1 && len(model) < 8
+        const canRead = rd == 1 && len(model) > 0
+        if len(model) > 0 {
+            expect(sim.get("dout")).toBe(model[0])
+            checked += 1
+        }
+        sim.tick()
+        if canRead { model.shift() }
+        if canWrite { model.push(value) }
+    }
+    expect(checked).toBeGreaterThan(200)
+    sim.set("rst", 1)
+    sim.tick()
+    sim.eval()
+    expect(sim.get("empty")).toBe(1)
+})
+
+test("fifo depth must be a power of two", () => {
+    const [_, err] = emit(fifo({ depth: 12 }))
+    expect(err.message).toContain("power of two")
+})
+
+test("single-port RAM: synchronous read, old data on a simultaneous write", () => {
+    const sim = simulate(ramSinglePort({ width: 8, depth: 16, init: [7, 8, 9] }))?
+    sim.set("addr", 1)
+    sim.tick()
+    expect(sim.get("dout")).toBe(8)             // initial contents
+    sim.set("we", 1)
+    sim.set("din", 0xAB)
+    sim.tick()
+    expect(sim.get("dout")).toBe(8)             // read-first: the old word
+    sim.set("we", 0)
+    sim.tick()
+    expect(sim.get("dout")).toBe(0xAB)
+    sim.set("addr", 5)
+    sim.tick()
+    expect(sim.get("dout")).toBe(0)             // words without init are 0
+    expect(sim.mem("store").slice(0, 4)).toEqual([7, 0xAB, 9, 0])
+    const text = emit(ramSinglePort({ width: 8, depth: 16, init: [7, 8, 9] }))?
+    expect(text).toContain("reg [7:0] store [0:15];")
+    expect(text).toContain("store[2] = 8'd9;")
+    expect(text).toContain("dout <= store[addr];")
+})
+
+test("dual-port RAM: independent write and read clocks", () => {
+    const sim = simulate(ramDualPort({ width: 12, depth: 32 }))?
+    sim.set("we", 1)
+    for i in 0..32 {
+        sim.set("waddr", i)
+        sim.set("din", i * 100 + 1)
+        sim.tick(1, "wclk")
+    }
+    sim.set("we", 0)
+    expect(sim.get("dout")).toBe(0)             // the read clock has not moved
+    for i in [0, 7, 31] {
+        sim.set("raddr", i)
+        sim.tick(1, "rclk")
+        expect(sim.get("dout")).toBe(i * 100 + 1)
+    }
+    sim.set("waddr", 7)
+    sim.set("din", 5)
+    sim.tick(1, "wclk")                         // we is 0: nothing written
+    sim.set("raddr", 7)
+    sim.tick(1, "rclk")
+    expect(sim.get("dout")).toBe(701)
+})
+
+test("seven-segment decoder shows every hex digit", () => {
+    const sim = simulate(sevenSegment())?
+    const low = simulate(sevenSegment({ activeLow: true }))?
+    for digit in 0..16 {
+        sim.set("hex", digit)
+        low.set("hex", digit)
+        sim.eval()
+        low.eval()
+        expect(sim.get("seg")).toBe(SEGMENTS[digit])
+        expect(low.get("seg")).toBe(SEGMENTS[digit] ^ 0x7F)
+    }
+    expect(SEGMENTS[8]).toBe(0x7F)              // 8 lights everything
+    expect(SEGMENTS[1]).toBe(0b0000110)         // 1 lights b and c
+})
+
+test("seven-segment multiplexer scans the digits", () => {
+    const sim = simulate(sevenSegmentMux({ digits: 4, refresh: 3 }))?
+    sim.set("value", 0x1A2F)
+    let seen = []
+    for i in 0..12 {
+        sim.eval()
+        seen.push([sim.get("an"), sim.get("seg")])
+        sim.tick()
+    }
+    let want = []
+    for digit in [0xF, 0x2, 0xA, 0x1] {         // digit 0 is the low nibble
+        for i in 0..3 { want.push([1 << (len(want) / 3), SEGMENTS[digit]]) }
+    }
+    expect(seen).toEqual(want)
+    sim.eval()
+    expect(sim.get("an")).toBe(1)               // wraps to digit 0
+
+    const low = simulate(sevenSegmentMux({ digits: 2, refresh: 1, activeLow: true }))?
+    low.set("value", 0x48)
+    low.eval()
+    expect([low.get("an"), low.get("seg")]).toEqual([0b10, SEGMENTS[8] ^ 0x7F])
+    low.tick()
+    low.eval()
+    expect([low.get("an"), low.get("seg")]).toEqual([0b01, SEGMENTS[4] ^ 0x7F])
+})
+
+test("VGA timing: counts, sync pulses and visible area of a small mode", () => {
+    const cfg = { hVisible: 8, hFront: 2, hSync: 3, hBack: 4, vVisible: 5, vFront: 1, vSync: 2, vBack: 3 }
+    const sim = simulate(vgaTiming(cfg))?
+    const hTotal = 17
+    const vTotal = 11
+    let active = 0
+    let hLow = 0
+    let vLow = 0
+    let frames = 0
+    for n in 0..(hTotal * vTotal * 2) {
+        sim.eval()
+        const x = n % hTotal
+        const y = (n / hTotal) % vTotal
+        expect(sim.get("x")).toBe(x)
+        expect(sim.get("y")).toBe(y)
+        expect(sim.get("active")).toBe(match x < 8 && y < 5 { true => 1, false => 0 })
+        expect(sim.get("hsync")).toBe(match x >= 10 && x < 13 { true => 0, false => 1 })
+        expect(sim.get("vsync")).toBe(match y >= 6 && y < 8 { true => 0, false => 1 })
+        active += sim.get("active")
+        hLow += 1 - sim.get("hsync")
+        vLow += 1 - sim.get("vsync")
+        frames += sim.get("frame")
+        sim.tick()
+    }
+    expect(active).toBe(8 * 5 * 2)
+    expect(hLow).toBe(3 * vTotal * 2)
+    expect(vLow).toBe(2 * hTotal * 2)
+    expect(frames).toBe(2)
+})
+
+test("VGA timing defaults are 640x480 at 60 Hz, 800x525 in total", () => {
+    const text = emit(vgaTiming())?
+    expect(text).toContain("output reg [9:0] x")
+    expect(text).toContain("x == 10'd799")
+    expect(text).toContain("y == 10'd524")
+    expect(text).toContain("(x >= 10'd656) & (x < 10'd752)")
+    expect(text).toContain("(y >= 10'd490) & (y < 10'd492)")
+    const high = simulate(vgaTiming({ hsyncActiveLow: false, vsyncActiveLow: false }))?
+    high.eval()
+    expect([high.get("hsync"), high.get("vsync")]).toEqual([0, 0])
+})

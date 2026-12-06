@@ -1,0 +1,171 @@
+import { test, expect } from "fogu:test"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import {
+    counter, shiftRegister, synchronizer, edgeDetector, debouncer, pwm, clockDivider,
+} from "../components.fg"
+
+test("counter counts, wraps at max and holds without enable", () => {
+    const sim = simulate(counter({ width: 4, max: 9 }))?
+    expect(sim.get("count")).toBe(0)
+    sim.tick(3)
+    expect(sim.get("count")).toBe(0)            // en is 0
+    sim.set("en", 1)
+    let seen = []
+    for i in 0..12 {
+        sim.eval()
+        seen.push([sim.get("count"), sim.get("wrap")])
+        sim.tick()
+    }
+    expect(seen.map((s) => s[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1])
+    expect(seen.map((s) => s[1])).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0])
+    sim.set("rst", 1)
+    sim.tick()
+    expect(sim.get("count")).toBe(0)
+})
+
+test("counter without max uses the whole width", () => {
+    const sim = simulate(counter({ width: 3 }))?
+    sim.set("en", 1)
+    sim.tick(7)
+    expect(sim.get("count")).toBe(7)
+    sim.eval()
+    expect(sim.get("wrap")).toBe(1)
+    sim.tick()
+    expect(sim.get("count")).toBe(0)
+})
+
+test("shift register, MSB first and LSB first", () => {
+    const sim = simulate(shiftRegister({ width: 8 }))?
+    sim.set("en", 1)
+    for bit in [1, 0, 1, 1, 0, 0, 1, 0] {
+        sim.set("din", bit)
+        sim.tick()
+    }
+    expect(sim.get("q")).toBe(0b10110010)
+    expect(sim.get("dout")).toBe(1)
+    sim.set("load", 1)
+    sim.set("data", 0x3C)
+    sim.tick()
+    expect(sim.get("q")).toBe(0x3C)             // load wins over en
+
+    const lsb = simulate(shiftRegister({ width: 4, lsbFirst: true }))?
+    lsb.set("load", 1)
+    lsb.set("data", 0b0101)
+    lsb.tick()
+    lsb.set("load", 0)
+    lsb.set("en", 1)
+    let out = []
+    for i in 0..4 {
+        lsb.eval()
+        out.push(lsb.get("dout"))
+        lsb.tick()
+    }
+    expect(out).toEqual([1, 0, 1, 0])
+    expect(lsb.get("q")).toBe(0)
+})
+
+test("synchronizer delays by its number of stages", () => {
+    const sim = simulate(synchronizer({ stages: 3 }))?
+    sim.set("din", 1)
+    sim.tick(2)
+    expect(sim.get("dout")).toBe(0)
+    sim.tick()
+    expect(sim.get("dout")).toBe(1)
+    const wide = simulate(synchronizer({ width: 4 }))?
+    wide.set("din", 0xA)
+    wide.tick()
+    expect(wide.get("dout")).toBe(0)
+    wide.tick()
+    expect(wide.get("dout")).toBe(0xA)
+})
+
+test("edge detector pulses for one cycle", () => {
+    const sim = simulate(edgeDetector())?
+    let trace = []
+    for level in [0, 1, 1, 0, 0, 1] {
+        sim.set("din", level)
+        sim.eval()
+        trace.push([sim.get("rise"), sim.get("fall"), sim.get("change")])
+        sim.tick()
+    }
+    expect(trace).toEqual([[0, 0, 0], [1, 0, 1], [0, 0, 0], [0, 1, 1], [0, 0, 0], [1, 0, 1]])
+})
+
+test("debouncer ignores bounces shorter than its window", () => {
+    const sim = simulate(debouncer({ ticks: 8 }))?
+    // Bounce: changes every 3 cycles, never stable for 8.
+    for i in 0..10 {
+        sim.set("din", (i + 1) % 2)
+        sim.tick(3)
+        expect(sim.get("dout")).toBe(0)
+    }
+    sim.set("din", 1)
+    let cycles = 0
+    while sim.get("dout") == 0 && cycles < 50 {
+        sim.tick()
+        cycles += 1
+    }
+    // 2 edges through the flip-flops, then 8 edges with the new level.
+    expect(cycles).toBe(10)
+    sim.set("din", 0)
+    sim.tick(9)
+    expect(sim.get("dout")).toBe(1)
+    sim.tick()
+    expect(sim.get("dout")).toBe(0)
+})
+
+test("pwm is high for duty counts out of 2^width", () => {
+    const sim = simulate(pwm({ width: 4 }))?
+    for duty in [0, 1, 5, 15] {
+        sim.set("duty", duty)
+        let high = 0
+        for i in 0..16 {
+            sim.eval()
+            high += sim.get("out")
+            sim.tick()
+        }
+        expect(high).toBe(duty)
+    }
+})
+
+test("clock divider: one tick per div cycles and a slow square wave", () => {
+    for div in [2, 5, 6] {
+        const sim = simulate(clockDivider({ div: div }))?
+        let ticks = 0
+        let high = 0
+        let period = []
+        for i in 0..(div * 4) {
+            sim.eval()
+            ticks += sim.get("tick")
+            high += sim.get("clk_out")
+            if i < div { period.push(sim.get("clk_out")) }
+            sim.tick()
+        }
+        expect(ticks).toBe(4)
+        // After the first period the wave is low for div/2 cycles, high for the rest.
+        expect(period.slice(0, div / 2).all((v) => v == 0)).toBe(true)
+        expect(period.slice(div / 2).all((v) => v == 1)).toBe(true)
+        expect(high).toBe(4 * (div - div / 2))
+    }
+})
+
+test("wrong options are reported as error values", () => {
+    const [a, e1] = simulate(counter({ width: 99 }))
+    expect(a).toBeNil()
+    expect(e1.message).toContain("width")
+    const [b, e2] = emit(pwm({ widht: 8 }))
+    expect(b).toBeNil()
+    expect(e2.message).toContain("unknown option 'widht'")
+    const [c, e3] = emit(clockDivider({ div: 1 }))
+    expect(c).toBeNil()
+    expect(e3.message).toContain("div")
+})
+
+test("every component gives Verilog", () => {
+    for m in [counter(), shiftRegister(), synchronizer(), edgeDetector(), debouncer(), pwm(), clockDivider()] {
+        const text = emit(m)?
+        expect(text).toContain(`module ${m.name}`)
+        expect(text).toContain("endmodule")
+    }
+})

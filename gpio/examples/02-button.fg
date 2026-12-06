@@ -1,0 +1,52 @@
+// 02 — A push button toggles an LED, with edge events and debounce.
+//
+// Wiring: a button between GPIO27 (pin 13) and GND (pin 14) — the internal
+// pull-up keeps the line high, a press pulls it low (a "falling" edge).
+// LED on GPIO17 (pin 11) through 330 Ω.
+//
+//   fogu examples/02-button.fg [presses]          on a Raspberry Pi (Ctrl+C to stop)
+//   FOGU_GPIO_MOCK=1 fogu examples/02-button.fg   simulated presses with contact bounce
+import gpio from "gpio"
+import time from "fogu:time"
+
+fn arg(i, fallback) {
+    if len(Fogu.args) > i {
+        return Fogu.args[i]
+    }
+    return fallback
+}
+
+const presses = int(arg(0, "5"))
+const led = gpio.output(17)?
+const button = gpio.input(27, { pull: "up" })?
+const w = button.watch("falling", { debounce: 20ms })?
+
+if gpio.isMock() {
+    // a finger with bouncy contacts: each press chatters for a few ms
+    fg fn() {
+        for i in 0..presses {
+            time.delay(100ms)
+            for v in [0, 1, 0, 1, 0] {
+                gpio.mockSet(27, v)
+                time.delay(1ms)
+            }
+            time.delay(60ms)
+            gpio.mockSet(27, 1)
+        }
+    }()
+}
+
+print(`press the button on ${button.name} (${presses} times)…`)
+let last = nil
+for n in 1..presses + 1 {
+    const ev = w.next()?
+    led.toggle()?
+    let gap = ""
+    if last != nil {
+        gap = ` (${int((ev.time - last) * 1000.0)} ms after the previous one)`
+    }
+    last = ev.time
+    print(`press ${n}: LED ${led.read()?}${gap}`)
+}
+w.close()
+gpio.closeAll()

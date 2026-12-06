@@ -1,0 +1,7 @@
+{
+  "gpio": [
+    { "kind": "a4988", "step": "PB0", "dir": "PB1", "trace": true },
+    { "kind": "drv8825", "step": "PB2", "dir": "PB3", "enable": "PB4", "min_pulse_us": 2 }
+  ],
+  "log": true
+}

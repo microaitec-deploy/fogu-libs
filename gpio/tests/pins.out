@@ -1,0 +1,35 @@
+mock: true mock
+chips: [gpiochip0 fogu-mock 28]
+lines: 28 GPIO17 false
+find: {chip: gpiochip0, name: GPIO4, offset: 4} nil
+physical: 17 18 nil
+<Pin GPIO17 gpiochip0:17> initial: 0 0
+after write(1): 1 1 true
+toggle: 0 1 1
+high: 1
+low: 0
+write(true): 1
+write("low"): 0
+after blink: 0
+lines() sees it: true out
+info: GPIO17 out false push-pull
+busy: GPIO17 is busy: already used by "fogu-gpio" (close the other pin first)
+closed: read: the pin is closed
+reopened: 1 1
+pull-up: 1
+pressed: 0 true
+released: 1
+write to input: GPIO27 is an input: request it with gpio.output() or call setOutput() first
+pull-down: 0
+active-low out: 1 line level: 0
+active-low in: 0
+active-low pressed: 1
+mockSet output: mockSet: GPIO5 is an output driven by the program
+now output: out 1
+now input: in 0
+PIN11: struct GPIO18 GPIO20
+no line 40: GPIO40 does not exist on the mock chip (GPIO0-GPIO27)
+power pin: header pin 2 is not a GPIO (power, ground or ID EEPROM pin)
+after pulse: 0
+handles: 9
+closeAll: 9 0

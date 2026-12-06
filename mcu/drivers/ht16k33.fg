@@ -1,0 +1,217 @@
+// mcu/drivers/ht16k33 — Holtek HT16K33 LED driver over I2C (0x70..0x77): the
+// chip of the LED "backpacks" (8x8 and 16x8 matrices, 4-digit 7-segment
+// displays).
+//
+//   import mcu from "mcu"
+//   import ht16k33 from "mcu/drivers/ht16k33"
+//
+//   const bus = mcu.i2c()
+//   if !ht16k33.begin(bus, 0x70) { print("no HT16K33") }
+//   ht16k33.brightness(8)                                   // 0..15
+//   ht16k33.number(1234)                                    // a 4-digit 7-segment backpack
+//   ht16k33.colon(true)
+//   ht16k33.show()                                          // nothing changes before show()
+//
+// The chip drives 8 common lines (COM0..COM7) of 16 LEDs each (ROW0..ROW15).
+// The module keeps the 16 bytes of display memory; setRow(), pixel() and
+// the 7-segment functions change that copy, show() sends it.
+//
+// pixel(x, y) is LED ROWx of line COMy: how that maps to a position on a
+// matrix depends on how the board is wired (some boards rotate or mirror
+// the columns). The 7-segment functions are for the 4-digit backpacks with
+// the digits on COM0, COM1, COM3, COM4 and the colon on COM2 (Adafruit's
+// 0.56" layout): position 0 is the leftmost digit, segments a..g are bits
+// 0..6 and the decimal point is bit 7.
+//
+// The key scanning of the chip is not supported. One device at a time
+// (begin() selects it; the module has one copy of the display memory).
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x70
+
+const CMD_RAM = 0x00
+const CMD_OSCILLATOR_ON = 0x21
+const CMD_STANDBY = 0x20
+const CMD_DISPLAY = 0x80
+const CMD_BRIGHTNESS = 0xE0
+
+// Segments of the hexadecimal digits 0..F (bit 0 = a … bit 6 = g).
+const DIGITS = mcu.table([0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x77, 0x7C, 0x39, 0x5E, 0x79, 0x71])
+
+let bus: i2c = nil
+let addr: uint8 = 0x70
+let ram = mcu.bytes(16)
+let blinkRate: uint8 = 0
+
+// Selects the chip on `i2cBus` at `address`, starts its oscillator, clears
+// the display and turns it on at full brightness, not blinking. False when
+// the chip does not answer.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    blinkRate = 0
+    if !bus.write(addr, [CMD_OSCILLATOR_ON]) {
+        return false
+    }
+    clear()
+    return show() && brightness(15) && display(true)
+}
+
+// Sends the display memory to the chip. False when it does not answer.
+export fn show(): bool {
+    let frame = [CMD_RAM]
+    for i in 0..16 {
+        frame.push(ram[i])
+    }
+    return bus.write(addr, frame)
+}
+
+// All LEDs off (in the module's copy: show() sends it).
+export fn clear() {
+    for i in 0..16 {
+        ram[i] = 0
+    }
+}
+
+// The 16 LEDs of line `y` (0..7) at once: bit x of `leds` is ROWx. False
+// for a line or a value out of range.
+export fn setRow(y: int, leds: int): bool {
+    if y < 0 || y > 7 || leds < 0 || leds > 0xFFFF {
+        return false
+    }
+    ram[y * 2] = leds & 0xFF
+    ram[y * 2 + 1] = leds >> 8
+    return true
+}
+
+// The 16 LEDs of line `y` (0..7) as setRow() takes them, or -1 for a line
+// out of range.
+export fn row(y: int): int {
+    if y < 0 || y > 7 {
+        return -1
+    }
+    return ram[y * 2] | (ram[y * 2 + 1] << 8)
+}
+
+// LED ROW`x` (0..15) of line COM`y` (0..7) on or off. False for a position
+// out of range.
+export fn pixel(x: int, y: int, on: bool): bool {
+    if x < 0 || x > 15 || y < 0 || y > 7 {
+        return false
+    }
+    const i = y * 2 + (x >> 3)
+    if on {
+        ram[i] = ram[i] | (1 << (x & 7))
+    } else {
+        ram[i] = ram[i] & (0xFF ^ (1 << (x & 7)))
+    }
+    return true
+}
+
+// Brightness 0 (1/16 of the time on) .. 15 (16/16). False for another
+// level or when the chip does not answer.
+export fn brightness(level: int): bool {
+    if level < 0 || level > 15 {
+        return false
+    }
+    return bus.write(addr, [CMD_BRIGHTNESS | level])
+}
+
+// The display on or off (the memory is kept; blinking as set by blink()).
+// False when the chip does not answer.
+export fn display(on: bool): bool {
+    if on {
+        return bus.write(addr, [CMD_DISPLAY | 0x01 | (blinkRate << 1)])
+    }
+    return bus.write(addr, [CMD_DISPLAY])
+}
+
+// Blinking of the whole display, done by the chip: `rate` 0 = steady,
+// 1 = 2 Hz, 2 = 1 Hz, 3 = 0.5 Hz. It also turns the display on. False for
+// another rate or when the chip does not answer.
+export fn blink(rate: int): bool {
+    if rate < 0 || rate > 3 {
+        return false
+    }
+    blinkRate = rate
+    return display(true)
+}
+
+// Standby (the oscillator stops and the display goes dark; the memory is
+// kept) or back to normal. False when the chip does not answer.
+export fn standby(on: bool): bool {
+    if on {
+        return bus.write(addr, [CMD_STANDBY])
+    }
+    return bus.write(addr, [CMD_OSCILLATOR_ON])
+}
+
+// ---- 4-digit 7-segment backpacks ------------------------------------------
+
+// The segments of the digit at `pos` (0 = leftmost .. 3): bits 0..6 are
+// segments a..g, bit 7 the decimal point. False for a position or a mask out
+// of range.
+export fn segments(pos: int, mask: int): bool {
+    if pos < 0 || pos > 3 || mask < 0 || mask > 0xFF {
+        return false
+    }
+    // the digits are on COM0, COM1, COM3, COM4: COM2 is the colon
+    if pos < 2 {
+        ram[pos * 2] = mask
+    } else {
+        ram[pos * 2 + 2] = mask
+    }
+    return true
+}
+
+// The hexadecimal digit `value` (0..15) at `pos` (0..3), with its decimal
+// point when `dot`. False for a position or a value out of range.
+export fn digit(pos: int, value: int, dot: bool): bool {
+    if value < 0 || value > 15 {
+        return false
+    }
+    if dot {
+        return segments(pos, DIGITS[value] | 0x80)
+    }
+    return segments(pos, DIGITS[value])
+}
+
+// The colon between the two pairs of digits.
+export fn colon(on: bool) {
+    if on {
+        ram[4] = 0x02
+    } else {
+        ram[4] = 0x00
+    }
+}
+
+// `n` (-999..9999) in decimal on the four digits, right-aligned, without
+// leading zeros. False (and nothing changes) for a number that does not fit.
+export fn number(n: int): bool {
+    if n < -999 || n > 9999 {
+        return false
+    }
+    let v = n
+    if v < 0 {
+        v = -v
+    }
+    let pos = 3
+    loop {
+        segments(pos, DIGITS[v % 10])
+        v = v / 10
+        pos -= 1
+        if v == 0 {
+            break
+        }
+    }
+    if n < 0 {
+        segments(pos, 0x40)             // segment g: the minus sign
+        pos -= 1
+    }
+    while pos >= 0 {
+        segments(pos, 0)
+        pos -= 1
+    }
+    return true
+}

@@ -1,0 +1,129 @@
+// mcu/drivers/bits — small integer helpers the drivers share.
+//
+//   import bits from "mcu/drivers/bits"
+//   const t = bits.s16(d[0], d[1])              // two bytes, high first, as a signed 16-bit value
+//   const mv = bits.mulDiv(raw, 4096, 32768)    // raw * 4096 / 32768 without overflowing 32 bits
+//
+// The chip has 32-bit ints and no floats, and an overflow stops the program,
+// so a driver cannot simply write `a * b / c` when `a * b` may pass 2^31.
+// mulShr and mulDiv give the exact result as long as the result itself fits.
+
+// Two bytes (high, low) as an unsigned 16-bit value, 0..65535.
+export fn u16(hi: int, lo: int): int {
+    return (hi << 8) | lo
+}
+
+// Two bytes (high, low) as a signed 16-bit value, -32768..32767.
+export fn s16(hi: int, lo: int): int {
+    return int16((hi << 8) | lo)
+}
+
+// A value of `width` bits (1..31; the bits above them 0) as a signed number:
+// signed(0xFFF, 12) == -1.
+export fn signed(v: int, width: int): int {
+    if (v & (1 << (width - 1))) != 0 {
+        // the sign bit repeated upwards (v - (1 << width) would overflow at 31 bits)
+        return v | (-1 << width)
+    }
+    return v
+}
+
+// (a * b) >> s, rounded down as `>>` does, without computing a * b.
+// Exact when the result and ((1 << s) - 1) * b fit in an int: the second
+// holds for any b up to 16 bits (0..65535) with s from 1 to 15.
+export fn mulShr(a: int, b: int, s: int): int {
+    return (a >> s) * b + (((a & ((1 << s) - 1)) * b) >> s)
+}
+
+// a * b / c (rounded toward zero, as `/` does) without computing a * b.
+// Exact when b * c and the result fit in an int; c must not be 0.
+export fn mulDiv(a: int, b: int, c: int): int {
+    return (a / c) * b + ((a % c) * b) / c
+}
+
+// a / b rounded to the nearest int (halves away from zero); b > 0, and
+// a + b / 2 (a - b / 2 for a negative a) must fit in an int.
+export fn divRound(a: int, b: int): int {
+    if a >= 0 {
+        return (a + b / 2) / b
+    }
+    return (a - b / 2) / b
+}
+
+// v limited to lo..hi.
+export fn clamp(v: int, lo: int, hi: int): int {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+// Binary-coded decimal (0x59 → 59) and back (0..99), as real-time clocks store numbers.
+export fn fromBcd(v: int): int {
+    return (v >> 4) * 10 + (v & 0x0F)
+}
+
+export fn toBcd(v: int): int {
+    return ((v / 10) << 4) | (v % 10)
+}
+
+// The CRC-8 of Sensirion sensors (SHT3x, SCD4x…): polynomial 0x31, start
+// 0xFF, over `n` bytes of `data` from position `start` (which must exist:
+// start + n <= data.len()). The datasheets' example: 0xBE 0xEF → 0x92.
+export fn crc8(data: bytes, start: int, n: int): int {
+    let crc = 0xFF
+    for i in start..(start + n) {
+        crc = crc ^ data[i]
+        for k in 0..8 {
+            if (crc & 0x80) != 0 {
+                crc = ((crc << 1) ^ 0x31) & 0xFF
+            } else {
+                crc = (crc << 1) & 0xFF
+            }
+        }
+    }
+    return crc
+}
+
+// The microseconds from `since` to `now`, two readings of mcu.micros(). That
+// counter wraps: it goes from 2147483647 to -2147483648 after 35.8 minutes
+// (and from -1 to 0 after 71.6), where a plain `now - since` overflows and
+// stops the program. Exact for a gap below 2^31 µs; 2147483647 for a gap the
+// subtraction cannot hold (a gap over 71.6 minutes cannot be told from a short one).
+export fn usSince(now: int, since: int): int {
+    let a = now
+    let b = since
+    if a < 0 && b >= 0 {
+        // across the wrap: both moved by 2^31, which keeps their distance
+        a = a + 2147483647 + 1
+        b = b - 2147483647 - 1
+    }
+    if a >= 0 && b < 0 && b < a - 2147483647 {
+        return 2147483647
+    }
+    return a - b
+}
+
+// The square root of v (0..2147483647), rounded down: isqrt(99) == 9.
+export fn isqrt(v: int): int {
+    let rest = v
+    let root = 0
+    let bit = 1 << 30
+    while bit > rest {
+        bit = bit >> 2
+    }
+    // root + bit stays below 2^31: root is at most 2^30 when bit is 2^28
+    while bit != 0 {
+        if rest >= root + bit {
+            rest -= root + bit
+            root = (root >> 1) + bit
+        } else {
+            root = root >> 1
+        }
+        bit = bit >> 2
+    }
+    return root
+}

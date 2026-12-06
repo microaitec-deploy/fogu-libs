@@ -1,0 +1,37 @@
+// Driver test: encoder with poll() instead of interrupts, every 200 µs on the
+// mock's clock, on the simulated rotary encoder of encoder-poll.json (A on
+// PB0, B on PB1): bounce the polling sees only part of, a jump of both
+// contacts between two polls, a click faster than the polling. First an
+// encoder that is not there (nothing on PB4 / PB5).
+// boards: host
+// not on: pico uno esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import encoder from "mcu/drivers/encoder"
+
+// polls for `ms` milliseconds: 4 µs for the two pin reads of poll(), 196 waited
+fn spin(ms: int) {
+    for i in 0..(ms * 5) {
+        encoder.poll()
+        mcu.delayUs(196)
+    }
+}
+
+// no encoder: the pull-ups read high, nothing ever changes
+print("absent", encoder.begin(mcu.pin("PB4"), mcu.pin("PB5")))
+encoder.poll()
+print("absent", encoder.raw(), encoder.position(), encoder.missed())
+
+print("begin", encoder.begin(mcu.pin("PB0"), mcu.pin("PB1")))
+spin(20)
+print("cw 1", encoder.raw(), encoder.position(), encoder.missed())
+spin(20)
+print("bounce", encoder.raw(), encoder.position(), encoder.missed())
+spin(15)
+print("jump", encoder.raw(), encoder.position(), encoder.missed())
+spin(10)
+print("too fast", encoder.raw(), encoder.position(), encoder.missed())
+spin(20)
+print("ccw 2", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+encoder.reset()
+print("reset", encoder.raw(), encoder.position(), encoder.delta(), encoder.missed())
+print("done")

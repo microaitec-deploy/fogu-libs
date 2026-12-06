@@ -1,0 +1,4 @@
+{
+  "i2c": [ { "addr": "0x23", "kind": "stream", "reply": [131, 144] } ],
+  "log": true
+}

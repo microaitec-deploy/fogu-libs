@@ -1,0 +1,215 @@
+// robotics/sensors/bno055 — Bosch BNO055 9-axis absolute orientation sensor with
+// on-chip fusion (I2C 0x28, or 0x29 with COM3 high).
+//
+//   import { BNO055, MODE_NDOF } from "robotics/sensors/bno055"
+//   let imu = new BNO055(bus)
+//   imu.begin(MODE_NDOF)?
+//   const e = imu.euler()?                  // { heading, roll, pitch } in degrees
+//   const q = imu.quaternion()?             // { w, x, y, z }
+//   print(imu.calibration()?)               // { sys, gyro, accel, mag }, 0..3 each
+
+import { I2CDevice, delayMs, toBytes } from "../core/bus.fg"
+import { field } from "../core/bits.fg"
+
+export const REG_CHIP_ID = 0x00          // 0xA0
+export const REG_PAGE_ID = 0x07
+export const REG_ACC_DATA = 0x08
+export const REG_MAG_DATA = 0x0E
+export const REG_GYR_DATA = 0x14
+export const REG_EUL_DATA = 0x1A         // heading, roll, pitch
+export const REG_QUA_DATA = 0x20         // w, x, y, z
+export const REG_LIA_DATA = 0x28
+export const REG_GRV_DATA = 0x2E
+export const REG_TEMP = 0x34
+export const REG_CALIB_STAT = 0x35
+export const REG_ST_RESULT = 0x36
+export const REG_SYS_STATUS = 0x39
+export const REG_SYS_ERR = 0x3A
+export const REG_UNIT_SEL = 0x3B
+export const REG_OPR_MODE = 0x3D
+export const REG_PWR_MODE = 0x3E
+export const REG_SYS_TRIGGER = 0x3F
+export const REG_OFFSETS = 0x55          // 22 bytes: accel, mag, gyro offsets, accel and mag radius
+
+// Operation modes (OPR_MODE).
+export const MODE_CONFIG = 0x00
+export const MODE_ACCONLY = 0x01
+export const MODE_MAGONLY = 0x02
+export const MODE_GYROONLY = 0x03
+export const MODE_ACCMAG = 0x04
+export const MODE_ACCGYRO = 0x05
+export const MODE_MAGGYRO = 0x06
+export const MODE_AMG = 0x07
+export const MODE_IMU = 0x08
+export const MODE_COMPASS = 0x09
+export const MODE_M4G = 0x0A
+export const MODE_NDOF_FMC_OFF = 0x0B
+export const MODE_NDOF = 0x0C
+
+export struct BNO055 {
+    dev = nil
+    mode = 0
+    accelLsb = 100.0        // LSB per m/s^2 (1.0 per mg with setUnits)
+    gyroLsb = 16.0          // LSB per degree/s (900 per rad/s)
+    eulerLsb = 16.0         // LSB per degree (900 per rad)
+    tempLsb = 1.0           // LSB per °C (2 per °F)
+
+    new(bus, addr: int = 0x28) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the chip id, resets the sensor and enters `mode`.
+    begin(mode: int = 0x0C) {
+        const id = this.dev.readU8(REG_CHIP_ID)?
+        if id != 0xA0 { return nil, error("bno055: unexpected chip id 0x" + bytes([id]).hex()) }
+        this.dev.writeU8(REG_OPR_MODE, MODE_CONFIG)?
+        delayMs(30)
+        this.dev.writeU8(REG_SYS_TRIGGER, 0x20)?       // RST_SYS
+        delayMs(650)                                   // power-on-reset time
+        let tries = 0
+        while true {
+            const [again, err] = this.dev.readU8(REG_CHIP_ID)
+            if err == nil && again == 0xA0 { break }
+            tries += 1
+            if tries > 50 { return nil, error("bno055: no answer after reset") }
+            delayMs(10)
+        }
+        this.dev.writeU8(REG_PWR_MODE, 0x00)?          // normal power
+        delayMs(10)
+        this.dev.writeU8(REG_PAGE_ID, 0x00)?
+        this.dev.writeU8(REG_SYS_TRIGGER, 0x00)?
+        delayMs(10)
+        this.accelLsb = 100.0
+        this.gyroLsb = 16.0
+        this.eulerLsb = 16.0
+        this.tempLsb = 1.0
+        this.setMode(mode)?
+        return id, nil
+    }
+
+    // Switches the operation mode (19 ms to enter CONFIG, 7 ms to leave it).
+    setMode(mode: int) {
+        if mode < 0 || mode > 0x0C { return nil, error("bno055: invalid operation mode") }
+        this.dev.writeU8(REG_OPR_MODE, mode)?
+        this.mode = mode
+        delayMs(30)
+        return nil
+    }
+
+    // Runs `fn` in CONFIG mode and restores the previous mode.
+    inConfig(work) {
+        const prev = this.mode
+        this.setMode(MODE_CONFIG)?
+        const [out, err] = work()
+        this.setMode(prev)?
+        if err != nil { return nil, err }
+        return out, nil
+    }
+
+    // Output units; each option defaults to the reset value:
+    // accelMg (m/s^2 -> mg), gyroRad (dps -> rad/s), eulerRad (deg -> rad),
+    // fahrenheit (°C -> °F).
+    setUnits(accelMg: bool = false, gyroRad: bool = false, eulerRad: bool = false, fahrenheit: bool = false) {
+        let sel = 0
+        if accelMg { sel += 0x01 }
+        if gyroRad { sel += 0x02 }
+        if eulerRad { sel += 0x04 }
+        if fahrenheit { sel += 0x10 }
+        const dev = this.dev
+        this.inConfig(() => dev.writeU8(REG_UNIT_SEL, sel))?
+        this.accelLsb = 100.0
+        if accelMg { this.accelLsb = 1.0 }
+        this.gyroLsb = 16.0
+        if gyroRad { this.gyroLsb = 900.0 }
+        this.eulerLsb = 16.0
+        if eulerRad { this.eulerLsb = 900.0 }
+        this.tempLsb = 1.0
+        if fahrenheit { this.tempLsb = 2.0 }
+        return sel, nil
+    }
+
+    // Uses the external 32.768 kHz crystal (as on the Adafruit breakout).
+    setExternalCrystal(on: bool) {
+        let v = 0x00
+        if on { v = 0x80 }
+        const dev = this.dev
+        this.inConfig(() => dev.writeU8(REG_SYS_TRIGGER, v))?
+        return nil
+    }
+
+    // Three little-endian signed words at `reg`, divided by `lsb`.
+    vector(reg: int, lsb: float) {
+        const b = this.dev.readReg(reg, 6)?
+        return { x: b.readI16(0) / lsb, y: b.readI16(2) / lsb, z: b.readI16(4) / lsb }, nil
+    }
+
+    // Acceleration including gravity (m/s^2, or mg).
+    accel() { return this.vector(REG_ACC_DATA, this.accelLsb) }
+
+    // Magnetic field in microtesla.
+    mag() { return this.vector(REG_MAG_DATA, 16.0) }
+
+    // Angular rate (degrees/s, or rad/s).
+    gyro() { return this.vector(REG_GYR_DATA, this.gyroLsb) }
+
+    // Acceleration without gravity (fusion modes).
+    linearAccel() { return this.vector(REG_LIA_DATA, this.accelLsb) }
+
+    // The gravity vector (fusion modes).
+    gravity() { return this.vector(REG_GRV_DATA, this.accelLsb) }
+
+    // { heading, roll, pitch } (degrees, or radians).
+    euler() {
+        const b = this.dev.readReg(REG_EUL_DATA, 6)?
+        const k = this.eulerLsb
+        return { heading: b.readI16(0) / k, roll: b.readI16(2) / k, pitch: b.readI16(4) / k }, nil
+    }
+
+    // Unit quaternion { w, x, y, z } (1 = 2^14 LSB).
+    quaternion() {
+        const b = this.dev.readReg(REG_QUA_DATA, 8)?
+        const k = 16384.0
+        return { w: b.readI16(0) / k, x: b.readI16(2) / k, y: b.readI16(4) / k, z: b.readI16(6) / k }, nil
+    }
+
+    // Chip temperature.
+    temperature() {
+        const t = this.dev.readI8(REG_TEMP)?
+        return t / this.tempLsb, nil
+    }
+
+    // Calibration levels, 0 (not calibrated) to 3 (fully): { sys, gyro, accel, mag }.
+    calibration() {
+        const s = this.dev.readU8(REG_CALIB_STAT)?
+        return { sys: field(s, 6, 2), gyro: field(s, 4, 2), accel: field(s, 2, 2), mag: field(s, 0, 2) }, nil
+    }
+
+    isCalibrated() {
+        const c = this.calibration()?
+        return c.sys == 3 && c.gyro == 3 && c.accel == 3 && c.mag == 3, nil
+    }
+
+    // { status, selfTest, error }: SYS_STATUS (5 = fusion running), the
+    // self-test bits (0x0F = all passed) and SYS_ERR (0 = none).
+    status() {
+        const st = this.dev.readU8(REG_SYS_STATUS)?
+        const test = this.dev.readU8(REG_ST_RESULT)?
+        const err = this.dev.readU8(REG_SYS_ERR)?
+        return { status: st, selfTest: test, error: err }, nil
+    }
+
+    // The 22 calibration bytes (sensor offsets and radii), to store and
+    // restore later with `setOffsets`.
+    getOffsets() {
+        const dev = this.dev
+        return this.inConfig(() => dev.readReg(REG_OFFSETS, 22))
+    }
+
+    setOffsets(data) {
+        const b = toBytes(data)
+        if len(b) != 22 { return nil, error("bno055: the calibration profile is 22 bytes") }
+        const dev = this.dev
+        this.inConfig(() => dev.writeReg(REG_OFFSETS, b))?
+        return nil
+    }
+}

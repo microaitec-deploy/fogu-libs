@@ -1,0 +1,205 @@
+// robotics/motion/odometry — dead reckoning: 2D poses, differential-drive
+// odometry from encoder ticks (exact arc integration), mecanum odometry and
+// a pure-pursuit path follower.
+//
+//   import { DifferentialOdometry } from "robotics/motion/odometry"
+//   let odo = new DifferentialOdometry(1440, 0.0325, 0.14)   // ticks/rev, wheel radius, track
+//   odo.update(leftTicks, rightTicks)                           // absolute encoder counts
+//   print(odo.pose.x, odo.pose.y, odo.pose.theta)
+
+import math from "fogu:math"
+import { sin, cos, atan2, PI } from "../math/trig.fg"
+
+// Angle wrapped to (-pi, pi].
+export fn wrapAngle(a): float {
+    let r = float(a) - math.floor((float(a) + PI) / (2.0 * PI)) * 2.0 * PI
+    if r <= -PI { r += 2.0 * PI }
+    return r
+}
+
+// A position and heading in the plane (metres, radians).
+export struct Pose {
+    x = 0.0
+    y = 0.0
+    theta = 0.0
+
+    new(x = 0.0, y = 0.0, theta = 0.0) {
+        this.x = float(x)
+        this.y = float(y)
+        this.theta = float(theta)
+    }
+
+    // This pose followed by `other` expressed in this pose's frame.
+    compose(other): Pose {
+        const c = cos(this.theta)
+        const s = sin(this.theta)
+        return new Pose(
+            this.x + c * other.x - s * other.y, this.y + s * other.x + c * other.y,
+            wrapAngle(this.theta + other.theta)
+        )
+    }
+
+    // The pose that undoes this one: p.compose(p.inverse()) is the origin.
+    inverse(): Pose {
+        const c = cos(this.theta)
+        const s = sin(this.theta)
+        return new Pose(-c * this.x - s * this.y, s * this.x - c * this.y, wrapAngle(-this.theta))
+    }
+
+    // `other` (world frame) seen from this pose.
+    relative(other): Pose { return this.inverse().compose(other) }
+
+    // A point of this pose's frame -> world coordinates [x, y].
+    transform(px, py): list {
+        const c = cos(this.theta)
+        const s = sin(this.theta)
+        return [this.x + c * px - s * py, this.y + s * px + c * py]
+    }
+
+    // A world point -> coordinates [x, y] in this pose's frame.
+    toLocal(wx, wy): list {
+        const c = cos(this.theta)
+        const s = sin(this.theta)
+        const dx = float(wx) - this.x
+        const dy = float(wy) - this.y
+        return [c * dx + s * dy, -s * dx + c * dy]
+    }
+
+    distanceTo(other): float {
+        const dx = other.x - this.x
+        const dy = other.y - this.y
+        return math.sqrt(dx * dx + dy * dy)
+    }
+
+    // Bearing of a world point relative to the heading, in (-pi, pi].
+    bearingTo(wx, wy): float { return wrapAngle(atan2(float(wy) - this.y, float(wx) - this.x) - this.theta) }
+
+    // Moves along a constant-curvature arc: body displacement (dx forward,
+    // dy left, dtheta) integrated exactly (the SE(2) exponential map).
+    exp(dx, dy, dtheta): Pose {
+        const dt = float(dtheta)
+        let a = 1.0               // sin(dt) / dt
+        let b = 0.0               // (1 - cos(dt)) / dt
+        if dt > 1.0e-9 || dt < -1.0e-9 {
+            a = sin(dt) / dt
+            b = (1.0 - cos(dt)) / dt
+        } else {
+            a = 1.0 - dt * dt / 6.0
+            b = dt / 2.0
+        }
+        return this.compose(new Pose(a * dx - b * dy, b * dx + a * dy, dt))
+    }
+}
+
+// Odometry of a differential-drive robot from wheel encoders.
+export struct DifferentialOdometry {
+    pose = nil
+    metersPerTick = 0.0
+    track = 0.0
+    lastLeft = nil
+    lastRight = nil
+    distance = 0.0            // path length travelled by the centre
+    v = 0.0                   // last linear speed (when dt is given)
+    w = 0.0                   // last angular speed
+
+    new(ticksPerRev, wheelRadius, track) {
+        this.pose = new Pose()
+        this.metersPerTick = 2.0 * PI * float(wheelRadius) / float(ticksPerRev)
+        this.track = float(track)
+    }
+
+    // Feeds the absolute encoder counts; the first call only sets the
+    // reference. `dt` (seconds) also updates the speeds `v` and `w`.
+    update(leftTicks: int, rightTicks: int, dt = nil): Pose {
+        if this.lastLeft == nil {
+            this.lastLeft = leftTicks
+            this.lastRight = rightTicks
+            return this.pose
+        }
+        const dl = (leftTicks - this.lastLeft) * this.metersPerTick
+        const dr = (rightTicks - this.lastRight) * this.metersPerTick
+        this.lastLeft = leftTicks
+        this.lastRight = rightTicks
+        return this.advance(dl, dr, dt)
+    }
+
+    // Feeds wheel travel in metres since the last call.
+    advance(dl, dr, dt = nil): Pose {
+        const d = (float(dl) + dr) / 2.0
+        const dtheta = (float(dr) - dl) / this.track
+        this.pose = this.pose.exp(d, 0.0, dtheta)
+        if d < 0.0 {
+            this.distance -= d
+        } else {
+            this.distance += d
+        }
+        if dt != nil && dt > 0 {
+            this.v = d / dt
+            this.w = dtheta / dt
+        }
+        return this.pose
+    }
+
+    reset(x = 0.0, y = 0.0, theta = 0.0) {
+        this.pose = new Pose(x, y, theta)
+        this.distance = 0.0
+    }
+}
+
+// Odometry of a four-wheel mecanum base ("X" rollers) from the distance
+// each wheel travelled since the last call.
+export struct MecanumOdometry {
+    pose = nil
+    k = 0.0
+
+    new(wheelbase, track) {
+        this.pose = new Pose()
+        this.k = (float(wheelbase) + float(track)) / 2.0
+    }
+
+    advance(fl, fr, rl, rr): Pose {
+        const dx = (float(fl) + fr + rl + rr) / 4.0
+        const dy = (-float(fl) + fr + rl - rr) / 4.0
+        const dtheta = (-float(fl) + fr - rl + rr) / (4.0 * this.k)
+        this.pose = this.pose.exp(dx, dy, dtheta)
+        return this.pose
+    }
+}
+
+// Pure pursuit: the point of the polyline `path` ([[x, y], …]) one
+// `lookahead` away from the robot (the furthest such intersection; the end of
+// the path when it is closer than that) and the arc curvature that reaches it
+// (1/m, positive = turn left). ω = v · curvature.
+export fn purePursuit(pose, path: list, lookahead): map {
+    const L = float(lookahead)
+    let target = nil
+    for i in 0..len(path) - 1 {
+        const ax = float(path[i][0]) - pose.x
+        const ay = float(path[i][1]) - pose.y
+        const dx = float(path[i + 1][0]) - path[i][0]
+        const dy = float(path[i + 1][1]) - path[i][1]
+        const a = dx * dx + dy * dy
+        if a == 0.0 { continue }
+        const b = 2.0 * (ax * dx + ay * dy)
+        const c = ax * ax + ay * ay - L * L
+        const disc = b * b - 4.0 * a * c
+        if disc < 0.0 { continue }
+        const root = math.sqrt(disc)
+        const t1 = (-b - root) / (2.0 * a)
+        const t2 = (-b + root) / (2.0 * a)
+        if t2 >= 0.0 && t2 <= 1.0 {
+            target = [path[i][0] + t2 * dx, path[i][1] + t2 * dy]
+        } else if t1 >= 0.0 && t1 <= 1.0 {
+            target = [path[i][0] + t1 * dx, path[i][1] + t1 * dy]
+        }
+    }
+    const last = path[len(path) - 1]
+    const ex = float(last[0]) - pose.x
+    const ey = float(last[1]) - pose.y
+    if target == nil || ex * ex + ey * ey <= L * L { target = [float(last[0]), float(last[1])] }
+    const local = pose.toLocal(target[0], target[1])
+    const d2 = local[0] * local[0] + local[1] * local[1]
+    let curvature = 0.0
+    if d2 > 0.0 { curvature = 2.0 * local[1] / d2 }
+    return { target: target, curvature: curvature, distance: math.sqrt(d2) }
+}

@@ -1,0 +1,400 @@
+// _objects.fg — the wrapper structs (NdArray, DataFrame, Model, Scaler), the
+// JSON encoding of arguments && the decoding of results. Every method sends
+// one request to the native library (see _native.fg) && wraps the answer.
+
+import json from "fogu:json"
+import csv from "fogu:csv"
+import plot from "fogu:plot"
+import native from "./_native.fg"
+
+const INF = float("inf")
+
+// ---------- encoding (Fogu value → JSON text) ----------
+
+// Floats keep their type ("2.0"); NaN && ±inf travel as {"$f": …}.
+fn encFloat(x) {
+    if x != x {
+        return "{\"$f\":\"nan\"}"
+    }
+    if x == INF {
+        return "{\"$f\":\"inf\"}"
+    }
+    if x == -INF {
+        return "{\"$f\":\"-inf\"}"
+    }
+    return str(x)
+}
+
+fn isObj(x) {
+    return typeof(x) == "struct"
+}
+
+// `precise`: walk every value (keeps 2.0 a float, needed for table cells);
+// otherwise plain data goes through json.stringify at native speed (arrays, ML).
+fn enc(v, precise) {
+    const t = typeof(v)
+    if t == "struct" {
+        return `{"$h":${v._h}}`
+    }
+    if t == "float" && precise {
+        return encFloat(v)
+    }
+    if t == "list" {
+        if precise || v.any(isObj) {
+            return "[" + v.map((x) => enc(x, precise)).join(",") + "]"
+        }
+        return json.stringify(v)
+    }
+    if t == "map" {
+        if precise || v.values().any(isObj) {
+            let parts = []
+            for k, x in v {
+                parts.push(json.stringify(k) + ":" + enc(x, precise))
+            }
+            return "{" + parts.join(",") + "}"
+        }
+        return json.stringify(v)
+    }
+    return json.stringify(v)
+}
+
+// ---------- decoding (JSON → Fogu value) ----------
+
+fn restore(v) {
+    const t = typeof(v)
+    if t == "list" {
+        return v.map(restore)
+    }
+    if t == "map" {
+        if len(v) == 1 && v.has("$f") {
+            return match v["$f"] {
+                "nan" => INF - INF
+                "inf" => INF
+                _ => -INF
+            }
+        }
+        let out = {}
+        for k, x in v {
+            out[k] = restore(x)
+        }
+        return out
+    }
+    return v
+}
+
+fn wrap(v) {
+    if typeof(v) != "map" || !v.has("$h") {
+        return v
+    }
+    return match v["$t"] {
+        "array" => new NdArray(v)
+        "frame" => new DataFrame(v)
+        "model" => new Model(v)
+        "scaler" => new Scaler(v)
+        _ => v
+    }
+}
+
+// invoke(op, args, precise) → value · error — one native operation.
+// Operational failures come back as `error` values; programming errors
+// (wrong argument types, bad shapes…) stop the program, as in the old modules.
+export fn invoke(op, args, precise = false) {
+    // each argument on its own: a list of arrays (np.concat) is found at its first level
+    const encoded = args.map((x) => enc(x, precise)).join(",")
+    const text = native.request(`{"op":"${op}","args":[${encoded}]}`)
+    let r = json.parse(text)
+    if r.has("s") {
+        r = restore(r)
+    }
+    if r.has("err") {
+        return nil, error(r.err)
+    }
+    if r.has("fatal") {
+        panic(r.fatal)
+    }
+    return wrap(r.ok)
+}
+
+// ---------- NdArray ----------
+
+// An n-dimensional float64 array. `shape ndim size` are fields; `T()` is the
+// transpose (the old `a.T` field). Native memory: call `free()` when done.
+struct NdArray {
+    _h = 0
+    shape = nil
+    ndim = 0
+    size = 0
+    new(m) {
+        this._h = m["$h"]
+        this.shape = m.shape
+        this.ndim = m.ndim
+        this.size = m.size
+    }
+    fn _m(name, xs) {
+        return invoke("array." + name, [this].concat(xs), false)
+    }
+    fn toList(...xs) { return this._m("toList", xs) }
+    fn toString(...xs) { return this._m("toString", xs) }
+    fn copy(...xs) { return this._m("copy", xs) }
+    fn reshape(...xs) { return this._m("reshape", xs) }
+    fn flatten(...xs) { return this._m("flatten", xs) }
+    fn transpose(...xs) { return this._m("transpose", xs) }
+    fn T(...xs) { return this._m("T", xs) }
+    fn get(...xs) { return this._m("get", xs) }
+    fn set(...xs) { return this._m("set", xs) }
+    fn row(...xs) { return this._m("row", xs) }
+    fn col(...xs) { return this._m("col", xs) }
+    fn slice(...xs) { return this._m("slice", xs) }
+    fn add(...xs) { return this._m("add", xs) }
+    fn sub(...xs) { return this._m("sub", xs) }
+    fn mul(...xs) { return this._m("mul", xs) }
+    fn div(...xs) { return this._m("div", xs) }
+    fn pow(...xs) { return this._m("pow", xs) }
+    fn mod(...xs) { return this._m("mod", xs) }
+    fn maximum(...xs) { return this._m("maximum", xs) }
+    fn minimum(...xs) { return this._m("minimum", xs) }
+    fn gt(...xs) { return this._m("gt", xs) }
+    fn ge(...xs) { return this._m("ge", xs) }
+    fn lt(...xs) { return this._m("lt", xs) }
+    fn le(...xs) { return this._m("le", xs) }
+    fn eq(...xs) { return this._m("eq", xs) }
+    fn ne(...xs) { return this._m("ne", xs) }
+    fn dot(...xs) { return this._m("dot", xs) }
+    fn matmul(...xs) { return this._m("matmul", xs) }
+    fn sum(...xs) { return this._m("sum", xs) }
+    fn prod(...xs) { return this._m("prod", xs) }
+    fn mean(...xs) { return this._m("mean", xs) }
+    fn min(...xs) { return this._m("min", xs) }
+    fn max(...xs) { return this._m("max", xs) }
+    fn var(...xs) { return this._m("var", xs) }
+    fn std(...xs) { return this._m("std", xs) }
+    fn argmin(...xs) { return this._m("argmin", xs) }
+    fn argmax(...xs) { return this._m("argmax", xs) }
+    fn cumsum(...xs) { return this._m("cumsum", xs) }
+    fn sqrt(...xs) { return this._m("sqrt", xs) }
+    fn exp(...xs) { return this._m("exp", xs) }
+    fn log(...xs) { return this._m("log", xs) }
+    fn abs(...xs) { return this._m("abs", xs) }
+    fn sin(...xs) { return this._m("sin", xs) }
+    fn cos(...xs) { return this._m("cos", xs) }
+    fn tanh(...xs) { return this._m("tanh", xs) }
+    fn floor(...xs) { return this._m("floor", xs) }
+    fn ceil(...xs) { return this._m("ceil", xs) }
+    fn neg(...xs) { return this._m("neg", xs) }
+    fn sigmoid(...xs) { return this._m("sigmoid", xs) }
+    fn round(...xs) { return this._m("round", xs) }
+    fn clip(...xs) { return this._m("clip", xs) }
+    fn sort(...xs) { return this._m("sort", xs) }
+    fn unique(...xs) { return this._m("unique", xs) }
+    fn inv(...xs) { return this._m("inv", xs) }
+    fn det(...xs) { return this._m("det", xs) }
+    fn norm(...xs) { return this._m("norm", xs) }
+    fn handle() { return this._h }
+    fn free() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn close() { return this.free() }
+}
+
+// ---------- DataFrame ----------
+
+fn namesArg(v) {
+    if typeof(v) == "list" {
+        return v.map((x) => str(x))
+    }
+    if typeof(v) == "str" {
+        return [v]
+    }
+    return []
+}
+
+// A table with named columns (immutable: every operation returns a new frame).
+// `shape columns rows length` are fields. Native memory: call `free()` when done.
+struct DataFrame {
+    _h = 0
+    shape = nil
+    columns = nil
+    rows = 0
+    length = 0
+    new(m) {
+        this._h = m["$h"]
+        this.columns = m.columns
+        this.rows = m.rows
+        this.length = m.rows
+        this.shape = [m.rows, len(m.columns)]
+    }
+    fn _m(name, xs) {
+        return invoke("frame." + name, [this].concat(xs), true)
+    }
+    fn head(...xs) { return this._m("head", xs) }
+    fn tail(...xs) { return this._m("tail", xs) }
+    fn slice(...xs) { return this._m("slice", xs) }
+    fn row(...xs) { return this._m("row", xs) }
+    fn toRows(...xs) { return this._m("toRows", xs) }
+    fn toMap(...xs) { return this._m("toMap", xs) }
+    fn toString(...xs) { return this._m("toString", xs) }
+    fn col(...xs) { return this._m("col", xs) }
+    fn array(...xs) { return this._m("array", xs) }
+    // the old `select` (a keyword in Fogu: it cannot name a method)
+    fn selectColumns(...xs) { return this._m("select", xs) }
+    fn drop(...xs) { return this._m("drop", xs) }
+    fn rename(...xs) { return this._m("rename", xs) }
+    fn filter(...xs) { return this._m("filter", xs) }
+    fn where(...xs) { return this._m("where", xs) }
+    fn withColumn(...xs) { return this._m("withColumn", xs) }
+    fn assign(...xs) { return this._m("assign", xs) }
+    fn sort(...xs) { return this._m("sort", xs) }
+    fn groupBy(...xs) { return this._m("groupBy", xs) }
+    fn join(...xs) { return this._m("join", xs) }
+    fn concat(...xs) { return this._m("concat", xs) }
+    fn unique(...xs) { return this._m("unique", xs) }
+    fn dropNil(...xs) { return this._m("dropNil", xs) }
+    fn dropNa(...xs) { return this._m("dropNa", xs) }
+    fn fillNil(...xs) { return this._m("fillNil", xs) }
+    fn fillNa(...xs) { return this._m("fillNa", xs) }
+    fn sum(...xs) { return this._m("sum", xs) }
+    fn mean(...xs) { return this._m("mean", xs) }
+    fn min(...xs) { return this._m("min", xs) }
+    fn max(...xs) { return this._m("max", xs) }
+    fn count(...xs) { return this._m("count", xs) }
+    fn median(...xs) { return this._m("median", xs) }
+    fn std(...xs) { return this._m("std", xs) }
+    fn var(...xs) { return this._m("var", xs) }
+    fn nunique(...xs) { return this._m("nunique", xs) }
+    fn valueCounts(...xs) { return this._m("valueCounts", xs) }
+    fn describe(...xs) { return this._m("describe", xs) }
+    fn sql(...xs) { return this._m("sql", xs) }
+    // toCsv(path?) → str · nil — written by fogu:csv, as before
+    fn toCsv(...xs) {
+        const text = csv.stringify(this.toRows(), { columns: this.columns })
+        if len(xs) > 0 && typeof(xs[0]) == "str" {
+            return invoke("df.writeText", [xs[0], text, "toCsv"])
+        }
+        return text
+    }
+    // toJson(path?) → str · nil
+    fn toJson(...xs) {
+        const text = json.stringify(this.toRows())
+        if len(xs) > 0 && typeof(xs[0]) == "str" {
+            return invoke("df.writeText", [xs[0], text, "toJson"])
+        }
+        return text
+    }
+    // plot(kind, x, y | [ys], figureOptions) → fogu:plot Figure (one series per y column)
+    fn plot(kind, ...rest) {
+        let o = {}
+        for v in [kind].concat(rest) {
+            if typeof(v) == "map" {
+                o = v
+                break
+            }
+        }
+        if typeof(kind) != "str" {
+            panic(`plot: argument 1 must be str, got '${typeof(kind)}'`)
+        }
+        if len(rest) == 0 || typeof(rest[0]) != "str" {
+            panic("plot: argument 2 must be str")
+        }
+        const fig = plot.figure(o)
+        const xc = rest[0]
+        if kind == "hist" {
+            fig.hist(this.col(xc), o)
+            return fig
+        }
+        if kind == "pie" {
+            if len(rest) < 2 || rest[1] == nil {
+                panic("plot(\"pie\", labels, values)")
+            }
+            fig.pie(this.col(xc), this.col(str(rest[1])), o)
+            return fig
+        }
+        const xs = this.col(xc)
+        let ys = []
+        if len(rest) > 1 {
+            ys = namesArg(rest[1])
+        }
+        if len(ys) == 0 {
+            panic("plot(kind, x, y | [ys], options)")
+        }
+        for y in ys {
+            const col = this.col(y)
+            const so = { label: y }
+            match kind {
+                "line" => fig.line(xs, col, so)
+                "scatter" => fig.scatter(xs, col, so)
+                "area" => fig.area(xs, col, so)
+                "bar" => fig.bar(xs, col, so)
+                _ => panic(`method '${kind}' does not exist on Figure`)
+            }
+        }
+        fig.xlabel(xc)
+        return fig
+    }
+    fn handle() { return this._h }
+    fn free() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn close() { return this.free() }
+}
+
+// ---------- Model && Scaler ----------
+
+// A trained model. `kind features classes` are fields.
+struct Model {
+    _h = 0
+    kind = ""
+    features = 0
+    classes = nil
+    new(m) {
+        this._h = m["$h"]
+        this.kind = m.kind
+        this.features = m.features
+        this.classes = m.classes
+    }
+    fn _m(name, xs) {
+        return invoke("model." + name, [this].concat(xs), false)
+    }
+    fn predict(...xs) { return this._m("predict", xs) }
+    fn score(...xs) { return this._m("score", xs) }
+    fn save(...xs) { return this._m("save", xs) }
+    fn toString(...xs) { return this._m("toString", xs) }
+    fn handle() { return this._h }
+    fn free() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn close() { return this.free() }
+}
+
+// Feature scaling fit on X. `mean std min max` are fields.
+struct Scaler {
+    _h = 0
+    mean = nil
+    std = nil
+    min = nil
+    max = nil
+    new(m) {
+        this._h = m["$h"]
+        this.mean = m.mean
+        this.std = m.std
+        this.min = m.min
+        this.max = m.max
+    }
+    fn _m(name, xs) {
+        return invoke("scaler." + name, [this].concat(xs), false)
+    }
+    fn transform(...xs) { return this._m("transform", xs) }
+    fn inverse(...xs) { return this._m("inverse", xs) }
+    fn handle() { return this._h }
+    fn free() {
+        native.release(this._h)
+        this._h = 0
+        return nil
+    }
+    fn close() { return this.free() }
+}

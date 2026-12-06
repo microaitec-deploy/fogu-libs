@@ -1,0 +1,70 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { DS1307 } from "../storage/ds1307.fg"
+
+fn setup() {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x68, new RegisterDevice(64))
+    return new DS1307(bus), chip
+}
+
+test("clock halt bit", (): error => {
+    const [rtc, chip] = setup()
+    chip.set(0x00, 0x80)                                   // power-on: CH set
+    expect(rtc.isRunning()?).toBe(false)
+    rtc.set({ year: 2026, month: 11, day: 16, hour: 12, minute: 34, second: 56 })?
+    // Monday -> 2 with 1 = Sunday
+    expect(chip.regs.slice(0, 7)).toEqual([0x56, 0x34, 0x12, 0x02, 0x16, 0x11, 0x26])
+    expect(rtc.isRunning()?).toBe(true)
+    rtc.halt(true)?
+    expect(chip.get(0)).toBe(0xD6)
+    // the seconds are still read correctly with CH set
+    expect((rtc.now()?).second).toBe(56)
+    rtc.halt(false)?
+    expect(chip.get(0)).toBe(0x56)
+    return nil
+})
+
+test("now, unix time, 12-hour mode", (): error => {
+    const [rtc, chip] = setup()
+    chip.set(0x00, [0x30, 0x31, 0x23, 0x06, 0x13, 0x02, 0x09])
+    expect(rtc.now()?).toEqual({ year: 2009, month: 2, day: 13, hour: 23, minute: 31, second: 30, weekday: 5 })
+    expect(rtc.unix()?).toBe(1234567890)
+    chip.set(0x02, 0x40 + 0x20 + 0x11)                     // 11 PM
+    expect((rtc.now()?).hour).toBe(23)
+    rtc.setUnix(946684800)?                                // 2000-01-01, a Saturday
+    expect(chip.regs.slice(0, 7)).toEqual([0, 0, 0, 7, 1, 1, 0])
+    const [_, err] = rtc.set({ year: 2100, month: 1, day: 1 })
+    expect(err).toBeError()
+    return nil
+})
+
+test("battery-backed RAM", (): error => {
+    const [rtc, chip] = setup()
+    rtc.writeRam(0, [0xCA, 0xFE])?
+    rtc.writeRam(54, "ok")?
+    expect(chip.get(0x08)).toBe(0xCA)
+    expect(chip.get(0x3F)).toBe(107)
+    expect((rtc.readRam(0, 2)?).hex()).toBe("cafe")
+    expect((rtc.readRam(54, 2)?).text()).toBe("ok")
+    const [_, e1] = rtc.writeRam(55, [1, 2])
+    expect(e1).toBeError()
+    const [_2, e2] = rtc.readRam(50, 7)
+    expect(e2).toBeError()
+    return nil
+})
+
+test("square wave control register", (): error => {
+    const [rtc, chip] = setup()
+    rtc.squareWave(1)?
+    expect(chip.get(7)).toBe(0x10)
+    rtc.squareWave(32768)?
+    expect(chip.get(7)).toBe(0x13)
+    rtc.squareWave(0)?
+    expect(chip.get(7)).toBe(0x00)
+    rtc.squareWave(0, 1)?
+    expect(chip.get(7)).toBe(0x80)
+    const [_, err] = rtc.squareWave(2)
+    expect(err).toBeError()
+    return nil
+})

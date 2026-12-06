@@ -1,0 +1,31 @@
+// Driver test: MAX7219 on simulated chips (max7219.json) that keep their
+// shift registers and registers and draw what the LEDs show: one module of
+// 8 seven-segment digits on PB2, a chain of two 8x8 matrices on PB1. The chip
+// is write-only, so there is no "absent" case: nothing can tell.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import max7219 from "mcu/drivers/max7219"
+
+const seg = mcu.spi({ cs: "PB2" })
+print("bad count", max7219.begin(seg, 0), max7219.begin(seg, 5))
+print("begin", max7219.begin(seg, 1), max7219.modules())
+print("number", max7219.number(0, -1234), max7219.shown(0, 0), max7219.shown(0, 4))
+print("digit", max7219.digit(0, 7, 0xA, true), max7219.shown(0, 7))
+// digit 6 in the chip's Code B font: H
+print("code B", max7219.decode(0, 0x40), max7219.codeB(0, 6, max7219.CODE_H, false))
+print("settings", max7219.intensity(0, 3), max7219.test(0, true), max7219.test(0, false), max7219.power(0, false), max7219.power(0, true))
+print("pattern", max7219.pattern(8), max7219.pattern(0xF), max7219.pattern(16))
+// out of range: nothing is sent
+print("refused", max7219.number(0, 100000000), max7219.number(0, -10000000), max7219.number(1, 5), max7219.digit(0, 8, 1, false), max7219.digit(0, 0, 16, false), max7219.codeB(0, 0, 16, false))
+print("refused", max7219.intensity(0, 16), max7219.scanLimit(0, 0), max7219.scanLimit(0, 9), max7219.decode(0, 256), max7219.segments(0, 0, 256), max7219.write(1, 1, 1), max7219.power(-1, true), max7219.shown(0, 8))
+
+const mat = mcu.spi({ cs: "PB1" })
+print("matrix", max7219.begin(mat, 2), max7219.modules())
+print("rows", max7219.row(0, 0, 0b10000001), max7219.row(1, 2, 0xFF))
+print("pixels", max7219.pixel(0, 3, 4, true), max7219.pixel(1, 0, 0, true), max7219.pixel(1, 7, 7, true), max7219.pixel(1, 7, 7, false), max7219.pixel(1, 1, 7, true))
+print("shown", max7219.shown(0, 4), max7219.shown(1, 7), max7219.shown(1, 0))
+// only rows 0..3 of the second module are scanned
+print("second", max7219.scanLimit(1, 4), max7219.intensity(1, 15))
+print("refused", max7219.pixel(0, 8, 0, true), max7219.pixel(0, 0, 8, true), max7219.pixel(2, 0, 0, true), max7219.row(0, 8, 1), max7219.clear(2))
+print("done")

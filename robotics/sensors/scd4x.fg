@@ -1,0 +1,170 @@
+// robotics/sensors/scd4x — Sensirion SCD40 / SCD41 photoacoustic CO2,
+// temperature and humidity sensor, I2C address 0x62.
+//
+//   import { SCD4x } from "robotics/sensors/scd4x"
+//   let s = new SCD4x(bus)
+//   s.begin()?                              // stops, then starts periodic measurement (5 s)
+//   if s.dataReady()? {
+//       const m = s.read()?                 // { co2 (ppm), temperature (C), humidity (% RH) }
+//   }
+//   s.stop()?                               // needed before any configuration command
+
+import { I2CDevice } from "../core/bus.fg"
+import { crc8Sensirion } from "../math/crc.fg"
+import { round } from "../math/util.fg"
+
+export const CMD_START_PERIODIC = 0x21B1
+export const CMD_START_LOW_POWER = 0x21AC
+export const CMD_READ = 0xEC05
+export const CMD_STOP = 0x3F86
+export const CMD_SET_TEMP_OFFSET = 0x241D
+export const CMD_GET_TEMP_OFFSET = 0x2318
+export const CMD_SET_ALTITUDE = 0x2427
+export const CMD_GET_ALTITUDE = 0x2322
+export const CMD_SET_PRESSURE = 0xE000
+export const CMD_FORCED_RECAL = 0x362F
+export const CMD_SET_ASC = 0x2416
+export const CMD_GET_ASC = 0x2313
+export const CMD_DATA_READY = 0xE4B8
+export const CMD_PERSIST = 0x3615
+export const CMD_SERIAL = 0x3682
+export const CMD_SELF_TEST = 0x3639
+export const CMD_FACTORY_RESET = 0x3632
+export const CMD_REINIT = 0x3646
+export const CMD_SINGLE_SHOT = 0x219D
+
+// Datasheet §3.5.2 conversions of the raw words.
+export fn convertTemperature(raw: int): float { return -45.0 + 175.0 * raw / 65536.0 }
+export fn convertHumidity(raw: int): float { return 100.0 * raw / 65536.0 }
+
+// The bytes of a command followed by CRC-protected argument words.
+export fn frame(cmd: int, words: list = []): list {
+    let out = [cmd / 256, cmd % 256]
+    for w in words {
+        const hi = (w / 256) % 256
+        const lo = w % 256
+        out.push(hi)
+        out.push(lo)
+        out.push(crc8Sensirion([hi, lo]))
+    }
+    return out
+}
+
+export struct SCD4x {
+    dev = nil
+
+    new(bus, addr: int = 0x62) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Sends a command (with argument words) and waits its execution time.
+    send(cmd: int, args: list = [], waitMs: int = 1) {
+        this.dev.write(frame(cmd, args))?
+        this.dev.delay(waitMs)
+        return nil
+    }
+
+    // Sends a command, waits and reads `n` CRC-checked words.
+    query(cmd: int, n: int, waitMs: int = 1, args: list = []) {
+        this.send(cmd, args, waitMs)?
+        const b = this.dev.read(n * 3)?
+        let out = []
+        for i in 0..n {
+            const hi = b[i * 3]
+            const lo = b[i * 3 + 1]
+            if crc8Sensirion([hi, lo]) != b[i * 3 + 2] { return nil, error("scd4x: CRC mismatch") }
+            out.push(hi * 256 + lo)
+        }
+        return out, nil
+    }
+
+    // Stops any running measurement, reads the serial number and starts
+    // periodic measurement. Returns the 48-bit serial number.
+    begin() {
+        this.stop()?
+        const sn = this.serial()?
+        this.start()?
+        return sn, nil
+    }
+
+    // Periodic measurement: a new sample every 5 s (30 s in low power mode).
+    start(lowPower: bool = false) {
+        if lowPower { return this.send(CMD_START_LOW_POWER) }
+        return this.send(CMD_START_PERIODIC)
+    }
+
+    stop() { return this.send(CMD_STOP, [], 500) }
+
+    dataReady() {
+        const w = this.query(CMD_DATA_READY, 1)?
+        return w[0] % 2048 != 0, nil
+    }
+
+    // { co2 (ppm), temperature (C), humidity (% RH) }; the buffer empties on read.
+    read() {
+        const w = this.query(CMD_READ, 3)?
+        return { co2: w[0], temperature: convertTemperature(w[1]), humidity: convertHumidity(w[2]) }, nil
+    }
+
+    // SCD41 only: one on-demand measurement (5 s), then `read`.
+    singleShot() {
+        this.send(CMD_SINGLE_SHOT, [], 5000)?
+        return this.read()
+    }
+
+    serial() {
+        const w = this.query(CMD_SERIAL, 3)?
+        return w[0] * 4294967296 + w[1] * 65536 + w[2], nil
+    }
+
+    // Temperature offset in C (default 4 C); only while stopped.
+    setTemperatureOffset(celsius) {
+        return this.send(CMD_SET_TEMP_OFFSET, [round(float(celsius) * 65536.0 / 175.0)])
+    }
+
+    temperatureOffset() {
+        const w = this.query(CMD_GET_TEMP_OFFSET, 1)?
+        return w[0] * 175.0 / 65536.0, nil
+    }
+
+    // Altitude in metres above sea level; only while stopped.
+    setAltitude(metres: int) { return this.send(CMD_SET_ALTITUDE, [metres]) }
+
+    altitude() {
+        const w = this.query(CMD_GET_ALTITUDE, 1)?
+        return w[0], nil
+    }
+
+    // Ambient pressure in Pa (overrides the altitude; allowed while measuring).
+    setAmbientPressure(pascal: int) { return this.send(CMD_SET_PRESSURE, [pascal / 100]) }
+
+    setAutoCalibration(on: bool) {
+        if on { return this.send(CMD_SET_ASC, [1]) }
+        return this.send(CMD_SET_ASC, [0])
+    }
+
+    autoCalibration() {
+        const w = this.query(CMD_GET_ASC, 1)?
+        return w[0] == 1, nil
+    }
+
+    // Forced recalibration against a reference concentration; returns the
+    // correction applied in ppm. Only while stopped, after 3 minutes of operation.
+    forceRecalibration(ppm: int) {
+        const w = this.query(CMD_FORCED_RECAL, 1, 400, [ppm])?
+        if w[0] == 0xFFFF { return nil, error("scd4x: forced recalibration failed") }
+        return w[0] - 0x8000, nil
+    }
+
+    // Saves offset, altitude and ASC settings to the EEPROM (800 ms).
+    persist() { return this.send(CMD_PERSIST, [], 800) }
+
+    // The built-in self test (10 s): true when no malfunction is found.
+    selfTest() {
+        const w = this.query(CMD_SELF_TEST, 1, 10000)?
+        return w[0] == 0, nil
+    }
+
+    factoryReset() { return this.send(CMD_FACTORY_RESET, [], 1200) }
+    reinit() { return this.send(CMD_REINIT, [], 20) }
+}

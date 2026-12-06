@@ -1,0 +1,18 @@
+// 11. Read the chip's own temperature sensor once a second. mcu.temperature()
+// is in whole °C (the ATmega328P's sensor is uncalibrated: about ±10 °C). The
+// classic ESP32 has no temperature sensor in this runtime, so this example
+// builds for the other boards. For an external signal use the ADC on a pin:
+// mcu.adc("PA0") (STM32), mcu.adc("GP26") (Pico), mcu.adc("A0") (Arduino),
+// mcu.adc("GPIO0") (ESP32-C3), mcu.adc("GPIO36") (ESP32); then .read() for
+// the raw value or .millivolts().
+//
+//   fogu mcu run examples/11-temperature.fg
+
+import mcu from "mcu"
+
+let n = 0
+loop {
+    n += 1
+    print(`${n}: ${mcu.temperature()} °C`)
+    mcu.delay(1s)
+}

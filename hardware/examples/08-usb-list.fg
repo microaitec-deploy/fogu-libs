@@ -1,0 +1,16 @@
+// 08 — List the USB devices on this machine with their vendor/product ids,
+// the first step before opening one for raw transfers (see the README).
+// Runs anywhere; inside WSL or a container the list may be empty.
+import usb from "hardware/usb"
+
+const devices = usb.list()?
+print(`${len(devices)} USB device(s)`)
+for d in devices {
+    print(d.id, d.speed, d.manufacturer ?? "?", "-", d.product ?? "?")
+}
+
+// Open one by vendor/product id; a missing device is an error value.
+const [_dev, err] = usb.open({ vid: 0x2341, pid: 0x0043 })   // an Arduino Uno
+if err != nil {
+    print("Arduino Uno:", err.message)
+}

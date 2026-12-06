@@ -1,0 +1,98 @@
+// robotics/math/util — the small numeric helpers of the Arduino core
+// (map, constrain, min, max, sq…) plus angle wrapping and rounding.
+//
+//   import { mapRange, constrain, wrap180 } from "robotics/math/util"
+//   const duty = constrain(mapRange(adc, 0, 1023, 0, 255), 0, 255)
+
+import math from "fogu:math"
+
+export fn min(a, b) {
+    if a < b { return a }
+    return b
+}
+
+export fn max(a, b) {
+    if a > b { return a }
+    return b
+}
+
+// Arduino `constrain`: x limited to [lo, hi].
+export fn constrain(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+// Arduino `map` with integer arithmetic (truncating, like the original).
+export fn mapRange(x: int, inMin: int, inMax: int, outMin: int, outMax: int): int {
+    return (x - inMin) * (outMax - outMin) / (inMax - inMin) + outMin
+}
+
+// `map` for floats.
+export fn mapFloat(x, inMin, inMax, outMin, outMax): float {
+    return (float(x) - inMin) * (float(outMax) - outMin) / (float(inMax) - inMin) + outMin
+}
+
+// Linear interpolation: a at t = 0, b at t = 1.
+export fn lerp(a, b, t): float { return float(a) + (float(b) - a) * t }
+
+export fn sign(x): int {
+    if x > 0 { return 1 }
+    if x < 0 { return -1 }
+    return 0
+}
+
+export fn sq(x) { return x * x }
+
+// Nearest integer, halves away from zero.
+export fn round(x): int {
+    if x >= 0 { return math.floor(float(x) + 0.5) }
+    return -math.floor(0.5 - float(x))
+}
+
+// `x` rounded to `digits` decimal places.
+export fn roundTo(x, digits: int): float {
+    const p = 10.0 ** digits
+    return round(float(x) * p) / p
+}
+
+// Floating-point remainder with the sign of the divisor (always in [0, m)).
+export fn fmod(x, m): float {
+    const r = float(x) - math.floor(float(x) / m) * m
+    return r
+}
+
+// Angle wrapped to [-180, 180).
+export fn wrap180(deg): float { return fmod(float(deg) + 180.0, 360.0) - 180.0 }
+
+// Angle wrapped to [0, 360).
+export fn wrap360(deg): float { return fmod(deg, 360.0) }
+
+// Angle wrapped to [-pi, pi).
+export fn wrapPi(rad): float {
+    return fmod(float(rad) + 3.141592653589793, 6.283185307179586) - 3.141592653589793
+}
+
+// Zero inside the dead band, shifted towards zero outside it.
+export fn deadband(x, width): float {
+    if x > width { return float(x) - width }
+    if x < -width { return float(x) + width }
+    return 0.0
+}
+
+export fn isNaN(x): bool { return x != x }
+
+// Mean of a list of numbers.
+export fn mean(xs: list): float {
+    let s = 0.0
+    for x in xs { s += x }
+    return s / len(xs)
+}
+
+// Population standard deviation.
+export fn stddev(xs: list): float {
+    const m = mean(xs)
+    let s = 0.0
+    for x in xs { s += (x - m) * (x - m) }
+    return math.sqrt(s / len(xs))
+}

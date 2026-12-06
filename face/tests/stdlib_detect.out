@@ -1,0 +1,23 @@
+28 {height: 52, score: 8.9314, width: 52, x: 200, y: 180} {height: 30, score: 7.2176, width: 30, x: 925, y: 70}
+[{height: 47, score: 10.413, width: 47, x: 725, y: 66}, {height: 46, score: 24.3964, width: 46, x: 977, y: 181}, {height: 46, score: 21.8912, width: 46, x: 474, y: 185}]
+28 true
+9
+[]
+160 160
+{format: png, height: 160, width: 160}
+62 62 #1e0f0a
+44 44
+60
+nil face.detect: fixtures/missing.jpg: No such file or directory (os error 2)
+face: no face found in the image
+face: fixtures/missing.jpg: No such file or directory (os error 2)
+0.363 0.7071 0.0
+{same: true, similarity: 0.9974} {same: false, similarity: 0.0}
+{same: false, similarity: 0.7071}
+0 [] 0.363
+3 [ana, bob]
+{name: ana, similarity: 0.9982} {name: bob, similarity: 0.995} nil
+1 [bob] nil
+3 [ana, bob] {name: ana, similarity: 0.995}
+0.99 nil {name: x, similarity: 1.0}
+faceDb.load: fixtures/missing.json: No such file or directory (os error 2)

@@ -1,0 +1,15 @@
+// 04 — Draw a box and a number on every face (fogu:image does the drawing).
+import face from "face"
+import fs from "fogu:fs"
+import image from "fogu:image"
+
+const img = image.open("data/group.jpg")?
+const faces = face.detect(img)?
+for i, f in faces {
+    img.rect(f.x, f.y, f.width, f.height, { stroke: "#22c55e", width: 3 })
+    img.rect(f.x, f.y - 18, 24, 18, { fill: "#22c55e" })                  // a label tab
+    img.text(str(i + 1), f.x + 4, f.y - 17, { size: 14, color: "white", bold: true })
+}
+fs.mkdir("out")?
+img.save("out/annotated.jpg")?
+print(`annotated ${len(faces)} faces`, image.info("out/annotated.jpg")?)

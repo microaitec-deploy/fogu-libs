@@ -1,0 +1,7 @@
+{
+  "spi": [
+    { "cs": "PB2", "kind": "hc595", "chips": 2 },
+    { "kind": "hc595", "data": "PB0", "clock": "PB1", "latch": "PC0" }
+  ],
+  "log": true
+}

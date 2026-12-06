@@ -1,0 +1,20 @@
+// 2. Blink an LED you wired yourself, by pin name.
+// Needed on the ESP32-C3-DevKitM-1, whose on-board "LED" (GPIO8) is a WS2812
+// that a plain toggle does not light. Wire: GPIO4 -> 330 ohm resistor -> LED -> GND.
+// Pin names are per chip and checked at compile time:
+//   STM32 "PA5"   Pico "GP15"   Arduino "D7" / "A0" / "PB5"   ESP "GPIO4"
+//
+//   fogu mcu build examples/02-blink-external-led.fg --board esp32c3-devkitm
+
+import mcu from "mcu"
+
+const led = mcu.pin("GPIO4").output()
+const onTime = 100ms
+const offTime = 900ms
+
+loop {
+    led.high()
+    mcu.delay(onTime)
+    led.low()
+    mcu.delay(offTime)
+}

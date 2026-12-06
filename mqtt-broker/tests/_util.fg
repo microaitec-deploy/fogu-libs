@@ -1,0 +1,32 @@
+// Helpers shared by the tests.
+import time from "fogu:time"
+
+// waitFor(cond, timeout = 3s) → bool — polls cond() every 5 ms.
+export fn waitFor(cond, limit = 3.0) {
+    const t0 = clock()
+    while clock() - t0 < limit {
+        if cond() {
+            return true
+        }
+        time.delay(5ms)
+    }
+    return false
+}
+
+// waitSubs(b, n): fogu:mqtt's subscribe() returns before the broker has the
+// SUBSCRIBE; wait until the broker counts n subscriptions.
+export fn waitSubs(b, n) {
+    return waitFor(() => b.stats().subscriptions >= n)
+}
+
+// subscribed(b, clientId, filter): waits until the broker has that subscription.
+export fn subscribed(b, clientId, filter) {
+    return waitFor(fn() {
+        for c in b.clients() {
+            if c.clientId == clientId && c.subscriptions.contains(filter) {
+                return true
+            }
+        }
+        return false
+    })
+}

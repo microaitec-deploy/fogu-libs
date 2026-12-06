@@ -1,0 +1,8 @@
+import df from "../dataframe.fg"
+const sales = df.fromCsv("id,city,qty,price\n1,Lisboa,10,4.5\n2,Porto,30,0.8\n3,Lisboa,25,0.8\n4,Faro,5,4.5\n5,Porto,12,4.6\n")?
+print(sales.toString())
+const totals = sales.withColumn("total", "round(qty * price, 2)")
+print(totals.filter("total > 20").selectColumns("id", "city", "total").toString())
+print(totals.groupBy("city", { total: "sum", orders: ["id", "count"] }).sort("total", { desc: true }).toString())
+print(sales.sql("SELECT city, avg(price) AS avg FROM df GROUP BY city ORDER BY city")?.toRows())
+totals.plot("bar", "city", "total", { title: "Revenue" }).save("revenue.tmp.png")?

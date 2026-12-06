@@ -1,0 +1,92 @@
+// Throughput (not part of the output comparison): messages per second
+//   inline → inline, inline (publishMany) → inline, TCP (fogu:mqtt) → inline,
+//   inline → TCP (fogu:mqtt).
+//   fogu tests/bench.fg [n = 100000]
+import mqttd from "../main.fg"
+import mqtt from "fogu:mqtt"
+import { subscribed } from "./_util.fg"
+
+let n = 100000
+if len(Fogu.args) > 0 {
+    n = int(Fogu.args[0])
+}
+const b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 10 })?
+const c = b.inline()
+
+fn rate(count, secs) {
+    return int(float(count) / secs)
+}
+
+fn drainAll(sub, want) {
+    let got = 0
+    while got < want {
+        const m = sub.next(5s)
+        if m == nil {
+            break
+        }
+        got += 1
+    }
+    return got
+}
+
+// 1. inline → inline, one native call per message
+let sub = c.subscribe("bench/#")?
+let t0 = clock()
+for i in 0..n {
+    c.publish("bench/a", "payload-0123456789")
+}
+const tPub = clock() - t0
+let got = drainAll(sub, n)
+const tAll = clock() - t0
+print(`inline publish:            ${rate(n, tPub)} msg/s (${n} in ${tPub}s)`)
+print(`inline → inline (+ read):  ${rate(got, tAll)} msg/s, received ${got}`)
+sub.close()
+
+// 2. publishMany: 1000 messages per native call
+sub = c.subscribe("bench/#")?
+let batch = []
+for i in 0..1000 {
+    batch.push(["bench/b", "payload-0123456789"])
+}
+t0 = clock()
+for i in 0..(n / 1000) {
+    c.publishMany(batch)?
+}
+const tMany = clock() - t0
+got = drainAll(sub, n)
+print(`inline publishMany:        ${rate(n, tMany)} msg/s; with reading ${rate(got, clock() - t0)} msg/s`)
+sub.close()
+
+// 3. TCP (fogu:mqtt, QoS 0) → inline
+sub = c.subscribe("tcp/#")?
+const p = mqtt.connect(b.url, { clientId: "bench-pub" })?
+t0 = clock()
+for i in 0..n {
+    p.publish("tcp/x", "payload-0123456789")
+}
+got = drainAll(sub, n)
+const tTcp = clock() - t0
+print(`TCP → inline:              ${rate(got, tTcp)} msg/s, received ${got}`)
+sub.close()
+
+// 4. inline → TCP (fogu:mqtt, QoS 0)
+const s = mqtt.connect(b.url, { clientId: "bench-sub" })?
+s.subscribe("out/#")?
+subscribed(b, "bench-sub", "out/#")
+t0 = clock()
+for i in 0..n {
+    c.publish("out/x", "payload-0123456789")
+}
+got = 0
+while got < n {
+    if s.next(5s) == nil {
+        break
+    }
+    got += 1
+}
+const tOut = clock() - t0
+print(`inline → TCP:              ${rate(got, tOut)} msg/s, received ${got}`)
+p.close()
+s.close()
+print(b.stats())
+b.close()

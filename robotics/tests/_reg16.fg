@@ -1,0 +1,52 @@
+// Test helper: a simulated I2C chip with 16-bit registers behind an 8-bit
+// pointer (INA219, INA226, ADS1115…). Words travel big-endian.
+
+export struct Reg16Device {
+    regs = []
+    ptr = 0
+    writes = []           // [reg, value] pairs, in order
+    onWrite = nil         // (reg, value, device) -> nil
+    onRead = nil          // (reg, device) -> nil, called before a register is read
+
+    new() {
+        this.regs = []
+        this.writes = []
+        for i in 0..256 { this.regs.push(0) }
+    }
+
+    // Stores an unsigned or signed (two's complement) 16-bit value.
+    set(reg: int, value: int) {
+        let v = value
+        if v < 0 { v += 65536 }
+        this.regs[reg] = v
+        return this
+    }
+
+    get(reg: int): int { return this.regs[reg] }
+
+    i2cWrite(data: list) {
+        if len(data) == 0 { return nil }
+        this.ptr = data[0]
+        if len(data) >= 3 {
+            const v = data[1] * 256 + data[2]
+            this.regs[this.ptr] = v
+            this.writes.push([this.ptr, v])
+            if this.onWrite != nil { this.onWrite(this.ptr, v, this) }
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list {
+        if this.onRead != nil { this.onRead(this.ptr, this) }
+        const v = this.regs[this.ptr]
+        let out = []
+        for i in 0..n {
+            if i % 2 == 0 {
+                out.push(v / 256)
+            } else {
+                out.push(v % 256)
+            }
+        }
+        return out
+    }
+}

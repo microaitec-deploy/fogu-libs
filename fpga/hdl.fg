@@ -1,0 +1,1037 @@
+// fpga/hdl — describe digital hardware in Fogu.
+//
+// A design is a tree of `Module`s. A module has ports, wires, registers,
+// memories, continuous assignments, clocked and combinational processes and
+// instances of other modules. The same description is turned into Verilog
+// (verilog.fg) and simulated (sim.fg).
+//
+//   import { Module } from "fpga/hdl"
+//
+//   let m = new Module("blinky")
+//   const clk = m.input("clk")
+//   const led = m.output("led")
+//   const count = m.reg("count", 24)
+//   m.sync(clk, fn(b) { b.set(count, count.add(1)) })
+//   m.assign(led, count.bit(23))
+//
+// Rules that keep the simulator and the Verilog in agreement:
+//   - every value is unsigned and 1..32 bits wide;
+//   - both operands of an operator have the same width, and the result of
+//     add/sub/mul/and/or/xor has that width too (it wraps);
+//   - the two sides of an assignment have the same width. Widen or narrow
+//     explicitly with zext, sext, trunc or slice;
+//   - an int used as an operand takes the width of the other operand.
+//
+// Mistakes (width mismatch, two drivers, a latch, a bad name) are recorded
+// and returned as an error value by `module.check()`, and so by everything
+// that consumes a module (emit, simulate, build).
+
+import types from "fogu:types"
+
+export const MAX_WIDTH = 32
+
+const KEYWORDS = [
+    "always", "and", "assign", "automatic", "begin", "buf", "case", "casex", "casez", "deassign",
+    "default", "defparam", "disable", "edge", "else", "end", "endcase", "endfunction",
+    "endgenerate", "endmodule", "endprimitive", "endspecify", "endtable", "endtask", "event",
+    "for", "force", "forever", "fork", "function", "generate", "genvar", "if", "initial", "inout",
+    "input", "integer", "join", "localparam", "module", "nand", "negedge", "nor", "not", "or",
+    "output", "parameter", "posedge", "primitive", "real", "realtime", "reg", "release", "repeat",
+    "signed", "specify", "supply0", "supply1", "table", "task", "time", "tri", "unsigned", "wait",
+    "wand", "while", "wire", "wor", "xnor", "xor",
+]
+
+let moduleCounter = 0
+
+// Bits needed to count `n` different values (addresses 0..n-1); at least 1.
+export fn clog2(n) {
+    let w = 1
+    while (1 << w) < n { w += 1 }
+    return w
+}
+
+// Bits needed to hold the value `v`; at least 1.
+export fn bitsFor(v) {
+    let w = 1
+    while (1 << w) <= v { w += 1 }
+    return w
+}
+
+export fn maskOf(w) {
+    return (1 << w) - 1
+}
+
+fn isIdent(name) {
+    if typeof(name) != "str" || len(name) == 0 { return false }
+    const chars = name.chars()
+    for i, c in chars {
+        const code = c.code()
+        const alpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+        const digit = code >= 48 && code <= 57
+        if i == 0 && !alpha { return false }
+        if !alpha && !digit && c != "_" { return false }
+    }
+    return !KEYWORDS.contains(name)
+}
+
+// An expression: a constant, a signal, a parameter or an operator applied to
+// other expressions. Signals are expressions too, so `count.add(1)` works on
+// what `m.reg("count", 8)` returned.
+export struct Expr {
+    kind = "const"      // const sig param un bin shift cmp mux cat rep slice ext memread error
+    width = 1
+    op = ""
+    args = nil
+    value = 0           // const: value; slice: low bit; rep: count; param: default
+    name = ""           // sig, param
+    role = ""           // sig: input output wire reg inout; param: parameter localparam
+    init = 0            // reg: value at power-on and at reset
+    owner = 0           // id of the module a signal or parameter belongs to
+    mem = nil           // memread: the Memory
+    msg = ""            // error: what went wrong
+
+    new(kind, width) {
+        this.kind = kind
+        this.width = width
+        this.args = []
+    }
+
+    // Arithmetic and bitwise operators: same width in, same width out.
+    fn add(o) { return binary("bin", "+", this, o) }
+    fn sub(o) { return binary("bin", "-", this, o) }
+    fn mul(o) { return binary("bin", "*", this, o) }
+    fn and(o) { return binary("bin", "&", this, o) }
+    fn or(o) { return binary("bin", "|", this, o) }
+    fn xor(o) { return binary("bin", "^", this, o) }
+
+    // Comparisons give 1 bit. lt/le/gt/ge are unsigned, slt/sle/sgt/sge
+    // compare the operands as two's complement numbers.
+    fn eq(o) { return binary("cmp", "==", this, o) }
+    fn ne(o) { return binary("cmp", "!=", this, o) }
+    fn lt(o) { return binary("cmp", "<", this, o) }
+    fn le(o) { return binary("cmp", "<=", this, o) }
+    fn gt(o) { return binary("cmp", ">", this, o) }
+    fn ge(o) { return binary("cmp", ">=", this, o) }
+    fn slt(o) { return binary("cmp", "s<", this, o) }
+    fn sle(o) { return binary("cmp", "s<=", this, o) }
+    fn sgt(o) { return binary("cmp", "s>", this, o) }
+    fn sge(o) { return binary("cmp", "s>=", this, o) }
+
+    // Shifts keep the width of the left operand. The amount is an int or an
+    // expression of any width; shifting by the width or more gives 0 (or
+    // all sign bits for sar).
+    fn shl(n) { return shift("<<", this, n) }
+    fn shr(n) { return shift(">>", this, n) }
+    fn sar(n) { return shift(">>>", this, n) }
+
+    fn not() { return unary("~", this, this.width) }
+    fn neg() { return unary("-", this, this.width) }
+    fn redAnd() { return unary("&", this, 1) }
+    fn redOr() { return unary("|", this, 1) }
+    fn redXor() { return unary("^", this, 1) }
+
+    // Bits hi..lo (both included), like Verilog's x[hi:lo].
+    fn slice(hi, lo) {
+        if this.kind == "error" { return this }
+        if typeof(hi) != "int" || typeof(lo) != "int" || lo < 0 || hi < lo || hi >= this.width {
+            return bad(`slice(${hi}, ${lo}) is outside ${describe(this)}, which has ${this.width} bits`)
+        }
+        if lo == 0 && hi == this.width - 1 { return this }
+        let e = new Expr("slice", hi - lo + 1)
+        e.args = [this]
+        e.value = lo
+        return e
+    }
+    fn bit(i) { return this.slice(i, i) }
+    fn trunc(w) {
+        if this.kind == "error" { return this }
+        if typeof(w) != "int" || w < 1 || w > this.width {
+            return bad(`trunc(${w}) of ${describe(this)}, which has ${this.width} bits`)
+        }
+        return this.slice(w - 1, 0)
+    }
+    fn zext(w) { return extend("zext", this, w) }
+    fn sext(w) { return extend("sext", this, w) }
+    // zext or trunc, whichever gets to `w` bits.
+    fn resize(w) {
+        if this.kind == "error" { return this }
+        if typeof(w) == "int" && w < this.width { return this.trunc(w) }
+        return this.zext(w)
+    }
+}
+
+fn bad(msg) {
+    let e = new Expr("error", 1)
+    e.msg = msg
+    return e
+}
+
+// A short text for error messages.
+export fn describe(e) {
+    return match e.kind {
+        "const" => `${e.width}'d${e.value}`
+        "sig" => e.name
+        "param" => e.name
+        "memread" => `${e.mem.name}[...]`
+        "error" => "<error>"
+        _ => `(${e.kind} ${e.op})`.replace(" )", ")")
+    }
+}
+
+export fn isExpr(x) {
+    return types.of(x) == "Expr"
+}
+
+// A constant of an explicit width. Negative values are stored in two's
+// complement: lit(-1, 8) is 255.
+export fn lit(value, width) {
+    if typeof(value) == "bool" {
+        value = match value { true => 1, false => 0 }
+    }
+    if typeof(value) != "int" || typeof(width) != "int" {
+        return bad("lit(value, width) takes two ints")
+    }
+    if width < 1 || width > MAX_WIDTH {
+        return bad(`lit: width ${width} is not in 1..${MAX_WIDTH}`)
+    }
+    if value >= (1 << width) || value < -(1 << (width - 1)) {
+        return bad(`constant ${value} does not fit in ${width} bits`)
+    }
+    let e = new Expr("const", width)
+    e.value = value & maskOf(width)
+    return e
+}
+
+// Turns an operand into an expression: ints and bools take `width`.
+fn coerce(x, width) {
+    if isExpr(x) { return x }
+    if typeof(x) == "int" || typeof(x) == "bool" { return lit(x, width) }
+    return bad(`expected an expression or an int, got ${typeof(x)}`)
+}
+
+fn binary(kind, op, a, b) {
+    if a.kind == "error" { return a }
+    b = coerce(b, a.width)
+    if b.kind == "error" { return b }
+    if a.width != b.width {
+        return bad(`'${op}': ${describe(a)} has ${a.width} bits and ${describe(b)} has ${b.width}; use zext, sext or trunc`)
+    }
+    let e = new Expr(kind, match kind == "cmp" { true => 1, false => a.width })
+    e.op = op
+    e.args = [a, b]
+    return e
+}
+
+fn unary(op, a, width) {
+    if a.kind == "error" { return a }
+    let e = new Expr("un", width)
+    e.op = op
+    e.args = [a]
+    return e
+}
+
+fn shift(op, a, n) {
+    if a.kind == "error" { return a }
+    if typeof(n) == "int" {
+        if n < 0 { return bad(`shift by ${n}`) }
+        n = lit(match n > a.width { true => a.width, false => n }, bitsFor(a.width))
+    }
+    if !isExpr(n) { return bad(`shift amount must be an int or an expression, got ${typeof(n)}`) }
+    if n.kind == "error" { return n }
+    let e = new Expr("shift", a.width)
+    e.op = op
+    e.args = [a, n]
+    return e
+}
+
+fn extend(op, a, w) {
+    if a.kind == "error" { return a }
+    if typeof(w) != "int" || w < a.width || w > MAX_WIDTH {
+        return bad(`${op}(${w}) of ${describe(a)}, which has ${a.width} bits (limit ${MAX_WIDTH})`)
+    }
+    if w == a.width { return a }
+    let e = new Expr("ext", w)
+    e.op = op
+    e.args = [a]
+    return e
+}
+
+// cond ? a : b. `cond` is 1 bit; an int branch takes the width of the other.
+export fn mux(cond, a, b) {
+    if !isExpr(a) && !isExpr(b) {
+        return bad("mux: at least one branch must be an expression (use lit for constants)")
+    }
+    if !isExpr(a) { a = coerce(a, b.width) }
+    b = coerce(b, a.width)
+    cond = coerce(cond, 1)
+    for x in [cond, a, b] {
+        if x.kind == "error" { return x }
+    }
+    if cond.width != 1 { return bad(`mux: the condition ${describe(cond)} has ${cond.width} bits, not 1`) }
+    if a.width != b.width {
+        return bad(`mux: ${describe(a)} has ${a.width} bits and ${describe(b)} has ${b.width}`)
+    }
+    let e = new Expr("mux", a.width)
+    e.args = [cond, a, b]
+    return e
+}
+
+// Concatenation, most significant part first: cat(hi, lo) is Verilog's {hi, lo}.
+export fn cat(...parts) {
+    if len(parts) == 0 { return bad("cat: nothing to join") }
+    let width = 0
+    for p in parts {
+        if !isExpr(p) { return bad("cat: every part must be an expression (use lit for constants)") }
+        if p.kind == "error" { return p }
+        width += p.width
+    }
+    if width > MAX_WIDTH { return bad(`cat: ${width} bits is over the limit of ${MAX_WIDTH}`) }
+    if len(parts) == 1 { return parts[0] }
+    let e = new Expr("cat", width)
+    e.args = parts
+    return e
+}
+
+// `e` repeated `n` times: Verilog's {n{e}}.
+export fn rep(e, n) {
+    if !isExpr(e) { return bad("rep: expected an expression") }
+    if e.kind == "error" { return e }
+    if typeof(n) != "int" || n < 1 || e.width * n > MAX_WIDTH {
+        return bad(`rep: ${n} copies of ${e.width} bits is not in 1..${MAX_WIDTH} bits`)
+    }
+    if n == 1 { return e }
+    let r = new Expr("rep", e.width * n)
+    r.args = [e]
+    r.value = n
+    return r
+}
+
+// A memory: `depth` words of `width` bits. Read it with `read(addr)` inside
+// any expression (assign it in a clocked process for a synchronous read, the
+// form block RAMs need); write it with `b.write(mem, addr, data)` in a
+// clocked process. All words start at 0 unless `init` gives values.
+export struct Memory {
+    name = ""
+    width = 1
+    depth = 2
+    init = nil
+    owner = 0
+
+    new(name, width, depth, init, owner) {
+        this.name = name
+        this.width = width
+        this.depth = depth
+        this.init = init
+        this.owner = owner
+    }
+
+    fn addrWidth() { return clog2(this.depth) }
+
+    fn read(addr) {
+        addr = coerce(addr, this.addrWidth())
+        if addr.kind == "error" { return addr }
+        if addr.width != this.addrWidth() {
+            return bad(`${this.name}.read: the address ${describe(addr)} has ${addr.width} bits, the memory needs ${this.addrWidth()}`)
+        }
+        let e = new Expr("memread", this.width)
+        e.mem = this
+        e.args = [addr]
+        return e
+    }
+}
+
+// The `if` being built by `b.when(...)`.
+export struct IfChain {
+    stmt = nil
+    new(stmt) { this.stmt = stmt }
+    fn elif(cond, body) {
+        this.stmt.branches.push([coerce(cond, 1), runBody(body)])
+        return this
+    }
+    fn otherwise(body) {
+        this.stmt.other = runBody(body)
+        return this
+    }
+}
+
+// The `case` being built by `b.switch(...)`.
+export struct CaseChain {
+    stmt = nil
+    new(stmt) { this.stmt = stmt }
+    // `values`: an int, a constant or parameter expression, or a list of them.
+    fn on(values, body) {
+        const list = match typeof(values) == "list" { true => values, false => [values] }
+        this.stmt.items.push([list.map((v) => coerce(v, this.stmt.expr.width)), runBody(body)])
+        return this
+    }
+    fn otherwise(body) {
+        this.stmt.other = runBody(body)
+        return this
+    }
+}
+
+// The statements of a process. Received by the function given to
+// `m.sync(...)` and `m.comb(...)`, and by the bodies of `when` and `switch`.
+export struct Block {
+    stmts = nil
+    new() { this.stmts = [] }
+
+    // target <= expr (clocked process) or target = expr (combinational).
+    fn set(target, expr) {
+        const width = match isExpr(target) { true => target.width, false => 1 }
+        this.stmts.push({ k: "set", target: target, expr: coerce(expr, width) })
+        return this
+    }
+
+    // mem[addr] <= data. Clocked processes only.
+    fn write(mem, addr, data) {
+        const isMem = types.of(mem) == "Memory"
+        this.stmts.push({
+            k: "write",
+            mem: mem,
+            addr: coerce(addr, match isMem { true => mem.addrWidth(), false => 1 }),
+            data: coerce(data, match isMem { true => mem.width, false => 1 }),
+        })
+        return this
+    }
+
+    // if (cond) { body }, then `.elif(cond, body)` and `.otherwise(body)`.
+    fn when(cond, body) {
+        const stmt = { k: "if", branches: [[coerce(cond, 1), runBody(body)]], other: nil }
+        this.stmts.push(stmt)
+        return new IfChain(stmt)
+    }
+
+    // case (expr), then `.on(values, body)` for each case and `.otherwise(body)`.
+    fn switch(expr) {
+        const stmt = { k: "case", expr: coerce(expr, 1), items: [], other: nil }
+        this.stmts.push(stmt)
+        return new CaseChain(stmt)
+    }
+}
+
+fn runBody(body) {
+    let b = new Block()
+    if typeof(body) == "fn" { body(b) } else { b.stmts.push({ k: "bad", msg: "a block body must be a function fn(b) { ... }" }) }
+    return b.stmts
+}
+
+// A finite state machine: a state register and one named constant per state.
+// The first state is the one after power-on and reset.
+export struct Fsm {
+    name = ""
+    states = nil
+    state = nil         // the state register (an Expr)
+    consts = nil        // state name -> localparam Expr
+
+    new(name, states, state, consts) {
+        this.name = name
+        this.states = states
+        this.state = state
+        this.consts = consts
+    }
+
+    fn value(s) {
+        const c = this.consts[s]
+        if c == nil { return bad(`fsm ${this.name}: unknown state '${s}'`) }
+        return c
+    }
+    // 1 bit: the machine is in state `s`.
+    fn is(s) { return this.state.eq(this.value(s)) }
+    // Go to state `s` at the next clock edge.
+    fn goto(b, s) { return b.set(this.state, this.value(s)) }
+    // One body per state: fsm.cases(b, { IDLE: fn(b) { ... }, RUN: fn(b) { ... } }).
+    // States left out do nothing.
+    fn cases(b, table) {
+        const chain = b.switch(this.state)
+        for key, body in table {
+            if this.consts[key] == nil {
+                chain.on(bad(`fsm ${this.name}: unknown state '${key}'`), body)
+            }
+        }
+        for s in this.states {
+            if table[s] != nil { chain.on(this.consts[s], table[s]) }
+        }
+        chain.otherwise(fn(d) {})
+        return chain
+    }
+}
+
+export struct Module {
+    name = ""
+    id = 0
+    blackbox = false
+    signals = nil       // every signal, in declaration order
+    params = nil        // parameters and localparams, in declaration order
+    memories = nil
+    assigns = nil       // [{ target, expr }]
+    procs = nil         // [{ kind, clk, edge, rst, rstActive, async, body }]
+    instances = nil     // [{ name, module, conns, params }]
+    tristates = nil     // [{ pad, oe, out }]
+    errors = nil
+    names = nil
+
+    new(name) {
+        moduleCounter += 1
+        this.id = moduleCounter
+        this.name = name
+        this.signals = []
+        this.params = []
+        this.memories = []
+        this.assigns = []
+        this.procs = []
+        this.instances = []
+        this.tristates = []
+        this.errors = []
+        this.names = {}
+        if !isIdent(name) { this.errors.push(`module name '${name}' is not a valid Verilog identifier`) }
+    }
+
+    fn claim(name, what) {
+        if !isIdent(name) {
+            this.errors.push(`${what} name '${name}' is not a valid Verilog identifier (letters, digits and _, starting with a letter, not a keyword)`)
+        } else if this.names[name] != nil {
+            this.errors.push(`${what} '${name}': the name is already used in module ${this.name}`)
+        }
+        if typeof(name) == "str" { this.names[name] = what }
+    }
+
+    fn signal(role, name, width, init) {
+        this.claim(name, role)
+        if typeof(width) != "int" || width < 1 || width > MAX_WIDTH {
+            this.errors.push(`${role} '${name}': width ${width} is not in 1..${MAX_WIDTH}`)
+            width = 1
+        }
+        if typeof(init) != "int" || init < 0 || init >= (1 << width) {
+            this.errors.push(`${role} '${name}': the initial value ${init} does not fit in ${width} bits`)
+            init = 0
+        }
+        let s = new Expr("sig", width)
+        s.name = name
+        s.role = role
+        s.init = init
+        s.owner = this.id
+        this.signals.push(s)
+        return s
+    }
+
+    fn input(name, width = 1) { return this.signal("input", name, width, 0) }
+    // An output driven by `assign`, a combinational process or an instance.
+    fn output(name, width = 1) { return this.signal("output", name, width, 0) }
+    // An output that is a register, driven by a clocked process.
+    fn outputReg(name, width = 1, opts = nil) { return this.signal("outreg", name, width, initOf(opts)) }
+    fn wire(name, width = 1) { return this.signal("wire", name, width, 0) }
+    // A register. `opts.init` is its value at power-on and after reset (0).
+    fn reg(name, width = 1, opts = nil) { return this.signal("reg", name, width, initOf(opts)) }
+    // A bidirectional pin of the top module; drive it with `tristate`.
+    fn inout(name, width = 1) { return this.signal("inout", name, width, 0) }
+
+    // A constant an instance can override: `parameter [width-1:0] NAME = value`.
+    fn param(name, value, width) { return this.constant("parameter", name, value, width) }
+    // A named constant: `localparam [width-1:0] NAME = value`.
+    fn localparam(name, value, width) { return this.constant("localparam", name, value, width) }
+
+    fn constant(role, name, value, width) {
+        this.claim(name, role)
+        const c = lit(value, width)
+        if c.kind == "error" {
+            this.errors.push(`${role} '${name}': ${c.msg}`)
+            return c
+        }
+        let p = new Expr("param", width)
+        p.name = name
+        p.role = role
+        p.value = c.value
+        p.owner = this.id
+        this.params.push(p)
+        return p
+    }
+
+    // `opts.init`: a list of the first words (the rest are 0).
+    fn memory(name, width, depth, opts = nil) {
+        this.claim(name, "memory")
+        const init = match opts != nil && opts["init"] != nil { true => opts["init"], false => [] }
+        if typeof(width) != "int" || width < 1 || width > MAX_WIDTH {
+            this.errors.push(`memory '${name}': width ${width} is not in 1..${MAX_WIDTH}`)
+            width = 1
+        }
+        if typeof(depth) != "int" || depth < 2 || depth > 65536 {
+            this.errors.push(`memory '${name}': depth ${depth} is not in 2..65536`)
+            depth = 2
+        }
+        if typeof(init) != "list" || len(init) > depth {
+            this.errors.push(`memory '${name}': init must be a list of at most ${depth} words`)
+        } else {
+            for i, v in init {
+                if typeof(v) != "int" || v < 0 || v >= (1 << width) {
+                    this.errors.push(`memory '${name}': init[${i}] = ${v} does not fit in ${width} bits`)
+                }
+            }
+        }
+        let mem = new Memory(name, width, depth, init, this.id)
+        this.memories.push(mem)
+        return mem
+    }
+
+    // Continuous assignment: `assign target = expr`.
+    fn assign(target, expr) {
+        const width = match isExpr(target) { true => target.width, false => 1 }
+        this.assigns.push({ target: target, expr: coerce(expr, width) })
+        return this
+    }
+
+    // A clocked process. `m.sync(clk, fn(b) { ... })` or
+    // `m.sync(clk, { reset: rst }, fn(b) { ... })`. Options:
+    //   reset      1-bit signal; while active, the registers this process
+    //              assigns take their `init` value
+    //   async      true: the reset acts at once, not at the clock edge (false)
+    //   activeLow  true: the reset is active at 0 (false)
+    //   edge       "pos" (default) or "neg"
+    fn sync(clk, a, b = nil) {
+        let opts = {}
+        let body = a
+        if typeof(a) == "map" {
+            opts = a
+            body = b
+        }
+        for key in opts.keys() {
+            if !["reset", "async", "activeLow", "edge"].contains(key) {
+                this.errors.push(`sync: unknown option '${key}'`)
+            }
+        }
+        const edge = opts["edge"] ?? "pos"
+        if edge != "pos" && edge != "neg" { this.errors.push(`sync: edge must be "pos" or "neg"`) }
+        this.procs.push({
+            kind: "sync",
+            clk: clk,
+            edge: edge,
+            rst: opts["reset"],
+            rstActive: match opts["activeLow"] == true { true => 0, false => 1 },
+            async: opts["async"] == true,
+            body: runBody(body),
+        })
+        return this
+    }
+
+    // A combinational process (`always @*`). Every signal it sets must also
+    // be set unconditionally at the top of the body, so no latch is implied.
+    fn comb(body) {
+        this.procs.push({ kind: "comb", clk: nil, edge: "", rst: nil, rstActive: 1, async: false, body: runBody(body) })
+        return this
+    }
+
+    // A state machine: a register named `name` and localparams NAME_STATE.
+    fn fsm(name, states) {
+        if typeof(states) != "list" || len(states) < 2 {
+            this.errors.push(`fsm '${name}': needs a list of at least two state names`)
+            states = ["A", "B"]
+        }
+        const width = clog2(len(states))
+        const state = this.reg(name, width)
+        let consts = {}
+        for i, s in states {
+            consts[s] = this.localparam(`${name.upper()}_${s}`, i, width)
+        }
+        return new Fsm(name, states, state, consts)
+    }
+
+    // An instance of `module`. `conns` maps port names to expressions (for
+    // inputs) or to wires of this module (for outputs); outputs may be left
+    // out. `params` overrides parameters of the instance.
+    fn instance(module, name, conns, params = nil) {
+        this.claim(name, "instance")
+        this.instances.push({ name: name, module: module, conns: conns, params: params ?? {} })
+        return this
+    }
+
+    // Drives the inout `pad` with `out` while `oe` is 1 and releases it
+    // (high impedance) otherwise. Top module only.
+    fn tristate(pad, oe, out) {
+        const width = match isExpr(pad) { true => pad.width, false => 1 }
+        this.tristates.push({ pad: pad, oe: coerce(oe, 1), out: coerce(out, width) })
+        return this
+    }
+
+    fn port(name) {
+        for s in this.signals {
+            if s.name == name && isPort(s) { return s }
+        }
+        return nil
+    }
+
+    fn ports() { return this.signals.filter((s) => isPort(s)) }
+
+    // The first problem of this module and the modules below it, as an error
+    // value; nil when the design is sound.
+    fn check() {
+        const [mods, err] = modulesOf(this)
+        if err != nil { return err }
+        for m in mods {
+            let problems = checkModule(m, m.id == this.id)
+            if len(problems) > 0 { return error(`fpga: module ${m.name}: ${problems[0]}`) }
+        }
+        return nil
+    }
+
+    // Every problem, as a list of texts.
+    fn problems() {
+        const [mods, err] = modulesOf(this)
+        if err != nil { return [err.message] }
+        let out = []
+        for m in mods {
+            for p in checkModule(m, m.id == this.id) { out.push(`module ${m.name}: ${p}`) }
+        }
+        return out
+    }
+}
+
+fn initOf(opts) {
+    if opts == nil { return 0 }
+    if typeof(opts) != "map" { return -1 }
+    return opts["init"] ?? 0
+}
+
+export fn isPort(s) {
+    return s.role == "input" || s.role == "output" || s.role == "outreg" || s.role == "inout"
+}
+
+// A module with ports and parameters but no body: a vendor primitive or a
+// hand-written Verilog module. It is instantiated in the Verilog and cannot
+// be simulated.
+export fn blackbox(name) {
+    let m = new Module(name)
+    m.blackbox = true
+    return m
+}
+
+// The module and everything it instantiates, children first, each once.
+export fn modulesOf(top) {
+    const out = []
+    const seen = {}
+    const err = collect(top, out, seen, [])
+    if err != nil { return nil, err }
+    return out, nil
+}
+
+fn collect(m, out, seen, path) {
+    if types.of(m) != "Module" { return error("fpga: expected a Module") }
+    if path.contains(m.id) { return error(`fpga: module ${m.name} instantiates itself`) }
+    for inst in m.instances {
+        if types.of(inst.module) != "Module" {
+            return error(`fpga: module ${m.name}: instance '${inst.name}' is not given a Module`)
+        }
+        const err = collect(inst.module, out, seen, path.concat([m.id]))
+        if err != nil { return err }
+    }
+    const known = seen[m.name]
+    if known == nil {
+        seen[m.name] = m.id
+        out.push(m)
+    } else if known != m.id {
+        return error(`fpga: two different modules are named '${m.name}'`)
+    }
+    return nil
+}
+
+// Signals read by an expression (appended to `out`), and its problems.
+fn walk(e, m, out, problems, what) {
+    if !isExpr(e) {
+        problems.push(`${what}: expected an expression`)
+        return
+    }
+    if e.kind == "error" {
+        problems.push(`${what}: ${e.msg}`)
+        return
+    }
+    if e.kind == "sig" || e.kind == "param" {
+        if e.owner != m.id {
+            problems.push(`${what}: '${e.name}' belongs to another module`)
+        } else if e.kind == "sig" {
+            out.push(e)
+        }
+        return
+    }
+    if e.kind == "memread" && e.mem.owner != m.id {
+        problems.push(`${what}: memory '${e.mem.name}' belongs to another module`)
+    }
+    for a in e.args { walk(a, m, out, problems, what) }
+}
+
+fn checkModule(m, isTop) {
+    let problems = []
+    for e in m.errors { problems.push(e) }
+    let drivers = {}      // signal name -> description of its driver
+    const reads = []
+
+    const drive = fn(target, by, wanted) {
+        if !isExpr(target) || target.kind != "sig" {
+            problems.push(`${by}: the target must be a signal`)
+            return false
+        }
+        if target.owner != m.id {
+            problems.push(`${by}: '${target.name}' belongs to another module`)
+            return false
+        }
+        if !wanted.contains(target.role) {
+            const hint = match target.role {
+                "input" => "an input cannot be driven"
+                "reg" | "outreg" => "a register is set in a clocked process (m.sync)"
+                "inout" => "an inout is driven with m.tristate"
+                _ => "a wire or output is driven by assign, a combinational process or an instance; use m.reg or m.outputReg for registers"
+            }
+            problems.push(`${by}: cannot drive '${target.name}': ${hint}`)
+            return false
+        }
+        if drivers[target.name] != nil && drivers[target.name] != by {
+            problems.push(`'${target.name}' has two drivers: ${drivers[target.name]} and ${by}`)
+            return false
+        }
+        drivers[target.name] = by
+        return true
+    }
+
+    for i, a in m.assigns {
+        const by = `assign #${i + 1}`
+        const ok = drive(a.target, by, ["wire", "output"])
+        walk(a.expr, m, reads, problems, by)
+        if ok && isExpr(a.expr) && a.expr.kind != "error" && a.expr.width != a.target.width {
+            problems.push(`assign: '${a.target.name}' has ${a.target.width} bits and the expression ${describe(a.expr)} has ${a.expr.width}`)
+        }
+    }
+
+    for i, p in m.procs {
+        const by = `${p.kind} process #${i + 1}`
+        if p.kind == "sync" {
+            walk(p.clk, m, reads, problems, `${by} clock`)
+            if isExpr(p.clk) && (p.clk.kind != "sig" || p.clk.width != 1) {
+                problems.push(`${by}: the clock must be a 1-bit signal`)
+            }
+            if p.rst != nil {
+                walk(p.rst, m, reads, problems, `${by} reset`)
+                if isExpr(p.rst) && (p.rst.kind != "sig" || p.rst.width != 1) {
+                    problems.push(`${by}: the reset must be a 1-bit signal`)
+                }
+            } else if p.async {
+                problems.push(`${by}: async needs a reset signal`)
+            }
+        }
+        const wanted = match p.kind == "sync" { true => ["reg", "outreg"], false => ["wire", "output"] }
+        checkStmts(p.body, m, p, by, wanted, drive, reads, problems)
+        if p.kind == "comb" {
+            // Each target needs an unconditional default before anything
+            // else in the body reads or sets it: no latch, and the value
+            // read back is the one this pass computed.
+            const targets = targetsOf(p.body)
+            const mentioned = []
+            usedBy(p.body, mentioned)
+            let defined = []
+            let reported = []
+            for s in p.body {
+                const used = []
+                usedBy([s], used)
+                for name in used {
+                    const early = targets.contains(name) && !defined.contains(name) && !reported.contains(name)
+                    if early && !(s.k == "set" && s.target.name == name && !readsOf(s.expr).contains(name)) {
+                        reported.push(name)
+                        problems.push(`${by}: '${name}' needs a default: set it unconditionally at the top level of the body before it is read or set under a condition (otherwise a latch)`)
+                    }
+                }
+                if s.k == "set" && isExpr(s.target) && !defined.contains(s.target.name) { defined.push(s.target.name) }
+            }
+            if mentioned.all((name) => targets.contains(name)) {
+                problems.push(`${by}: it reads no signal, so 'always @*' would never run in a Verilog simulator; use assign for constants`)
+            }
+        }
+    }
+
+    for t in m.tristates {
+        const by = "tristate"
+        if !isTop { problems.push("tristate is only supported in the top module") }
+        const ok = drive(t.pad, by, ["inout"])
+        walk(t.oe, m, reads, problems, by)
+        walk(t.out, m, reads, problems, by)
+        if isExpr(t.oe) && t.oe.kind != "error" && t.oe.width != 1 { problems.push("tristate: the enable must be 1 bit") }
+        if ok && isExpr(t.out) && t.out.kind != "error" && t.out.width != t.pad.width {
+            problems.push(`tristate: '${t.pad.name}' has ${t.pad.width} bits and the value has ${t.out.width}`)
+        }
+    }
+    if !isTop && m.signals.any((s) => s.role == "inout") && !m.blackbox {
+        problems.push("inout ports are only supported in the top module and in blackboxes")
+    }
+
+    for inst in m.instances {
+        const by = `instance ${inst.name}`
+        const child = inst.module
+        if types.of(child) != "Module" { continue }
+        if typeof(inst.conns) != "map" {
+            problems.push(`${by}: the connections must be a map of port name to expression`)
+            continue
+        }
+        for pname, value in inst.conns {
+            const port = child.port(pname)
+            if port == nil {
+                problems.push(`${by}: module ${child.name} has no port '${pname}'`)
+                continue
+            }
+            if port.role == "input" {
+                const e = coerce(value, port.width)
+                walk(e, m, reads, problems, `${by} port ${pname}`)
+                if e.kind != "error" && e.width != port.width {
+                    problems.push(`${by}: port '${pname}' has ${port.width} bits and ${describe(e)} has ${e.width}`)
+                }
+            } else {
+                const wanted = match port.role == "inout" { true => ["inout", "wire"], false => ["wire", "output"] }
+                const ok = drive(value, `${by} port ${pname}`, wanted)
+                if ok && value.width != port.width {
+                    problems.push(`${by}: port '${pname}' has ${port.width} bits and '${value.name}' has ${value.width}`)
+                }
+            }
+        }
+        for port in child.ports() {
+            if port.role == "input" && inst.conns[port.name] == nil {
+                problems.push(`${by}: input '${port.name}' is not connected`)
+            }
+        }
+        if typeof(inst.params) != "map" {
+            problems.push(`${by}: the parameters must be a map`)
+            continue
+        }
+        for pname, value in inst.params {
+            if child.blackbox { continue }
+            const p = child.params.find((x) => x.name == pname && x.role == "parameter")
+            if p == nil {
+                problems.push(`${by}: module ${child.name} has no parameter '${pname}'`)
+            } else if lit(value, p.width).kind == "error" {
+                problems.push(`${by}: parameter '${pname}': ${lit(value, p.width).msg}`)
+            }
+        }
+    }
+
+    if m.blackbox { return problems }
+    for s in m.signals {
+        if (s.role == "wire" || s.role == "output") && drivers[s.name] == nil {
+            problems.push(`'${s.name}' is never driven`)
+        }
+    }
+    return problems
+}
+
+// Names of the signals a statement list sets, in first-use order.
+export fn targetsOf(stmts) {
+    const out = []
+    collectTargets(stmts, out)
+    return out
+}
+
+fn collectTargets(stmts, out) {
+    for s in stmts {
+        if s.k == "set" {
+            if isExpr(s.target) && s.target.kind == "sig" && !out.contains(s.target.name) { out.push(s.target.name) }
+        } else if s.k == "if" {
+            for br in s.branches { collectTargets(br[1], out) }
+            if s.other != nil { collectTargets(s.other, out) }
+        } else if s.k == "case" {
+            for item in s.items { collectTargets(item[1], out) }
+            if s.other != nil { collectTargets(s.other, out) }
+        }
+    }
+}
+
+fn checkStmts(stmts, m, proc, by, wanted, drive, reads, problems) {
+    for s in stmts {
+        if s.k == "bad" {
+            problems.push(`${by}: ${s.msg}`)
+        } else if s.k == "set" {
+            const ok = drive(s.target, by, wanted)
+            walk(s.expr, m, reads, problems, by)
+            if ok && s.expr.kind != "error" && s.expr.width != s.target.width {
+                problems.push(`${by}: '${s.target.name}' has ${s.target.width} bits and the expression ${describe(s.expr)} has ${s.expr.width}`)
+            }
+        } else if s.k == "write" {
+            if proc.kind != "sync" {
+                problems.push(`${by}: a memory can only be written in a clocked process`)
+            }
+            if types.of(s.mem) != "Memory" {
+                problems.push(`${by}: write needs a memory`)
+                continue
+            }
+            if s.mem.owner != m.id { problems.push(`${by}: memory '${s.mem.name}' belongs to another module`) }
+            walk(s.addr, m, reads, problems, by)
+            walk(s.data, m, reads, problems, by)
+            if s.addr.kind != "error" && s.addr.width != s.mem.addrWidth() {
+                problems.push(`${by}: the address of '${s.mem.name}' needs ${s.mem.addrWidth()} bits, got ${s.addr.width}`)
+            }
+            if s.data.kind != "error" && s.data.width != s.mem.width {
+                problems.push(`${by}: '${s.mem.name}' holds ${s.mem.width}-bit words, got ${s.data.width} bits`)
+            }
+        } else if s.k == "if" {
+            for br in s.branches {
+                walk(br[0], m, reads, problems, by)
+                if br[0].kind != "error" && br[0].width != 1 {
+                    problems.push(`${by}: the condition ${describe(br[0])} has ${br[0].width} bits, not 1`)
+                }
+                checkStmts(br[1], m, proc, by, wanted, drive, reads, problems)
+            }
+            if s.other != nil { checkStmts(s.other, m, proc, by, wanted, drive, reads, problems) }
+        } else if s.k == "case" {
+            walk(s.expr, m, reads, problems, by)
+            let seen = []
+            for item in s.items {
+                for v in item[0] {
+                    walk(v, m, reads, problems, by)
+                    if v.kind == "error" { continue }
+                    if v.kind != "const" && v.kind != "param" {
+                        problems.push(`${by}: a case value must be a constant`)
+                    } else if s.expr.kind != "error" && v.width != s.expr.width {
+                        problems.push(`${by}: case value ${describe(v)} has ${v.width} bits, the expression has ${s.expr.width}`)
+                    } else if seen.contains(v.value) {
+                        problems.push(`${by}: case value ${v.value} appears twice`)
+                    } else {
+                        seen.push(v.value)
+                    }
+                }
+                checkStmts(item[1], m, proc, by, wanted, drive, reads, problems)
+            }
+            if s.other != nil { checkStmts(s.other, m, proc, by, wanted, drive, reads, problems) }
+        }
+    }
+}
+
+// Names of the signals an expression reads.
+export fn readsOf(e) {
+    const out = []
+    collectReads(e, out)
+    return out
+}
+
+fn collectReads(e, out) {
+    if !isExpr(e) { return }
+    if e.kind == "sig" {
+        if !out.contains(e.name) { out.push(e.name) }
+        return
+    }
+    for a in e.args { collectReads(a, out) }
+}
+
+// Names of the signals a statement list reads or sets.
+fn usedBy(stmts, out) {
+    for s in stmts {
+        if s.k == "set" {
+            if isExpr(s.target) && !out.contains(s.target.name) { out.push(s.target.name) }
+            collectReads(s.expr, out)
+        } else if s.k == "write" {
+            collectReads(s.addr, out)
+            collectReads(s.data, out)
+        } else if s.k == "if" {
+            for br in s.branches {
+                collectReads(br[0], out)
+                usedBy(br[1], out)
+            }
+            if s.other != nil { usedBy(s.other, out) }
+        } else if s.k == "case" {
+            collectReads(s.expr, out)
+            for item in s.items { usedBy(item[1], out) }
+            if s.other != nil { usedBy(s.other, out) }
+        }
+    }
+}

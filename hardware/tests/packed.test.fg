@@ -1,0 +1,176 @@
+// Compact results (0.2.0): registers come back as list<u16>, coils and discrete
+// inputs as list<bool>. They are still lists (same
+// elements, printing, JSON, equality), but refuse values the type cannot hold.
+import { test, expect } from "fogu:test"
+import json from "fogu:json"
+import process from "fogu:process"
+import path from "fogu:path"
+import modbus from "../modbus.fg"
+import hdmi from "../hdmi.fg"
+import { invoke } from "../_objects.fg"
+
+// A store a list's type refuses is a type error that stops the program, so
+// the stores run in a child program (fixtures/packed_store.fg): its stdout
+// (the list after an accepted store) and stderr (the error of a refused one).
+fn store(result, value) {
+    const r = process.run(bin, [script, result, value], { cwd: Fogu.asset("tests") })?
+    return r.stdout + r.stderr
+}
+
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+const script = path.join(Fogu.asset("tests"), "fixtures", "packed_store.fg")
+const U16 = "a list<u16> holds u16"
+const BOOL = "a list<bool> holds bool"
+
+test("a register list refuses what a register cannot be", () => {
+    for result in ["readHolding", "readInputs", "getHolding", "getInputs", "changesRegs", "fromFloat", "fromFloatSwap", "fromInt32"] {
+        for value in ["70000", "-2", "1.5", "nil", "str", "false"] {
+            const out = store(result, value)
+            expect(out).toContain("before")
+            expect(out).toContain("type mismatch")
+            expect(out).toContain(U16)
+        }
+    }
+    expect(store("readHolding", "65535")).toBe("before\n[1, 2, 65535]\n")
+    expect(store("getInputs", "1")).toBe("before\n[0, 0, 1]\n")
+    expect(store("fromInt32", "65535")).toBe("before\n[0, 1, 65535]\n")
+    expect(store("changesRegs", "1")).toBe("before\n[1, 2, 1]\n")
+})
+
+test("a coil list refuses a non-bool", () => {
+    for result in ["readCoils", "readDiscrete", "getCoils", "getDiscrete", "changesCoils"] {
+        for value in ["1", "nil", "str", "1.5"] {
+            const out = store(result, value)
+            expect(out).toContain("before")
+            expect(out).toContain("type mismatch")
+            expect(out).toContain(BOOL)
+        }
+    }
+    expect(store("readCoils", "false")).toBe("before\n[true, false, false]\n")
+    expect(store("changesCoils", "false")).toBe("before\n[true, false]\n")
+})
+
+test("register results are list<u16>", () => {
+    const srv = modbus.server("127.0.0.1:0", { holding: 200, inputs: 200 })?
+    srv.setHolding(0, [100, 200, 65535])
+    srv.setInputs(0, [7, 8])
+    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    for regs in [plc.readHolding(0, 3)?, srv.getHolding(0, 3)] {
+        expect(typeof(regs)).toBe("list")
+        expect(regs).toEqual([100, 200, 65535])
+        expect(regs == [100, 200, 65535]).toBe(true)
+        expect(str(regs)).toBe("[100, 200, 65535]")
+        expect(json.stringify(regs)).toBe("[100,200,65535]")
+        expect(len(regs)).toBe(3)
+        regs[1] = 201
+        regs.push(4)
+        expect(regs).toEqual([100, 201, 65535, 4])
+    }
+    for regs in [plc.readInputs(0, 2)?, srv.getInputs(0, 2)] {
+        expect(regs).toEqual([7, 8])
+    }
+    plc.close()
+    srv.close()
+})
+
+test("coil results are list<bool>", () => {
+    const srv = modbus.server("127.0.0.1:0", { coils: 100, discrete: 100 })?
+    srv.setCoils(0, [true, false, true])
+    srv.setDiscrete(0, [false, true])
+    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    for bits in [plc.readCoils(0, 3)?, srv.getCoils(0, 3)] {
+        expect(typeof(bits)).toBe("list")
+        expect(bits).toEqual([true, false, true])
+        expect(str(bits)).toBe("[true, false, true]")
+        expect(json.stringify(bits)).toBe("[true,false,true]")
+        bits.push(false)
+        expect(bits).toEqual([true, false, true, false])
+    }
+    for bits in [plc.readDiscrete(0, 2)?, srv.getDiscrete(0, 2)] {
+        expect(bits).toEqual([false, true])
+    }
+    plc.close()
+    srv.close()
+})
+
+test("results go back into writes, slices and conversions", () => {
+    const srv = modbus.server("127.0.0.1:0")?
+    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    plc.writeRegisters(0, modbus.fromFloat(21.5))?
+    const regs = plc.readHolding(0, 2)?
+    expect(modbus.toFloat(regs)).toBe(21.5)
+    expect(modbus.toFloat(regs.slice(0, 2))).toBe(21.5)
+    expect(modbus.toUint32(regs)).toBe(16812 * 65536)
+    plc.writeRegisters(10, regs)?
+    srv.setHolding(20, regs)
+    srv.setInputs(30, plc.readHolding(10, 2)?)
+    expect(srv.getHolding(20, 2)).toEqual([16812, 0])
+    expect(plc.readInputs(30, 2)?).toEqual([16812, 0])
+    plc.writeCoils(0, [true, true, false])?
+    const bits = plc.readCoils(0, 3)?
+    plc.writeCoils(8, bits)?
+    srv.setDiscrete(16, bits)
+    expect(srv.getCoils(8, 3)).toEqual([true, true, false])
+    expect(plc.readDiscrete(16, 3)?).toEqual([true, true, false])
+    plc.close()
+    srv.close()
+})
+
+test("changes() keeps its shape, with compact values", () => {
+    const srv = modbus.server("127.0.0.1:0")?
+    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    plc.writeCoil(5, true)?
+    plc.writeRegisters(10, [1, 65535])?
+    const ch = srv.changes()
+    expect(str(ch)).toBe("[{address: 5, table: coils, values: [true]}, {address: 10, table: holding, values: [1, 65535]}]")
+    expect(json.stringify(ch)).toBe("[{\"address\":5,\"table\":\"coils\",\"values\":[true]},{\"address\":10,\"table\":\"holding\",\"values\":[1,65535]}]")
+    expect(ch[1].values).toEqual([1, 65535])
+    expect(srv.changes()).toEqual([])
+    plc.close()
+    srv.close()
+})
+
+test("an error result is still (nil, error)", () => {
+    const srv = modbus.server("127.0.0.1:0")?
+    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    const [v, err] = plc.readHolding(9999, 5)
+    expect(v).toBe(nil)
+    expect(err.message).toBe("modbus: exception 2 (illegal data address)")
+    const [b, berr] = plc.readCoils(9999, 5)
+    expect(b).toBe(nil)
+    expect(berr).toBeError()
+    plc.close()
+    srv.close()
+})
+
+test("fromFloat and fromInt32 give list<u16>", () => {
+    for regs in [modbus.fromFloat(21.5), modbus.fromFloat(21.5, { swap: true }), modbus.fromInt32(-2), modbus.fromInt32(-2, { swap: true })] {
+        expect(typeof(regs)).toBe("list")
+        expect(len(regs)).toBe(2)
+    }
+    expect(modbus.fromFloat(21.5)).toEqual([16812, 0])
+    expect(str(modbus.fromFloat(1.0, { swap: true }))).toBe("[0, 16256]")
+    expect(json.stringify(modbus.fromInt32(-1))).toBe("[65535,65535]")
+    expect(modbus.toInt32(modbus.fromInt32(-100000))).toBe(-100000)
+    expect(modbus.toFloat(modbus.fromFloat(21.5, { swap: true }), { swap: true })).toBe(21.5)
+})
+
+test("an ordinary list from a compact one", () => {
+    const regs = modbus.fromInt32(-1)
+    for plain in [regs.map((x) => x), regs.concat([])] {
+        expect(plain).toEqual([65535, 65535])
+        plain.push(-2)
+        plain.push(nil)
+        plain.push("text")
+        expect(len(plain)).toBe(5)
+    }
+    expect(regs).toEqual([65535, 65535])
+})
+
+test("lists of plain values pass through invoke unchanged", () => {
+    expect(invoke("modbus.fromFloat", [21.5], false)).toEqual([16812, 0])
+    const keys = invoke("hdmi.keys", [], false)
+    expect(keys).toEqual(hdmi.keys)
+    keys.push(1)
+    expect(len(keys)).toBe(44)
+})

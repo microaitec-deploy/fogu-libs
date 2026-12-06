@@ -1,0 +1,18 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "fogu-mcu-emulators",
+      "dependencies": {
+        "avr8js": "^0.21.0",
+        "rp2040js": "^1.4.1",
+      },
+    },
+  },
+  "packages": {
+    "avr8js": ["avr8js@0.21.1", "", {}, "sha512-lS1vPaB0gB2GXoPrHFQOUG/5CRORjvnmjbs8SiPZdJpt4HkV0+v6HnNeXxo/X9lPqumqphls2Qyql8zsw9rBaw=="],
+
+    "rp2040js": ["rp2040js@1.4.2", "", {}, "sha512-9ExR1cgmnU6bx06Bz0Lty0OH/y+lRN+s0tJKA/fnz6lJt7Cpcci/AXmQy0C5FE3y5J0f+f6f2Qbnr/zrX0JwOw=="],
+  }
+}

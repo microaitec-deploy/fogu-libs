@@ -1,0 +1,138 @@
+import { test, expect } from "fogu:test"
+import {
+    DifferentialDrive, MecanumDrive, OmniDrive, SwerveDrive, Ackermann, optimizeModule, normalize
+} from "../motion/kinematics.fg"
+import { PI } from "../math/trig.fg"
+
+const EPS = 1.0e-9
+
+test("differential drive", () => {
+    let d = new DifferentialDrive(0.30)
+    const w = d.inverse(0.5, 1.0)
+    expect(w.left).toBeCloseTo(0.35, EPS)
+    expect(w.right).toBeCloseTo(0.65, EPS)
+    const spin = d.inverse(0, 2.0)
+    expect(spin.left).toBeCloseTo(-0.3, EPS)
+    expect(spin.right).toBeCloseTo(0.3, EPS)
+    const b = d.forward(0.35, 0.65)
+    expect(b.v).toBeCloseTo(0.5, EPS)
+    expect(b.w).toBeCloseTo(1.0, EPS)
+    const a = d.arcade(1.0, 0.5)
+    expect(a.left).toBeCloseTo(1.0 / 3.0, EPS)        // (0.5, 1.5) scaled to fit [-1, 1]
+    expect(a.right).toBeCloseTo(1.0, EPS)
+    expect(normalize([1, -4, 2], 2)).toEqual([0.5, -2.0, 1.0])
+    expect(normalize([1, 2], 5)).toEqual([1.0, 2.0])
+})
+
+test("mecanum: pure motions and round trip", () => {
+    let m = new MecanumDrive(0.20, 0.15)            // k = 0.175
+    const fwd = m.inverse(1, 0, 0)
+    expect([fwd.fl, fwd.fr, fwd.rl, fwd.rr]).toEqual([1.0, 1.0, 1.0, 1.0])
+    const left = m.inverse(0, 1, 0)                   // strafe left: FL and RR backwards
+    expect([left.fl, left.fr, left.rl, left.rr]).toEqual([-1.0, 1.0, 1.0, -1.0])
+    const ccw = m.inverse(0, 0, 2)                    // spin: right side forwards
+    expect(ccw.fl).toBeCloseTo(-0.35, EPS)
+    expect(ccw.fr).toBeCloseTo(0.35, EPS)
+    expect(ccw.rl).toBeCloseTo(-0.35, EPS)
+    expect(ccw.rr).toBeCloseTo(0.35, EPS)
+    const s = m.inverse(0.3, -0.2, 1.5)
+    const b = m.forward(s.fl, s.fr, s.rl, s.rr)
+    expect(b.vx).toBeCloseTo(0.3, EPS)
+    expect(b.vy).toBeCloseTo(-0.2, EPS)
+    expect(b.w).toBeCloseTo(1.5, EPS)
+})
+
+test("kiwi drive: inverse values and forward round trip", () => {
+    let k = new OmniDrive(0.1)                      // wheels at 90°, 210°, 330°
+    const s = k.inverse(0.3, -0.2, 1.5)
+    expect(s[0]).toBeCloseTo(-0.15, EPS)
+    expect(s[1]).toBeCloseTo(0.4732050807568878, EPS)
+    expect(s[2]).toBeCloseTo(0.12679491924311248, EPS)
+    const b = k.forward(s)
+    expect(b.vx).toBeCloseTo(0.3, EPS)
+    expect(b.vy).toBeCloseTo(-0.2, EPS)
+    expect(b.w).toBeCloseTo(1.5, EPS)
+    const spin = k.inverse(0, 0, 1)
+    expect(spin[0]).toBeCloseTo(0.1, EPS)
+    expect(spin[1]).toBeCloseTo(0.1, EPS)
+    let odd = new OmniDrive(0.2, [0.0, 2.0, 4.5])   // not equally spaced
+    const b2 = odd.forward(odd.inverse(-0.4, 0.7, -0.9))
+    expect(b2.vx).toBeCloseTo(-0.4, EPS)
+    expect(b2.vy).toBeCloseTo(0.7, EPS)
+    expect(b2.w).toBeCloseTo(-0.9, EPS)
+})
+
+test("swerve: module states, desaturation, forward", () => {
+    const layout = [[0.25, 0.25], [0.25, -0.25], [-0.25, 0.25], [-0.25, -0.25]]   // FL FR RL RR
+    let sw = new SwerveDrive(layout)
+    const st = sw.inverse(1, 0.5, 2)
+    expect(st[0].speed).toBeCloseTo(1.118033988749895, EPS)
+    expect(st[0].angle).toBeCloseTo(1.1071487177940904, EPS)
+    expect(st[1].speed).toBeCloseTo(1.8027756377319946, EPS)
+    expect(st[1].angle).toBeCloseTo(0.5880026035475675, EPS)
+    expect(st[2].speed).toBeCloseTo(0.5, EPS)
+    expect(st[2].angle).toBeCloseTo(0.0, EPS)
+    expect(st[3].speed).toBeCloseTo(1.5, EPS)
+    const b = sw.forward(st)
+    expect(b.vx).toBeCloseTo(1.0, EPS)
+    expect(b.vy).toBeCloseTo(0.5, EPS)
+    expect(b.w).toBeCloseTo(2.0, EPS)
+    // Pure translation: all modules point the same way.
+    for s in sw.inverse(0, -1, 0) {
+        expect(s.speed).toBeCloseTo(1.0, EPS)
+        expect(s.angle).toBeCloseTo(-PI / 2, EPS)
+    }
+    // Wheel speed limit keeps the ratios.
+    let lim = new SwerveDrive(layout, 0.9).inverse(1, 0.5, 2)
+    expect(lim[1].speed).toBeCloseTo(0.9, EPS)
+    expect(lim[2].speed).toBeCloseTo(0.5 * 0.9 / 1.8027756377319946, EPS)
+    expect(lim[0].angle).toBeCloseTo(1.1071487177940904, EPS)
+    // Standing still keeps the current module angles.
+    const idle = sw.inverse(0, 0, 0, [0.3, 0.3, 0.3, 0.3])
+    expect(idle[0].speed).toBeCloseTo(0.0, EPS)
+    expect(idle[0].angle).toBeCloseTo(0.3, EPS)
+    // Off-centre layout still recovers the twist about the origin.
+    let off = new SwerveDrive([[0.5, 0.2], [0.5, -0.2], [0.1, 0.0]])
+    const b2 = off.forward(off.inverse(0.4, -0.1, 0.8))
+    expect(b2.vx).toBeCloseTo(0.4, EPS)
+    expect(b2.vy).toBeCloseTo(-0.1, EPS)
+    expect(b2.w).toBeCloseTo(0.8, EPS)
+})
+
+test("swerve module optimisation takes the shortest turn", () => {
+    const a = optimizeModule(1.0, PI, 0.0)            // 180° away: just reverse
+    expect(a.speed).toBeCloseTo(-1.0, EPS)
+    expect(a.angle).toBeCloseTo(0.0, EPS)
+    const b = optimizeModule(1.0, 0.5, 0.0)           // within 90°: turn
+    expect(b.speed).toBeCloseTo(1.0, EPS)
+    expect(b.angle).toBeCloseTo(0.5, EPS)
+    const c = optimizeModule(2.0, 2.0, 0.0)           // 114.6°: reverse and turn -65.4°
+    expect(c.speed).toBeCloseTo(-2.0, EPS)
+    expect(c.angle).toBeCloseTo(2.0 - PI, EPS)
+    const d = optimizeModule(1.0, 0.1, 6.2)           // continuous angle: no unwinding
+    expect(d.speed).toBeCloseTo(1.0, EPS)
+    expect(d.angle).toBeCloseTo(0.1 + 2 * PI, EPS)
+    let sw = new SwerveDrive([[0.25, 0.25], [0.25, -0.25]])
+    const st = sw.inverse(-1, 0, 0, [0.0, 0.0])       // drive backwards without turning the modules
+    expect(st[0].speed).toBeCloseTo(-1.0, EPS)
+    expect(st[0].angle).toBeCloseTo(0.0, EPS)
+})
+
+test("ackermann steering", () => {
+    let car = new Ackermann(2.5, 1.5)
+    const s = car.steer(0.3)
+    expect(s.radius).toBeCloseTo(8.081820359414568, EPS)
+    expect(s.left).toBeCloseTo(0.3286161936081379, EPS)       // inner wheel turns more
+    expect(s.right).toBeCloseTo(0.2758507862777837, EPS)
+    expect(s.leftSpeed).toBeCloseTo(0.907199125117113, EPS)
+    expect(s.rightSpeed).toBeCloseTo(1.092800874882887, EPS)
+    const r = car.steer(-0.3)
+    expect(r.left).toBeCloseTo(-0.2758507862777837, EPS)
+    expect(r.right).toBeCloseTo(-0.3286161936081379, EPS)
+    expect(car.steer(0).radius).toBeNil()
+    expect(car.steer(0).left).toBe(0.0)
+    const t = car.twist(2.0, 0.3)
+    expect(t.w).toBeCloseTo(2.0 / 8.081820359414568, EPS)
+    expect(car.steeringFor(2.0, t.w)).toBeCloseTo(0.3, EPS)
+    expect(car.steeringFor(0, 1)).toBe(0.0)
+})

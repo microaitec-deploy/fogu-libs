@@ -1,0 +1,57 @@
+// 7. A counter with functions: prints primes, a running sum and the uptime;
+// the LED shows whether the current number is prime. Press the user button
+// (B1 on the NUCLEO, PC13, active low; BOOT on the ESP boards; on the Pico
+// and the Arduinos wire a push button from GP15 / D2 to GND) to reset the count.
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const button = mcu.button().inputPullUp()
+
+fn isPrime(n: int): bool {
+    if n < 2 {
+        return false
+    }
+    let d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d += 1
+    }
+    return true
+}
+
+fn sumTo(n: int): int {
+    let total = 0
+    for i in 1..n + 1 {
+        total += i
+    }
+    return total
+}
+
+let count = 0
+const period = 250ms
+
+print("counter: started")
+loop {
+    if !button.read() {
+        count = 0
+        print("button pressed: reset")
+        mcu.delay(period)
+        continue
+    }
+    count += 1
+    const prime = isPrime(count)
+    led.write(prime)
+    if prime {
+        print(`${count} is prime; 1+..+${count} = ${sumTo(count)}; uptime ${mcu.millis()} ms`)
+    }
+    if count % 10 == 0 {
+        print("count", count)
+    }
+    if count >= 1000 {
+        count = 0
+    }
+    mcu.delay(period)
+}

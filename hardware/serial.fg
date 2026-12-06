@@ -1,0 +1,53 @@
+// hardware/serial — serial ports: RS-232/RS-485, USB-serial adapters,
+// Arduino, GPS, modems. The replacement for the old `fogu:serial` module.
+//
+//   import serial from "hardware/serial"
+//   for p in serial.list()? { print(p.name, p.type, p.product) }
+//   const port = serial.open("/dev/ttyUSB0", { baud: 115200 })?   // Windows: "COM3"
+//   port.write("AT\r\n")?
+//   print(port.readLine(2s)?)            // "OK"
+//   port.close()
+//
+// Bytes come back as buffers (writes also take a str or a list of byte ints).
+// `read` returns what arrived before the timeout (possibly nothing);
+// `readLine`/`readUntil` return an error value on timeout. Reads and writes
+// run on a native worker thread and wait cooperatively: other `fg` tasks
+// keep running.
+
+import native from "./_native.fg"
+import { invoke, setCooperative as setCoop, cooperative as isCoop } from "./_objects.fg"
+
+// list() → [{ name, type, vid, pid, serialNumber, manufacturer, product }] · error
+export fn list(...xs) { return invoke("serial.list", xs, false) }
+// open(path, { baud = 9600, dataBits = 8, parity = "none", stopBits = 1, flow = "none", timeout = 1s }) → SerialPort · error
+export fn open(...xs) { return invoke("serial.open", xs, true) }
+// pair() → (a, b) · error — two connected virtual ports (Unix pseudo-terminals) for tests
+export fn pair(...xs) {
+    const ports = invoke("serial.pair", xs, false)
+    if typeof(ports) == "error" { return ports }
+    return ports[0], ports[1]
+}
+
+// ---------- native library and handles ----------
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (ports, clients, servers, devices, adapters) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — closes and releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }
+// cooperative(on?) → bool — with an argument, turns cooperative waiting of
+// blocking operations on (default) or off for the whole library; returns the setting.
+export fn cooperative(...xs) {
+    if len(xs) > 0 {
+        setCoop(xs[0])
+    }
+    return isCoop()
+}
+// nativeVersion() → the version of the native library.
+export fn nativeVersion() { return invoke("handle.version", [], false) }

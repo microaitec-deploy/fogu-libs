@@ -1,0 +1,54 @@
+// 05 — Retained messages (the "last known value" of a topic) and last-will
+// messages (device presence: "online" while connected, "offline" when it dies).
+//
+//   fogu examples/05-retained-and-will.fg
+import mqttd from "mqtt-broker"
+import mqtt from "fogu:mqtt"
+
+const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+
+// 1. retained: a subscriber that arrives later still gets the last value
+b.publish("config/sample-rate", "500", { retain: true })?
+b.publish("config/units", "celsius", { retain: true })?
+b.publish("config/units", "fahrenheit", { retain: true })?   // replaces the previous one
+const late = mqtt.connect(b.url, { clientId: "late-subscriber" })?
+late.subscribe("config/#", { qos: 1 })?
+for i in 0..2 {
+    const m = late.next(2s)
+    print("late subscriber got:", m.topic, m.data, "retain:", m.retain)
+}
+late.close()
+// an empty retained payload clears the topic
+b.publish("config/sample-rate", "", { retain: true })?
+print("retained now:", b.retained("config/#").map((m) => `${m.topic}=${m.payload}`))
+
+// 2. last will: a device announces "online" (retained) and registers an
+// "offline" will (retained too). The broker publishes the will when the
+// connection dies without a DISCONNECT: network failure, keep-alive timeout,
+// a takeover or b.kick().
+const presence = b.subscribe("devices/+/status")?
+const dev = mqtt.connect(b.url, {
+    clientId: "pump-1",
+    keepAlive: 10,
+    will: { topic: "devices/pump-1/status", payload: "offline", qos: 1, retain: true },
+})?
+dev.publish("devices/pump-1/status", "online", { qos: 1, retain: true })?
+print("presence:", presence.next(2s).payload)
+
+b.kick("pump-1")                    // simulates a lost connection
+const w = presence.next(2s)
+print("presence:", w.payload, "(the will, published for", w.clientId + ")")
+print("retained status:", b.retained("devices/#").map((m) => `${m.topic}=${m.payload}`))
+dev.close()
+
+// a clean disconnect does NOT publish the will
+const dev2 = mqtt.connect(b.url, {
+    clientId: "pump-2",
+    will: { topic: "devices/pump-2/status", payload: "offline", retain: true },
+})?
+dev2.publish("devices/pump-2/status", "online", { retain: true })?
+const p2 = presence.next(2s)
+print("presence:", p2.topic, p2.payload)
+dev2.close()
+print("after a clean DISCONNECT:", presence.next(300ms))
+b.close()

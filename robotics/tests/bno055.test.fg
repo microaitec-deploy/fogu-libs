@@ -1,0 +1,101 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { BNO055, MODE_NDOF, MODE_IMU, MODE_CONFIG } from "../sensors/bno055.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x28, new RegisterDevice())
+    c.set(0x00, 0xA0)
+    c.set(0x08, [0x00, 0x00, 0x64, 0x00, 0xD5, 0x03])           // accel 0, 1.00, 9.81 m/s^2
+    c.set(0x0E, [0x40, 0x01, 0xC0, 0xFE, 0x08, 0x00])           // mag 20, -20, 0.5 uT
+    c.set(0x14, [0x10, 0x00, 0xF0, 0xFF, 0x84, 0x03])           // gyro 1, -1, 56.25 dps
+    c.set(0x1A, [0xA0, 0x05, 0x30, 0xFD, 0xA0, 0x00])           // heading 90, roll -45, pitch 10
+    c.set(0x20, [0x00, 0x40, 0x00, 0x00, 0x00, 0xE0, 0x00, 0x20]) // w 1, x 0, y -0.5, z 0.5
+    c.set(0x28, [0x9C, 0xFF, 0x00, 0x00, 0x32, 0x00])           // linear accel -1, 0, 0.5
+    c.set(0x34, 25)
+    c.set(0x35, 0xF3)                                           // sys 3, gyro 3, accel 0, mag 3
+    c.set(0x36, 0x0F)
+    c.set(0x39, 0x05)
+    return c
+}
+
+test("begin: reset sequence and operation mode", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let imu = new BNO055(bus)
+    expect(imu.begin()?).toBe(0xA0)
+    expect(c.writes).toEqual([[0x3D, 0x00], [0x3F, 0x20], [0x3E, 0x00], [0x07, 0x00], [0x3F, 0x00], [0x3D, 0x0C]])
+    expect(imu.mode).toBe(MODE_NDOF)
+    imu.setMode(MODE_IMU)?
+    expect(c.get(0x3D)).toBe(0x08)
+    const [_, err] = imu.setMode(0x0D)
+    expect(err).toBeError()
+    c.set(0x00, 0xA1)
+    const [_2, idErr] = imu.begin()
+    expect(idErr.message).toBe("bno055: unexpected chip id 0xa1")
+    return nil
+})
+
+test("fusion outputs in the default units", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let imu = new BNO055(bus)
+    imu.begin()?
+    const e = imu.euler()?
+    expect(e).toEqual({ heading: 90.0, roll: -45.0, pitch: 10.0 })
+    const q = imu.quaternion()?
+    expect(q).toEqual({ w: 1.0, x: 0.0, y: -0.5, z: 0.5 })
+    const a = imu.accel()?
+    expect(a.y).toBeCloseTo(1.0, 1.0e-9)
+    expect(a.z).toBeCloseTo(9.81, 1.0e-9)
+    const m = imu.mag()?
+    expect(m).toEqual({ x: 20.0, y: -20.0, z: 0.5 })
+    const g = imu.gyro()?
+    expect(g).toEqual({ x: 1.0, y: -1.0, z: 56.25 })
+    const l = imu.linearAccel()?
+    expect(l.x).toBeCloseTo(-1.0, 1.0e-9)
+    expect(l.z).toBeCloseTo(0.5, 1.0e-9)
+    expect(imu.temperature()?).toBeCloseTo(25.0, 1.0e-9)
+    return nil
+})
+
+test("calibration and system status", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let imu = new BNO055(bus)
+    imu.begin()?
+    expect(imu.calibration()?).toEqual({ sys: 3, gyro: 3, accel: 0, mag: 3 })
+    expect(imu.isCalibrated()?).toBe(false)
+    c.set(0x35, 0xFF)
+    expect(imu.isCalibrated()?).toBe(true)
+    expect(imu.status()?).toEqual({ status: 5, selfTest: 0x0F, error: 0 })
+    return nil
+})
+
+test("units, crystal and offsets go through CONFIG mode", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let imu = new BNO055(bus)
+    imu.begin()?
+    const n = len(c.writes)
+    expect(imu.setUnits(true, false, true, true)?).toBe(0x15)
+    expect(c.writes.slice(n)).toEqual([[0x3D, 0x00], [0x3B, 0x15], [0x3D, 0x0C]])
+    // 1 LSB per mg, 900 LSB per rad, 2 LSB per °F
+    expect((imu.accel()?).z).toBeCloseTo(981.0, 1.0e-9)
+    expect((imu.euler()?).heading).toBeCloseTo(1.6, 1.0e-9)
+    expect(imu.temperature()?).toBeCloseTo(12.5, 1.0e-9)
+    imu.setExternalCrystal(true)?
+    expect(c.get(0x3F)).toBe(0x80)
+    expect(c.get(0x3D)).toBe(0x0C)
+
+    let profile = []
+    for i in 0..22 { profile.push(i + 1) }
+    imu.setOffsets(profile)?
+    expect(c.regs.slice(0x55, 0x6B)).toEqual(profile)
+    expect((imu.getOffsets()?).toList()).toEqual(profile)
+    expect(imu.mode).toBe(MODE_NDOF)
+    expect(c.get(0x3D)).toBe(0x0C)
+    const [_, err] = imu.setOffsets([1, 2, 3])
+    expect(err).toBeError()
+    expect(MODE_CONFIG).toBe(0)
+    return nil
+})

@@ -1,0 +1,68 @@
+// The I2C master on real pins: open-drain SCL and SDA with `tristate`.
+//
+//   fogu examples/05-i2c-pins.fg
+//
+// The top module sends one byte to the device at address 0x3C when `go`
+// pulses, and shows on `acked` whether the device answered. The simulation
+// plays a bus with pull-ups and no device, then one where "something" pulls
+// SDA low during the acknowledge bit.
+
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { i2cMaster } from "../components.fg"
+
+const ADDRESS = 0x3C
+
+let m = new Module("i2c_probe")
+const clk = m.input("clk")
+const go = m.input("go")
+const scl = m.inout("scl")
+const sda = m.inout("sda")
+const acked = m.outputReg("acked")
+const busy = m.output("busy")
+
+const sclOe = m.wire("scl_oe")
+const sdaOe = m.wire("sda_oe")
+const ready = m.wire("ready")
+const done = m.wire("done")
+const ack = m.wire("ack")
+m.tristate(scl, sclOe, 0)               // pull low or release: never drive high
+m.tristate(sda, sdaOe, 0)
+m.instance(i2cMaster({ div: 4 }), "u_i2c", {
+    clk: clk, rst: 0,
+    cmd_valid: go, cmd_start: 1, cmd_stop: 1, cmd_read: 0, cmd_ack: 0,
+    din: (ADDRESS << 1) | 0,            // address and the write bit
+    sda_i: sda,
+    ready: ready, done: done, ack: ack, scl_oe: sclOe, sda_oe: sdaOe,
+})
+m.assign(busy, ready.not())
+m.sync(clk, fn(b) {
+    b.when(done, fn(c) { c.set(acked, ack) })
+})
+
+fn probe(devicePresent) {
+    const sim = simulate(m)?
+    sim.set("scl", 1)                   // the pull-up resistors
+    sim.set("sda", 1)
+    sim.set("go", 1)
+    sim.tick()
+    sim.set("go", 0)
+    let clocks = 0
+    let before = 1
+    while sim.get("busy") == 1 {
+        // A device holds SDA low while the ninth clock pulse is high or coming.
+        const ninth = clocks == 8 && sim.get("scl") == 0 || clocks == 9 && sim.get("scl") == 1
+        sim.set("sda", match devicePresent && ninth { true => 0, false => 1 })
+        sim.tick()
+        if before == 0 && sim.get("scl") == 1 { clocks += 1 }
+        before = sim.get("scl")
+    }
+    sim.tick()                          // `acked` is registered one cycle after `done`
+    return sim.get("acked"), nil
+}
+
+print("empty bus:    acked =", probe(false)?)
+print("with device:  acked =", probe(true)?)
+print()
+print(emit(m)?)

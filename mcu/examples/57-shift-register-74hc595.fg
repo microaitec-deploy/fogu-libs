@@ -1,0 +1,36 @@
+// 57 - 74HC595: 8 more outputs from 3 pins — a light runs along 8 LEDs (the
+// job of Arduino's shiftOut() / the ShiftRegister74HC595 library).
+// Wiring (Uno): 74HC595 pin 16 (VCC) -> 5 V, pin 8 (GND) -> GND, pin 14 (SER)
+// -> D11 (MOSI), pin 11 (SRCLK) -> D13 (SCK), pin 12 (RCLK, the latch) -> D10,
+// pin 13 (OE) -> GND, pin 10 (SRCLR) -> 5 V; an LED with a 330 ohm resistor
+// from each of QA..QH (pins 15, 1..7) to GND. A second chip: its SER to pin 9
+// (QH') of the first, SRCLK and RCLK in parallel — then begin(dev, 2).
+// Other boards: only the pin names change. MOSI / SCK are the default SPI pins
+// (Pico GP19 / GP18, ESP32-C3 GPIO6 / GPIO4, ESP32 GPIO23 / GPIO18, STM32
+// PA7 / PA5), any free pin is the latch, and the chip runs from 3.3 V too.
+// Without SPI, on any three pins:
+//   hc595.beginPins(mcu.pin("D4"), mcu.pin("D5"), mcu.pin("D6"), 1)   // data, clock, latch
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import hc595 from "mcu/drivers/hc595"
+
+const dev = mcu.spi({ cs: "D10" })
+hc595.begin(dev, 1)                           // all 8 outputs low
+
+// every output on, one after the other, then all off
+for n in 0..hc595.outputs() {
+    hc595.write(n, true)
+    mcu.delay(100ms)
+}
+hc595.fill(0)
+
+let at: u8 = 0                            // 0..7: one byte of RAM
+let step: i8 = 1
+loop {
+    hc595.writeByte(0, 1 << at)               // one LED: bit 0 = QA … bit 7 = QH
+    at += step
+    if at == 7 || at == 0 {
+        step = -step
+    }
+    mcu.delay(80ms)
+}

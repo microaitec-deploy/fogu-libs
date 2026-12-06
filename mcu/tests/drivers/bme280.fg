@@ -1,0 +1,51 @@
+// Driver test: BME280 on a simulated I2C device that holds the calibration and
+// the raw data of the BMP280 datasheet's worked example (see bme280.json and
+// tests/drivers/reference.py for where every number comes from), a BMP280
+// with the same numbers, another chip, and a BME280 that stays busy.
+import mcu from "mcu"
+import bme280 from "mcu/drivers/bme280"
+
+fn near(value: int, want: int, tolerance: int): bool {
+    return value >= want - tolerance && value <= want + tolerance
+}
+
+const bus = mcu.i2c()
+print("begin", bme280.begin(bus, 0x76), bme280.hasHumidity())
+print("read", bme280.read(), bme280.temperature(), bme280.pressure(), bme280.humidity())
+// the barometric formula in floating point gives 55.8 m, 1000.1 m, 9165.2 m and -111.2 m;
+// the table is allowed 0.4 m (1 m at 9 km)
+print("altitude", near(bme280.altitude(101325), 558, 4), near(bme280.altitudeOf(89875, 101325), 10001, 4), near(bme280.altitudeOf(30000, 101325), 91652, 10), near(bme280.altitudeOf(101325, 100000), -1112, 4))
+// the conversion alone, at a cold, high-pressure point
+print("cold", bme280.compensate(430000, 300000, 22000), bme280.temperature(), bme280.pressure(), bme280.humidity())
+// x2, x16 and x4 oversampling: ctrl_hum 0x03, ctrl_meas 010 101 01 = 0x55
+bme280.oversampling(2, 5, 3)
+print("oversampled", bme280.read(), bme280.temperature(), bme280.pressure(), bme280.humidity())
+bme280.oversampling(1, 1, 1)
+// a BMP280 (id 0x58) with the same calibration and data: no humidity, 6 data bytes
+print("bmp280", bme280.begin(bus, 0x77), bme280.hasHumidity(), bme280.read(), bme280.temperature(), bme280.pressure(), bme280.humidity())
+// another chip's id (0x55, a BMP180): begin fails, and so does read
+print("other chip", bme280.begin(bus, 0x74), bme280.read())
+// a chip that never finishes its conversion (status bit 3 stays set): read gives up
+print("busy", bme280.begin(bus, 0x75), bme280.read(), bme280.temperature())
+// nothing answers: begin fails, read fails, the last values stay
+print("absent", bme280.begin(bus, 0x70), bme280.read(), bme280.temperature())
+
+// numbers that cannot be a measurement must not stop the program
+let ff = mcu.bytes(24)
+for i in 0..24 {
+    ff[i] = 255
+}
+let seven = [255, 127, 255, 127, 255, 127, 128]
+print("short", bme280.loadCalibration([1, 2, 3], 0, []))
+// a raw humidity far above what the calibration calls 100 % reads as 100 %
+print("saturated", bme280.loadCalibration([112, 107, 67, 103, 24, 252, 125, 142, 67, 214, 208, 11, 39, 11, 140, 0, 249, 255, 140, 60, 248, 198, 112, 23], 75, [88, 2, 0, 19, 41, 3, 30]), bme280.compensate(519888, 415148, 65535), bme280.humidity(), bme280.compensate(519888, 415148, 0), bme280.humidity())
+print("all ones", bme280.loadCalibration(ff, 255, seven))
+let r = bme280.compensate(0, 0, 0)
+r = bme280.compensate(1048575, 1048575, 65535)
+r = bme280.compensate(1048575, 0, 0)
+r = bme280.compensate(0, 1048575, 65535)
+// a pressure coefficient outside what the 32-bit formula can take is refused
+ff[17] = 127
+print("refused", bme280.loadCalibration(ff, 0, []), bme280.compensate(519888, 415148, 0))
+print("all zeros", bme280.loadCalibration(mcu.bytes(24), 0, []), bme280.compensate(519888, 415148, 0))
+print("done")

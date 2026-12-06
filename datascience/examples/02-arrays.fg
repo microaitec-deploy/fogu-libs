@@ -1,0 +1,32 @@
+// Arrays: create, vector math with broadcasting, statistics, linear algebra.
+import np from "datascience/array"
+
+// daily temperatures (°C) for two cities, one row per city
+const temps = np.array([[18, 21, 24, 22, 19], [25, 27, 30, 29, 26]])
+print("shape:", temps.shape, "size:", temps.size)
+
+// element-wise math: Celsius → Fahrenheit
+print("fahrenheit:", temps.mul(1.8).add(32).round(1).toList())
+
+// statistics: overall, per row (axis 1) and per column (axis 0)
+print("mean:", temps.mean(), "max:", temps.max())
+print("per city mean:", temps.mean(1).toList())
+print("per day spread:", temps.max(0).sub(temps.min(0)).toList())
+print("std per city:", temps.std(1).round(2).toList())
+
+// boolean masks are arrays of 1/0; `where` picks values
+const hot = temps.gt(25)
+print("hot days per city:", hot.sum(1).toList())
+print("capped at 25:", np.where(hot, 25, temps).toList())
+
+// vectors and matrices
+const v = np.array([3, 4])
+print("norm:", v.norm(), "dot:", v.dot(np.array([1, 2])))
+const m = np.array([[2, 1], [1, 3]])
+const mInv = m.inv()?                // an error value if m is singular
+print("inverse:", mInv.round(3).toList(), "det:", m.det())
+print("solve m·x = [3, 5]:", mInv.dot(np.array([3, 5])).round(3).toList())
+
+// generated data (seeded, so the output is the same every run)
+print("linspace:", np.linspace(0, 1, 5).toList())
+print("random:", np.random([2, 3], { seed: 42 }).round(3).toList())

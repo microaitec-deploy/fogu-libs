@@ -1,0 +1,70 @@
+// Driver test: stepper on two simulated step/direction drivers (stepper.json)
+// that count the rising edges of STEP and measure the pulses: an A4988 on
+// PB0 / PB1 that lists every step interval, a DRV8825 with an enable pin on
+// PB2 / PB3 / PB4. The times are those of the mock's clock (see .expected).
+// Not covered: a missing driver or motor (nothing answers on these pins).
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import stepper from "mcu/drivers/stepper"
+import bits from "mcu/drivers/bits"
+
+// the helpers the timing rests on
+print("usSince", bits.usSince(1000, 400), bits.usSince(5, -3), bits.usSince(-5, -10), bits.usSince(-2147483647 - 1 + 5, 2147483647 - 10), bits.usSince(2147483647, -2147483647 - 1), bits.usSince(-1, 0))
+print("isqrt", bits.isqrt(0), bits.isqrt(1), bits.isqrt(99), bits.isqrt(100), bits.isqrt(3000), bits.isqrt(2147395599), bits.isqrt(2147395600), bits.isqrt(2147483647))
+
+print("no begin", stepper.move(5), stepper.tick(), stepper.moving())
+print("begin", stepper.begin(mcu.pin("PB0"), mcu.pin("PB1")), stepper.position())
+// a constant speed, there and back
+print("1000/s", stepper.speed(1000), stepper.move(5), stepper.position())
+mcu.delay(60ms)
+print("3000/s", stepper.speed(3000), stepper.move(-3), stepper.position(), stepper.remaining())
+mcu.delay(60ms)
+// a ramp: up, the peak, down
+print("ramp", stepper.acceleration(100000), stepper.speed(2000), stepper.speedAt(0), stepper.speedAt(1), stepper.speedAt(2), stepper.speedAt(3), stepper.speedAt(19), stepper.speedAt(20), stepper.speedAt(1000000), stepper.speedAt(-1))
+print("move 6", stepper.move(6), stepper.position())
+mcu.delay(60ms)
+print("refused", stepper.speed(0), stepper.speed(40001), stepper.acceleration(-1), stepper.acceleration(1000001), stepper.pulseWidth(0), stepper.pulseWidth(1001), stepper.target(500000001), stepper.move(-500000001), stepper.position())
+
+// the second driver
+const step2 = mcu.pin("PB2")
+const dir2 = mcu.pin("PB3")
+print("begin 2", stepper.begin(step2, dir2), stepper.position())
+stepper.enablePin(mcu.pin("PB4"))
+// a nearer target while the motor is too fast to stop there: it passes it and comes back
+stepper.target(10)
+while stepper.position() < 5 {
+    stepper.tick()
+}
+stepper.target(6)
+stepper.run()
+print("turned back", stepper.position(), stepper.moving())
+mcu.delay(60ms)
+// stop() on the way up
+stepper.target(106)
+while stepper.position() < 14 {
+    stepper.tick()
+}
+print("moving", stepper.moving(), stepper.acceleration(5), stepper.setPosition(0))
+stepper.stop()
+stepper.run()
+print("stopped", stepper.position(), stepper.moving())
+mcu.delay(60ms)
+// a lower speed on the way: no jump down
+stepper.target(82)
+while stepper.position() < 34 {
+    stepper.tick()
+}
+print("slower", stepper.speed(1000))
+stepper.run()
+print("arrived", stepper.position(), stepper.setPosition(1000), stepper.position(), stepper.setPosition(82))
+mcu.delay(60ms)
+// a disabled driver chip ignores the pulses
+stepper.disable()
+print("disabled", stepper.acceleration(0), stepper.move(3), stepper.position())
+mcu.delay(60ms)
+stepper.enable()
+// without state
+print("pulses", stepper.pulses(step2, dir2, -4, 5000), stepper.pulses(step2, dir2, 4, 0), stepper.pulses(step2, dir2, 4, 40001))
+mcu.delay(60ms)
+print("done")

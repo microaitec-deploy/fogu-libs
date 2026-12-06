@@ -1,0 +1,471 @@
+// robotics/sensors/vl53l0x — STMicroelectronics VL53L0X time-of-flight ranging
+// sensor (I2C 0x29), up to about 2 m. A port of the Pololu Arduino library,
+// itself derived from ST's VL53L0X API: same initialisation sequence, SPAD
+// setup, tuning settings, timing budget and VCSEL period maths.
+//
+//   import { VL53L0X } from "robotics/sensors/vl53l0x"
+//   let tof = new VL53L0X(bus)
+//   tof.begin()?
+//   tof.setMeasurementTimingBudget(200000)?   // 200 ms: high accuracy
+//   print(tof.readSingle()?)                  // millimetres (8190+ = out of range)
+//   tof.startContinuous(100)?                 // or: one measurement every 100 ms
+//   print(tof.readContinuous()?)
+
+import { I2CDevice, delayMs } from "../core/bus.fg"
+import { bor, bit, setBit, clearBit, shl } from "../core/bits.fg"
+
+export const REG_SYSRANGE_START = 0x00
+export const REG_SYSTEM_SEQUENCE_CONFIG = 0x01
+export const REG_SYSTEM_INTERMEASUREMENT_PERIOD = 0x04
+export const REG_SYSTEM_INTERRUPT_CONFIG_GPIO = 0x0A
+export const REG_SYSTEM_INTERRUPT_CLEAR = 0x0B
+export const REG_RESULT_INTERRUPT_STATUS = 0x13
+export const REG_RESULT_RANGE_STATUS = 0x14
+export const REG_GLOBAL_CONFIG_VCSEL_WIDTH = 0x32
+export const REG_ALGO_PHASECAL = 0x30
+export const REG_FINAL_RANGE_MIN_COUNT_RATE_RTN_LIMIT = 0x44
+export const REG_MSRC_CONFIG_TIMEOUT_MACROP = 0x46
+export const REG_FINAL_RANGE_VALID_PHASE_LOW = 0x47
+export const REG_FINAL_RANGE_VALID_PHASE_HIGH = 0x48
+export const REG_DYNAMIC_SPAD_NUM_REQUESTED_REF_SPAD = 0x4E
+export const REG_DYNAMIC_SPAD_REF_EN_START_OFFSET = 0x4F
+export const REG_PRE_RANGE_VCSEL_PERIOD = 0x50
+export const REG_PRE_RANGE_TIMEOUT_MACROP_HI = 0x51
+export const REG_PRE_RANGE_VALID_PHASE_LOW = 0x56
+export const REG_PRE_RANGE_VALID_PHASE_HIGH = 0x57
+export const REG_MSRC_CONFIG_CONTROL = 0x60
+export const REG_FINAL_RANGE_VCSEL_PERIOD = 0x70
+export const REG_FINAL_RANGE_TIMEOUT_MACROP_HI = 0x71
+export const REG_GPIO_HV_MUX_ACTIVE_HIGH = 0x84
+export const REG_VHV_CONFIG_PAD_SCL_SDA_EXTSUP_HV = 0x89
+export const REG_I2C_SLAVE_DEVICE_ADDRESS = 0x8A
+export const REG_GLOBAL_CONFIG_SPAD_ENABLES_REF_0 = 0xB0
+export const REG_GLOBAL_CONFIG_REF_EN_START_SELECT = 0xB6
+export const REG_IDENTIFICATION_MODEL_ID = 0xC0       // 0xEE
+export const REG_OSC_CALIBRATE_VAL = 0xF8
+
+// DefaultTuningSettings of ST's vl53l0x_tuning.h: register, value, register,
+// value … as one flat packed byte list.
+const TUNING: list<u8> = [
+    0xFF, 0x01,  0x00, 0x00,  0xFF, 0x00,  0x09, 0x00,  0x10, 0x00,  0x11, 0x00,  0x24, 0x01,
+    0x25, 0xFF,  0x75, 0x00,  0xFF, 0x01,  0x4E, 0x2C,  0x48, 0x00,  0x30, 0x20,  0xFF, 0x00,
+    0x30, 0x09,  0x54, 0x00,  0x31, 0x04,  0x32, 0x03,  0x40, 0x83,  0x46, 0x25,  0x60, 0x00,
+    0x27, 0x00,  0x50, 0x06,  0x51, 0x00,  0x52, 0x96,  0x56, 0x08,  0x57, 0x30,  0x61, 0x00,
+    0x62, 0x00,  0x64, 0x00,  0x65, 0x00,  0x66, 0xA0,  0xFF, 0x01,  0x22, 0x32,  0x47, 0x14,
+    0x49, 0xFF,  0x4A, 0x00,  0xFF, 0x00,  0x7A, 0x0A,  0x7B, 0x00,  0x78, 0x21,  0xFF, 0x01,
+    0x23, 0x34,  0x42, 0x00,  0x44, 0xFF,  0x45, 0x26,  0x46, 0x05,  0x40, 0x40,  0x0E, 0x06,
+    0x20, 0x1A,  0x43, 0x40,  0xFF, 0x00,  0x34, 0x03,  0x35, 0x44,  0xFF, 0x01,  0x31, 0x04,
+    0x4B, 0x09,  0x4C, 0x05,  0x4D, 0x04,  0xFF, 0x00,  0x44, 0x00,  0x45, 0x20,  0x47, 0x08,
+    0x48, 0x28,  0x67, 0x00,  0x70, 0x04,  0x71, 0x01,  0x72, 0xFE,  0x76, 0x00,  0x77, 0x00,
+    0xFF, 0x01,  0x0D, 0x01,  0xFF, 0x00,  0x80, 0x01,  0x01, 0xF8,  0xFF, 0x01,  0x8E, 0x01,
+    0x00, 0x01,  0xFF, 0x00,  0x80, 0x00
+]
+
+// Overheads of the sequence steps, microseconds.
+const START_OVERHEAD = 1910
+const END_OVERHEAD = 960
+const MSRC_OVERHEAD = 660
+const TCC_OVERHEAD = 590
+const DSS_OVERHEAD = 690
+const PRE_RANGE_OVERHEAD = 660
+const FINAL_RANGE_OVERHEAD = 550
+
+// VCSEL period register value <-> period in PCLKs.
+export fn decodeVcselPeriod(reg: int): int { return (reg + 1) * 2 }
+export fn encodeVcselPeriod(pclks: int): int { return pclks / 2 - 1 }
+
+// Macro period in nanoseconds for a VCSEL period (PLL period 1655 ps, 2304 PCLKs).
+export fn macroPeriodNs(vcselPclks: int): int { return (2304 * vcselPclks * 1655 + 500) / 1000 }
+
+// Sequence step timeout register format "(LSByte * 2^MSByte) + 1" -> MCLKs.
+export fn decodeTimeout(reg: int): int {
+    const shift = reg / 256
+    if shift >= 16 { return 1 }          // shifted out of the 16-bit word
+    return (shl(reg % 256, shift) % 65536 + 1) % 65536
+}
+
+// MCLKs -> timeout register format.
+export fn encodeTimeout(mclks: int): int {
+    if mclks <= 0 { return 0 }
+    let ls = mclks - 1
+    let ms = 0
+    while ls > 255 {
+        ls = ls / 2
+        ms += 1
+    }
+    return ms * 256 + ls
+}
+
+export fn timeoutMclksToUs(mclks: int, vcselPclks: int): int {
+    return (mclks * macroPeriodNs(vcselPclks) + 500) / 1000
+}
+
+export fn timeoutUsToMclks(us: int, vcselPclks: int): int {
+    const macro = macroPeriodNs(vcselPclks)
+    return (us * 1000 + macro / 2) / macro
+}
+
+export struct VL53L0X {
+    dev = nil
+    stopVariable = 0
+    timingBudgetUs = 0
+    ioTimeoutMs = 500       // 0 = wait forever
+
+    new(bus, addr: int = 0x29) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Changes the I2C address (volatile: the chip returns to 0x29 at power-up).
+    setAddress(addr: int) {
+        this.dev.writeU8(REG_I2C_SLAVE_DEVICE_ADDRESS, addr % 128)?
+        this.dev.addr = addr
+        return nil
+    }
+
+    // Initialises the sensor: data init, static init (SPAD map and tuning
+    // settings) and the reference calibrations. `io2v8` selects 2.8 V I/O
+    // (the usual breakout boards) instead of 1.8 V.
+    begin(io2v8: bool = true) {
+        const d = this.dev
+        const id = d.readU8(REG_IDENTIFICATION_MODEL_ID)?
+        if id != 0xEE { return nil, error("vl53l0x: unexpected model id 0x" + bytes([id]).hex()) }
+
+        // VL53L0X_DataInit()
+        if io2v8 {
+            const hv = d.readU8(REG_VHV_CONFIG_PAD_SCL_SDA_EXTSUP_HV)?
+            d.writeU8(REG_VHV_CONFIG_PAD_SCL_SDA_EXTSUP_HV, bor(hv, 0x01))?
+        }
+        d.writeU8(0x88, 0x00)?                         // I2C standard mode
+        d.writeU8(0x80, 0x01)?
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(0x00, 0x00)?
+        this.stopVariable = d.readU8(0x91)?
+        d.writeU8(0x00, 0x01)?
+        d.writeU8(0xFF, 0x00)?
+        d.writeU8(0x80, 0x00)?
+        // Disable the SIGNAL_RATE_MSRC (bit 1) and SIGNAL_RATE_PRE_RANGE (bit 4) limit checks.
+        const msrc = d.readU8(REG_MSRC_CONFIG_CONTROL)?
+        d.writeU8(REG_MSRC_CONFIG_CONTROL, bor(msrc, 0x12))?
+        this.setSignalRateLimit(0.25)?
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0xFF)?
+
+        // VL53L0X_StaticInit(): reference SPADs
+        const info = this.spadInfo()?
+        let map = (d.readReg(REG_GLOBAL_CONFIG_SPAD_ENABLES_REF_0, 6)?).toList()
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(REG_DYNAMIC_SPAD_REF_EN_START_OFFSET, 0x00)?
+        d.writeU8(REG_DYNAMIC_SPAD_NUM_REQUESTED_REF_SPAD, 0x2C)?
+        d.writeU8(0xFF, 0x00)?
+        d.writeU8(REG_GLOBAL_CONFIG_REF_EN_START_SELECT, 0xB4)?
+        let first = 0
+        if info.aperture { first = 12 }                // 12 is the first aperture SPAD
+        let enabled = 0
+        for i in 0..48 {
+            if i < first || enabled == info.count {
+                // Lower than the first one to enable, or enough enabled already.
+                map[i / 8] = clearBit(map[i / 8], i % 8)
+            } else if bit(map[i / 8], i % 8) {
+                enabled += 1
+            }
+        }
+        d.writeReg(REG_GLOBAL_CONFIG_SPAD_ENABLES_REF_0, map)?
+
+        // Default tuning settings.
+        for t in 0..(len(TUNING) / 2) { d.writeU8(TUNING[t * 2], TUNING[t * 2 + 1])? }
+
+        // Interrupt: new sample ready, active low.
+        d.writeU8(REG_SYSTEM_INTERRUPT_CONFIG_GPIO, 0x04)?
+        const mux = d.readU8(REG_GPIO_HV_MUX_ACTIVE_HIGH)?
+        d.writeU8(REG_GPIO_HV_MUX_ACTIVE_HIGH, clearBit(mux, 4))?
+        d.writeU8(REG_SYSTEM_INTERRUPT_CLEAR, 0x01)?
+
+        const budget = this.getMeasurementTimingBudget()?
+        // Disable MSRC and TCC; recalculate the budget with them off.
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0xE8)?
+        this.setMeasurementTimingBudget(budget)?
+
+        // VL53L0X_PerformRefCalibration(): VHV, then phase calibration.
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0x01)?
+        this.singleRefCalibration(0x40)?
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0x02)?
+        this.singleRefCalibration(0x00)?
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0xE8)?   // restore the sequence steps
+        return id, nil
+    }
+
+    // Return signal rate limit in mega counts per second: the minimum
+    // amplitude of the reflected signal for a valid reading (default 0.25;
+    // lower it for longer range, at the cost of more bad readings).
+    setSignalRateLimit(mcps) {
+        if mcps < 0 || mcps > 511.99 { return nil, error("vl53l0x: signal rate limit must be 0..511.99 MCPS") }
+        // Q9.7 fixed point.
+        return this.dev.writeU16BE(REG_FINAL_RANGE_MIN_COUNT_RATE_RTN_LIMIT, int(mcps * 128))
+    }
+
+    getSignalRateLimit() {
+        const raw = this.dev.readU16BE(REG_FINAL_RANGE_MIN_COUNT_RATE_RTN_LIMIT)?
+        return raw / 128.0, nil
+    }
+
+    // Reference SPAD count and type from the NVM: { count, aperture }.
+    spadInfo() {
+        const d = this.dev
+        d.writeU8(0x80, 0x01)?
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(0x00, 0x00)?
+        d.writeU8(0xFF, 0x06)?
+        const a = d.readU8(0x83)?
+        d.writeU8(0x83, setBit(a, 2))?
+        d.writeU8(0xFF, 0x07)?
+        d.writeU8(0x81, 0x01)?
+        d.writeU8(0x80, 0x01)?
+        d.writeU8(0x94, 0x6B)?
+        d.writeU8(0x83, 0x00)?
+        let waited = 0
+        while true {
+            const s = d.readU8(0x83)?
+            if s != 0x00 { break }
+            waited += 1
+            if this.ioTimeoutMs > 0 && waited > this.ioTimeoutMs { return nil, error("vl53l0x: timeout reading the SPAD info") }
+            delayMs(1)
+        }
+        d.writeU8(0x83, 0x01)?
+        const tmp = d.readU8(0x92)?
+        d.writeU8(0x81, 0x00)?
+        d.writeU8(0xFF, 0x06)?
+        const b = d.readU8(0x83)?
+        d.writeU8(0x83, clearBit(b, 2))?
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(0x00, 0x01)?
+        d.writeU8(0xFF, 0x00)?
+        d.writeU8(0x80, 0x00)?
+        return { count: tmp % 128, aperture: tmp >= 128 }, nil
+    }
+
+    // Which sequence steps are enabled: { tcc, dss, msrc, preRange, finalRange }.
+    sequenceStepEnables() {
+        const c = this.dev.readU8(REG_SYSTEM_SEQUENCE_CONFIG)?
+        return { tcc: bit(c, 4), dss: bit(c, 3), msrc: bit(c, 2), preRange: bit(c, 6), finalRange: bit(c, 7) }, nil
+    }
+
+    // The timeouts of the sequence steps, in MCLKs and microseconds.
+    sequenceStepTimeouts(preRangeEnabled: bool) {
+        const d = this.dev
+        const prePclks = this.getVcselPulsePeriod("pre")?
+        const msrcReg = d.readU8(REG_MSRC_CONFIG_TIMEOUT_MACROP)?
+        const msrcMclks = msrcReg + 1
+        const preReg = d.readU16BE(REG_PRE_RANGE_TIMEOUT_MACROP_HI)?
+        const preMclks = decodeTimeout(preReg)
+        const finalPclks = this.getVcselPulsePeriod("final")?
+        const finalReg = d.readU16BE(REG_FINAL_RANGE_TIMEOUT_MACROP_HI)?
+        let finalMclks = decodeTimeout(finalReg)
+        if preRangeEnabled { finalMclks = (finalMclks - preMclks + 65536) % 65536 }
+        return {
+            preRangePclks: prePclks,
+            finalRangePclks: finalPclks,
+            msrcMclks: msrcMclks,
+            preRangeMclks: preMclks,
+            finalRangeMclks: finalMclks,
+            msrcUs: timeoutMclksToUs(msrcMclks, prePclks),
+            preRangeUs: timeoutMclksToUs(preMclks, prePclks),
+            finalRangeUs: timeoutMclksToUs(finalMclks, finalPclks)
+        }, nil
+    }
+
+    // The time one measurement takes, in microseconds.
+    getMeasurementTimingBudget() {
+        const en = this.sequenceStepEnables()?
+        const t = this.sequenceStepTimeouts(en.preRange)?
+        let budget = START_OVERHEAD + END_OVERHEAD
+        if en.tcc { budget += t.msrcUs + TCC_OVERHEAD }
+        if en.dss {
+            budget += 2 * (t.msrcUs + DSS_OVERHEAD)
+        } else if en.msrc {
+            budget += t.msrcUs + MSRC_OVERHEAD
+        }
+        if en.preRange { budget += t.preRangeUs + PRE_RANGE_OVERHEAD }
+        if en.finalRange { budget += t.finalRangeUs + FINAL_RANGE_OVERHEAD }
+        this.timingBudgetUs = budget
+        return budget, nil
+    }
+
+    // Sets the time allowed for one measurement, in microseconds (about
+    // 20000 minimum; default about 33000). A longer budget gives a more
+    // accurate reading: the final range step gets what the others leave.
+    setMeasurementTimingBudget(budgetUs: int) {
+        const en = this.sequenceStepEnables()?
+        const t = this.sequenceStepTimeouts(en.preRange)?
+        let used = START_OVERHEAD + END_OVERHEAD
+        if en.tcc { used += t.msrcUs + TCC_OVERHEAD }
+        if en.dss {
+            used += 2 * (t.msrcUs + DSS_OVERHEAD)
+        } else if en.msrc {
+            used += t.msrcUs + MSRC_OVERHEAD
+        }
+        if en.preRange { used += t.preRangeUs + PRE_RANGE_OVERHEAD }
+        if en.finalRange {
+            used += FINAL_RANGE_OVERHEAD
+            if used > budgetUs { return nil, error("vl53l0x: timing budget too small (needs more than " + str(used) + " us)") }
+            // The final range timeout register includes the pre-range timeout.
+            let mclks = timeoutUsToMclks(budgetUs - used, t.finalRangePclks)
+            if en.preRange { mclks += t.preRangeMclks }
+            this.dev.writeU16BE(REG_FINAL_RANGE_TIMEOUT_MACROP_HI, encodeTimeout(mclks))?
+            this.timingBudgetUs = budgetUs
+        }
+        return nil
+    }
+
+    // VCSEL pulse period in PCLKs: `kind` "pre" (12, 14, 16, 18) or "final"
+    // (8, 10, 12, 14). Longer periods increase the range.
+    setVcselPulsePeriod(kind: str, pclks: int) {
+        const d = this.dev
+        const reg = encodeVcselPeriod(pclks)
+        const en = this.sequenceStepEnables()?
+        const t = this.sequenceStepTimeouts(en.preRange)?
+        if kind == "pre" {
+            const i = [12, 14, 16, 18].index_of(pclks)
+            if i < 0 { return nil, error("vl53l0x: pre-range VCSEL period must be 12, 14, 16 or 18") }
+            d.writeU8(REG_PRE_RANGE_VALID_PHASE_HIGH, [0x18, 0x30, 0x40, 0x50][i])?
+            d.writeU8(REG_PRE_RANGE_VALID_PHASE_LOW, 0x08)?
+            d.writeU8(REG_PRE_RANGE_VCSEL_PERIOD, reg)?
+            // Keep the timeouts in microseconds across the period change.
+            const preMclks = timeoutUsToMclks(t.preRangeUs, pclks) % 65536
+            d.writeU16BE(REG_PRE_RANGE_TIMEOUT_MACROP_HI, encodeTimeout(preMclks))?
+            const msrcMclks = timeoutUsToMclks(t.msrcUs, pclks) % 65536
+            let m = (msrcMclks + 255) % 256
+            if msrcMclks > 256 { m = 255 }
+            d.writeU8(REG_MSRC_CONFIG_TIMEOUT_MACROP, m)?
+        } else if kind == "final" {
+            const i = [8, 10, 12, 14].index_of(pclks)
+            if i < 0 { return nil, error("vl53l0x: final range VCSEL period must be 8, 10, 12 or 14") }
+            d.writeU8(REG_FINAL_RANGE_VALID_PHASE_HIGH, [0x10, 0x28, 0x38, 0x48][i])?
+            d.writeU8(REG_FINAL_RANGE_VALID_PHASE_LOW, 0x08)?
+            d.writeU8(REG_GLOBAL_CONFIG_VCSEL_WIDTH, [0x02, 0x03, 0x03, 0x03][i])?
+            d.writeU8(REG_ALGO_PHASECAL, [0x0C, 0x09, 0x08, 0x07][i])?      // ALGO_PHASECAL_CONFIG_TIMEOUT
+            d.writeU8(0xFF, 0x01)?
+            d.writeU8(REG_ALGO_PHASECAL, [0x30, 0x20, 0x20, 0x20][i])?      // ALGO_PHASECAL_LIM
+            d.writeU8(0xFF, 0x00)?
+            d.writeU8(REG_FINAL_RANGE_VCSEL_PERIOD, reg)?
+            let finalMclks = timeoutUsToMclks(t.finalRangeUs, pclks) % 65536
+            if en.preRange { finalMclks = (finalMclks + t.preRangeMclks) % 65536 }
+            d.writeU16BE(REG_FINAL_RANGE_TIMEOUT_MACROP_HI, encodeTimeout(finalMclks))?
+        } else {
+            return nil, error("vl53l0x: VCSEL period kind must be \"pre\" or \"final\"")
+        }
+        // Re-apply the timing budget, then redo the phase calibration.
+        // (Like the reference, a budget that no longer fits is left as it is.)
+        this.setMeasurementTimingBudget(this.timingBudgetUs)
+        const seq = d.readU8(REG_SYSTEM_SEQUENCE_CONFIG)?
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, 0x02)?
+        this.singleRefCalibration(0x00)?
+        d.writeU8(REG_SYSTEM_SEQUENCE_CONFIG, seq)?
+        return nil
+    }
+
+    // `kind` "pre" or "final": the period in PCLKs.
+    getVcselPulsePeriod(kind: str) {
+        let reg = REG_FINAL_RANGE_VCSEL_PERIOD
+        if kind == "pre" { reg = REG_PRE_RANGE_VCSEL_PERIOD }
+        const v = this.dev.readU8(reg)?
+        return decodeVcselPeriod(v), nil
+    }
+
+    // The long range profile of the reference examples (up to about 2 m,
+    // more sensitive to ambient light and reflections).
+    longRange() {
+        this.setSignalRateLimit(0.1)?
+        this.setVcselPulsePeriod("pre", 18)?
+        this.setVcselPulsePeriod("final", 14)?
+        return nil
+    }
+
+    // The preamble of every ranging start.
+    writeStopVariable() {
+        const d = this.dev
+        d.writeU8(0x80, 0x01)?
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(0x00, 0x00)?
+        d.writeU8(0x91, this.stopVariable)?
+        d.writeU8(0x00, 0x01)?
+        d.writeU8(0xFF, 0x00)?
+        d.writeU8(0x80, 0x00)?
+        return nil
+    }
+
+    // Continuous ranging: back-to-back when `periodMs` is 0, otherwise one
+    // measurement every `periodMs` (timed mode).
+    startContinuous(periodMs: int = 0) {
+        const d = this.dev
+        this.writeStopVariable()?
+        if periodMs != 0 {
+            const osc = d.readU16BE(REG_OSC_CALIBRATE_VAL)?
+            let p = periodMs
+            if osc != 0 { p = p * osc }
+            p = p % 4294967296
+            d.writeReg(REG_SYSTEM_INTERMEASUREMENT_PERIOD, [p / 16777216, (p / 65536) % 256, (p / 256) % 256, p % 256])?
+            d.writeU8(REG_SYSRANGE_START, 0x04)?       // timed mode
+        } else {
+            d.writeU8(REG_SYSRANGE_START, 0x02)?       // back-to-back mode
+        }
+        return nil
+    }
+
+    stopContinuous() {
+        const d = this.dev
+        d.writeU8(REG_SYSRANGE_START, 0x01)?           // single shot: stops after the current one
+        d.writeU8(0xFF, 0x01)?
+        d.writeU8(0x00, 0x00)?
+        d.writeU8(0x91, 0x00)?
+        d.writeU8(0x00, 0x01)?
+        d.writeU8(0xFF, 0x00)?
+        return nil
+    }
+
+    // Waits for the "new sample ready" interrupt flag.
+    waitInterrupt(what: str) {
+        let waited = 0
+        while true {
+            const s = this.dev.readU8(REG_RESULT_INTERRUPT_STATUS)?
+            if s % 8 != 0 { return nil }
+            waited += 1
+            if this.ioTimeoutMs > 0 && waited > this.ioTimeoutMs { return nil, error("vl53l0x: timeout waiting for " + what) }
+            delayMs(1)
+        }
+    }
+
+    // The next range of continuous mode, in millimetres (waits for it).
+    readContinuous() {
+        this.waitInterrupt("a measurement")?
+        // Assumptions: linearity corrective gain 1000 (default), fractional ranging off.
+        const range = this.dev.readU16BE(REG_RESULT_RANGE_STATUS + 10)?
+        this.dev.writeU8(REG_SYSTEM_INTERRUPT_CLEAR, 0x01)?
+        return range, nil
+    }
+
+    // One single-shot measurement, in millimetres.
+    readSingle() {
+        const d = this.dev
+        this.writeStopVariable()?
+        d.writeU8(REG_SYSRANGE_START, 0x01)?
+        // The start bit clears itself once the measurement has begun.
+        let waited = 0
+        while true {
+            const s = d.readU8(REG_SYSRANGE_START)?
+            if s % 2 == 0 { break }
+            waited += 1
+            if this.ioTimeoutMs > 0 && waited > this.ioTimeoutMs { return nil, error("vl53l0x: timeout starting a measurement") }
+            delayMs(1)
+        }
+        return this.readContinuous()
+    }
+
+    // VL53L0X_perform_single_ref_calibration().
+    singleRefCalibration(vhvInitByte: int) {
+        const d = this.dev
+        d.writeU8(REG_SYSRANGE_START, bor(0x01, vhvInitByte))?    // VL53L0X_REG_SYSRANGE_MODE_START_STOP
+        this.waitInterrupt("the reference calibration")?
+        d.writeU8(REG_SYSTEM_INTERRUPT_CLEAR, 0x01)?
+        d.writeU8(REG_SYSRANGE_START, 0x00)?
+        return nil
+    }
+}

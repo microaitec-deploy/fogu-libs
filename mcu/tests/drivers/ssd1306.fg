@@ -1,0 +1,21 @@
+// Driver test: SSD1306 on simulated displays (ssd1306.json) that follow the
+// commands, keep the display RAM and print a corner of it as a picture.
+// emulator: 6 s
+import mcu from "mcu"
+import ssd1306 from "mcu/drivers/ssd1306"
+
+const bus = mcu.i2c({ freq: 400000 })
+// a 128 x 32 panel first: other multiplex ratio, COM pins and contrast
+print("small", ssd1306.begin(bus, 0x3D, 32), ssd1306.rows(), ssd1306.text(0, 4, "x"), ssd1306.text(0, 3, "ok"))
+print("begin", ssd1306.begin(bus, 0x3C, 64), ssd1306.rows())
+print("text", ssd1306.text(0, 0, "Hi"), ssd1306.draw(20, 0, [0xFF, 0x81, 0xFF]))
+print("big", ssd1306.bigText(2, 1, "1"))
+print("bar", ssd1306.bar(4, 0, 12, 50), ssd1306.bar(3, 2, 20, -5), ssd1306.bar(3, 0, 3, 50))
+// what does not fit is cut off or refused; a string as long as a row is fine
+print("edges", ssd1306.text(19, 7, "abcdef"), ssd1306.text(0, 6, "123456789012345678901"), ssd1306.text(21, 0, "x"), ssd1306.text(0, 8, "x"), ssd1306.bigText(0, 7, "x"), ssd1306.bar(0, 120, 12, 50), ssd1306.fill(0, 5, 128, 0xAA))
+print("settings", ssd1306.invert(true), ssd1306.invert(false), ssd1306.contrast(0x20), ssd1306.flip(true), ssd1306.flip(false), ssd1306.power(false), ssd1306.power(true))
+// arguments outside the screen, however far, are refused; an empty fill is fine
+print("outside", ssd1306.fill(-1, 0, 4, 0xFF), ssd1306.fill(0, 0, 129, 0xFF), ssd1306.fill(2147483647, 0, 2147483647, 0xFF), ssd1306.fill(0, -1, 4, 0xFF), ssd1306.fill(128, 0, 0, 0xFF), ssd1306.draw(126, 0, [1, 2, 3]), ssd1306.draw(2147483647, 0, [1]), ssd1306.draw(0, 8, [1]), ssd1306.bar(0, 2147483647, 2147483647, 50), ssd1306.text(-1, 0, "x"), ssd1306.bigText(20, 0, "x"), ssd1306.bigText(19, 6, "ab"))
+// a wrong height is refused before anything is sent; nothing at 0x3E: every call fails, none stops the program
+print("bad height", ssd1306.begin(bus, 0x3C, 48), "absent", ssd1306.begin(bus, 0x3E, 64), ssd1306.text(0, 0, "x"), ssd1306.bigText(0, 0, "x"), ssd1306.fill(0, 0, 8, 0xFF), ssd1306.draw(0, 0, [1]), ssd1306.bar(0, 0, 20, 50), ssd1306.clear(), ssd1306.contrast(1), ssd1306.invert(true), ssd1306.power(true), ssd1306.flip(true))
+print("done")

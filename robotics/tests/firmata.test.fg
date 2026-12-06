@@ -1,0 +1,140 @@
+import { test, expect } from "fogu:test"
+import { Firmata, to7bit, from7bit, MODE_OUTPUT, MODE_PULLUP, MODE_PWM } from "../core/firmata.fg"
+import { FirmataSim } from "../core/firmata_sim.fg"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { MPU6050 } from "../sensors/mpu6050.fg"
+
+// A port that records what the host sends and never answers.
+struct DeadPort {
+    sent = []
+    new() { this.sent = [] }
+    write(data) {
+        this.sent = this.sent.concat(data.toList())
+        return len(data), nil
+    }
+    read(max, timeout) { return bytes(0), nil }
+}
+
+fn mpuChip(bus) {
+    const c = bus.attach(0x68, new RegisterDevice())
+    c.set(0x75, 0x68)
+    c.set(0x3B, [0x40, 0x00, 0xE0, 0x00, 0x00, 0x00, 0xF2, 0xB8, 0x00, 0x83, 0xFE, 0xFA, 0x33, 0x2C])
+    return c
+}
+
+test("7-bit packing", () => {
+    expect(to7bit([0x00, 0x7F, 0x80, 0xFF])).toEqual([0, 0, 0x7F, 0, 0, 1, 0x7F, 1])
+    expect(from7bit([0x7F, 1, 0, 1])).toEqual([0xFF, 0x80])
+})
+
+test("the bytes on the wire follow the protocol", (): error => {
+    let port = new DeadPort()
+    let board = new Firmata(port, 20)
+    board.pinMode(13, MODE_OUTPUT)?
+    board.digitalWrite(13, 1)?                    // pin 13 = port 1, bit 5
+    board.digitalWrite(8, 1)?
+    board.digitalWrite(13, 0)?
+    board.reportAnalog(2)?
+    board.reportDigital(0)?
+    board.analogWrite(9, 200)?                    // 200 = 0x48 + 1 * 128
+    board.analogWrite(20, 300)?                   // pin > 15: extended analog
+    board.servoConfig(9, 544, 2400)?
+    board.samplingInterval(50)?
+    board.i2cConfig()?
+    board.i2cWrite(0x68, [0x6B, 0x80])?
+    expect(port.sent).toEqual([
+        0xF4, 13, 1,
+        0x91, 0x20, 0x00,
+        0x91, 0x21, 0x00,
+        0x91, 0x01, 0x00,
+        0xC2, 1,
+        0xD0, 1,
+        0xE9, 0x48, 0x01,
+        0xF0, 0x6F, 20, 0x2C, 0x02, 0x00, 0xF7,
+        0xF0, 0x70, 9, 0x20, 0x04, 0x60, 0x12, 0xF7,
+        0xF0, 0x7A, 50, 0, 0xF7,
+        0xF0, 0x78, 0, 0, 0xF7,
+        0xF0, 0x76, 0x68, 0x00, 0x6B, 0x00, 0x00, 0x01, 0xF7
+    ])
+    port.sent = []
+    const [_, err] = board.i2cRead(0x68, 2, 0x3B)
+    expect(port.sent).toEqual([0xF0, 0x76, 0x68, 0x08, 0x3B, 0x00, 0x02, 0x00, 0xF7])
+    expect(err.message).toBe("firmata: timed out waiting for the I2C reply of 0x68")
+    return nil
+})
+
+test("parser: version, firmware, digital, analog, i2c reply, split input", () => {
+    let board = new Firmata(new DeadPort())
+    board.feed([0xF9, 2, 5])
+    expect(board.version).toEqual([2, 5])
+    // "Hi" as firmware name, version 2.5, delivered in two chunks.
+    board.feed([0xF0, 0x79, 2, 5, 0x48])
+    expect(board.firmware).toBeNil()
+    board.feed([0x00, 0x69, 0x00, 0xF7])
+    expect(board.firmware).toEqual({ name: "Hi", major: 2, minor: 5 })
+    board.feed([0x90, 0x04, 0x01])                // port 0: pins 2 and 7 high
+    expect(board.digital[0]).toBe(0x84)
+    board.feed([0xE3, 0x7F, 0x07])                // A3 = 1023
+    expect(board.analog[3]).toBe(1023)
+    board.feed([0xF0, 0x77, 0x68, 0x00, 0x75, 0x00, 0x68, 0x00, 0xF7])
+    expect(board.i2cReplies).toEqual([{ addr: 0x68, reg: 0x75, data: [0x68] }])
+    board.feed([0xF0, 0x71, 0x4F, 0x00, 0x4B, 0x00, 0xF7])
+    expect(board.messages).toEqual(["OK"])
+})
+
+test("against the simulated board: pins, analog, pwm, servo", (): error => {
+    let sim = new FirmataSim()
+    let board = new Firmata(sim, 200)
+    const fw = board.connect()?
+    expect(fw.name).toBe("StandardFirmata.ino")
+    expect([fw.major, fw.minor]).toEqual([2, 5])
+
+    const led = board.pin(13)
+    led.mode("out")?
+    led.write(1)?
+    expect(sim.modes[13]).toBe(MODE_OUTPUT)
+    expect(sim.pinValue(13)).toBe(1)
+    led.write(0)?
+    expect(sim.pinValue(13)).toBe(0)
+
+    const button = board.pin(2)
+    button.mode("pullup")?
+    expect(sim.modes[2]).toBe(MODE_PULLUP)
+    sim.setInput(2, 1)
+    expect(button.read()?).toBe(1)
+    sim.setInput(2, 0)
+    expect(button.read()?).toBe(0)
+
+    board.reportAnalog(0)?
+    sim.setAnalog(0, 777)
+    expect(board.analogRead(0)?).toBe(777)
+
+    board.pin(9).pwm(128)?
+    expect(sim.modes[9]).toBe(MODE_PWM)
+    expect(sim.values[9]).toBe(128)
+    board.servoConfig(10, 600, 2300)?
+    board.servoWrite(10, 90)?
+    expect(sim.servos).toEqual({ "10": [600, 2300] })
+    expect(sim.values[10]).toBe(90)
+    board.analogWrite(20, 300)?
+    expect(sim.values[20]).toBe(300)
+    return nil
+})
+
+test("a sensor driver runs unchanged over the Firmata I2C bus", (): error => {
+    let chips = new MockI2C()
+    const c = mpuChip(chips)
+    let board = new Firmata(new FirmataSim(chips), 200)
+    board.connect()?
+    let imu = new MPU6050(board.i2c())
+    expect(imu.begin(4, 500)?).toBe(0x68)
+    expect(c.writes).toEqual([[0x6B, 0x80], [0x6B, 0x01], [0x1C, 0x08], [0x1B, 0x08]])
+    const s = imu.read()?
+    expect(s.accel.x).toBeCloseTo(2.0, 1.0e-9)       // 16384 / 8192 LSB per g
+    expect(s.accel.y).toBeCloseTo(-1.0, 1.0e-9)
+    expect(s.gyro.x).toBeCloseTo(2.0, 1.0e-9)        // 131 / 65.5 LSB per deg/s
+    // A missing chip surfaces as an error value, not a hang.
+    const [_, err] = new MPU6050(board.i2c(), 0x69).begin()
+    expect(err).toBeError()
+    return nil
+})

@@ -1,0 +1,66 @@
+// Blinky: describe -> simulate -> Verilog -> bitstream -> flash.
+//
+//   fogu examples/01-blinky.fg                     simulate and print the Verilog
+//   fogu examples/01-blinky.fg icebreaker          also write build/blinky.v and .pcf,
+//                                                  and build if the tools are installed
+//   fogu examples/01-blinky.fg icebreaker flash    and program the board
+//
+// In your own project: import { Module } from "fpga/hdl", and so on.
+
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { board } from "../boards.fg"
+import { build, flash, missing } from "../toolchain.fg"
+
+// A counter whose top bit drives the LED: at 12 MHz, 24 bits blink at 0.7 Hz.
+fn blinky(bits) {
+    let m = new Module("blinky")
+    const clk = m.input("clk")
+    const led = m.output("led")
+    const count = m.reg("count", bits)
+    m.sync(clk, fn(b) { b.set(count, count.add(1)) })
+    m.assign(led, count.bit(bits - 1))
+    return m
+}
+
+// 1. Simulate a small version: the LED must toggle every 2^(bits-1) cycles.
+const sim = simulate(blinky(4))?
+let line = ""
+for i in 0..32 {
+    line += str(sim.get("led"))
+    sim.tick()
+}
+print("led, one character per clock cycle:")
+print(line)
+
+// 2. The Verilog of the real one.
+const top = blinky(24)
+print()
+print(emit(top)?)
+
+// 3. Build for a board.
+if len(Fogu.args) == 0 {
+    print("give a board name to build:", "icebreaker, icestick, tinyfpga_bx, ulx3s_85f, tangnano9k")
+    Fogu.exit(0)
+}
+const name = Fogu.args[0]
+const b = board(name)?
+// The first LED of each board's pin table.
+const ledPin = b.pins.keys().find((k) => k.starts_with("led"))
+const pins = { clk: "clk", led: ledPin }
+const lacking = missing(name)?
+if len(lacking.build) > 0 {
+    const r = build(top, name, pins, { dryRun: true })?
+    print(`wrote ${r.verilog} and ${r.constraints}`)
+    print(`not built: these tools are not installed: ${lacking.build.join(", ")}`)
+    print("the commands would be:")
+    for step in r.steps { print(`  ${step.tool} ${step.args.join(" ")}`) }
+    Fogu.exit(0)
+}
+const r = build(top, name, pins)?
+print(`built ${r.bitstream}`)
+if len(Fogu.args) > 1 && Fogu.args[1] == "flash" {
+    flash(name, r.bitstream)?
+    print("flashed")
+}

@@ -1,0 +1,90 @@
+// Outputs, inputs, pull resistors, active-low, pin names and errors (mock backend).
+import gpio from "../main.fg"
+
+gpio.mock(true)
+print("mock:", gpio.isMock(), gpio.info().backend)
+
+// discovery
+const chips = gpio.chips()?
+print("chips:", chips.map((c) => `${c.name} ${c.label} ${c.lines}`))
+const lines = gpio.lines()?
+print("lines:", len(lines), lines[17].name, lines[17].used)
+print("find:", gpio.find("GPIO4"), gpio.find("NOPE"))
+print("physical:", gpio.physical(11), gpio.physical(12), gpio.physical(1))
+
+// an output reads back what it drives
+const led = gpio.output(17)?
+print(led.toString(), "initial:", led.read(), gpio.mockGet(17))
+led.write(1)?
+print("after write(1):", led.read(), gpio.mockGet(17), led.isHigh())
+print("toggle:", led.toggle(), led.toggle(), led.read())
+led.high()
+print("high:", gpio.mockGet(17))
+led.low()
+print("low:", gpio.mockGet(17))
+led.write(true)
+print("write(true):", led.read())
+led.write("low")
+print("write(\"low\"):", led.read())
+led.blink(3, 1ms)
+print("after blink:", led.read())
+print("lines() sees it:", gpio.lines()[17].used, gpio.lines()[17].direction)
+const info = led.info()?
+print("info:", info.name, info.mode, info.activeLow, info.drive)
+
+// busy, then free again after close
+const [_dup, busy] = gpio.output(17)
+print("busy:", busy.message)
+led.close()
+const [_r, closed] = led.read()
+print("closed:", closed.message)
+const again = gpio.output("GPIO17", { initial: 1 })?
+print("reopened:", again.read(), gpio.mockGet(17))
+again.close()
+
+// inputs: pull-up, pull-down, levels set by the test
+const btn = gpio.input(27, { pull: "up" })?
+print("pull-up:", btn.read())
+gpio.mockSet(27, 0)
+print("pressed:", btn.read(), btn.isLow())
+gpio.mockSet(27, 1)
+print("released:", btn.read())
+const [_w, notOut] = btn.write(1)
+print("write to input:", notOut.message)
+const down = gpio.input(22, { pull: "down" })?
+print("pull-down:", down.read())
+
+// active-low: logical 1 drives the line low
+const relay = gpio.output(5, { initial: 1, activeLow: true })?
+print("active-low out:", relay.read(), "line level:", gpio.mockGet(5))
+const sw = gpio.input(6, { pull: "up", activeLow: true })?
+print("active-low in:", sw.read())
+gpio.mockSet(6, 0)
+print("active-low pressed:", sw.read())
+
+// mockSet on an output is refused
+const [_m, refused] = gpio.mockSet(5, 0)
+print("mockSet output:", refused.message)
+
+// changing direction in place
+const io = gpio.input(16)?
+io.setOutput({ initial: 1 })?
+print("now output:", io.info().mode, gpio.mockGet(16))
+io.setInput({ pull: "down" })?
+print("now input:", io.info().mode, io.read())
+
+// header pin names and numbers as strings
+const p11 = gpio.output("PIN11")
+print("PIN11:", typeof(p11), gpio.output("PIN12").name, gpio.input("BCM20").name)
+const [_p, bad] = gpio.output(40)
+print("no line 40:", bad.message)
+const [_q, power] = gpio.output("PIN2")
+print("power pin:", power.message)
+
+// a pulse
+const trig = gpio.output(23)?
+trig.pulse(2ms)
+print("after pulse:", trig.read())
+
+print("handles:", gpio.handles())
+print("closeAll:", gpio.closeAll(), gpio.handles())

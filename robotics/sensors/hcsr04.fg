@@ -1,0 +1,74 @@
+// robotics/sensors/hcsr04 — HC-SR04 / HC-SR05 / JSN-SR04T ultrasonic range
+// finders: echo time to distance.
+//
+// The sensor answers a 10 us trigger with an echo pulse as long as the
+// sound's round trip. Measuring that pulse needs microsecond timing, which a
+// host interpreter cannot do on a GPIO: `HCSR04` therefore takes a
+// `pulseIn()` function supplied by whatever does the timing (a
+// microcontroller bridge, a kernel driver, a capture peripheral) and turns
+// its microseconds into distances, with temperature compensation, range
+// checks and a median over several pings.
+//
+//   import { HCSR04, distanceCm } from "robotics/sensors/hcsr04"
+//   print(distanceCm(1000, 20.0))                  // 17.171 cm
+//   let sonar = new HCSR04(() => bridge.pulseIn(7))
+//   sonar.temperature = 28.0
+//   print(sonar.read()?, sonar.readMedian(5)?)     // centimetres
+
+import math from "fogu:math"
+
+export const MIN_RANGE_CM = 2.0
+export const MAX_RANGE_CM = 400.0
+
+// Speed of sound in dry air in m/s at `tempC` (linear approximation).
+export fn speedOfSound(tempC = 20.0): float { return 331.3 + 0.606 * float(tempC) }
+
+// The ideal-gas form, more accurate far from room temperature.
+export fn speedOfSoundExact(tempC = 20.0): float { return 331.3 * math.sqrt(1.0 + float(tempC) / 273.15) }
+
+// Distance in cm for an echo pulse of `echoUs` microseconds (round trip).
+export fn distanceCm(echoUs, tempC = 20.0): float { return float(echoUs) * speedOfSound(tempC) / 20000.0 }
+
+export fn distanceMm(echoUs, tempC = 20.0): float { return distanceCm(echoUs, tempC) * 10.0 }
+export fn distanceInch(echoUs, tempC = 20.0): float { return distanceCm(echoUs, tempC) / 2.54 }
+
+// Echo pulse width in microseconds for a distance in cm (the inverse).
+export fn echoUs(distance, tempC = 20.0): float { return float(distance) * 20000.0 / speedOfSound(tempC) }
+
+export struct HCSR04 {
+    pulseIn = nil             // () -> echo microseconds (0 or nil on timeout), or `us, error`
+    temperature = 20.0        // air temperature in C
+    minCm = 2.0
+    maxCm = 400.0
+
+    new(pulseIn, tempC = 20.0) {
+        this.pulseIn = pulseIn
+        this.temperature = float(tempC)
+    }
+
+    // One ping: distance in cm, or an error when there is no echo or the
+    // result is outside the sensor's range.
+    read() {
+        const us = this.pulseIn()?
+        if us == nil || us <= 0 { return nil, error("hcsr04: no echo (timeout)") }
+        const d = distanceCm(us, this.temperature)
+        if d < this.minCm || d > this.maxCm { return nil, error("hcsr04: out of range") }
+        return d, nil
+    }
+
+    // The median of the valid pings out of `n` (rejects outliers); an error
+    // when none succeeds. Leave 60 ms between pings in `pulseIn` to let
+    // echoes die out.
+    readMedian(n: int = 5) {
+        let ok = []
+        for i in 0..n {
+            const [d, err] = this.read()
+            if err == nil { ok.push(d) }
+        }
+        if len(ok) == 0 { return nil, error("hcsr04: no valid echo in " + str(n) + " pings") }
+        const s = ok.sort()
+        const mid = len(s) / 2
+        if len(s) % 2 == 1 { return s[mid], nil }
+        return (s[mid - 1] + s[mid]) / 2.0, nil
+    }
+}

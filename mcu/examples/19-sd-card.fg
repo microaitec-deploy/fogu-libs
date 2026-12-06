@@ -1,0 +1,75 @@
+
+// 19. A microSD card (FAT16 / FAT32, SPI mode), as a self-test: mount it,
+// print its type, label, size and free space, list the root, write a file,
+// append to it, read it back, check the size, rename and remove it. Without a
+// card the test prints `skip no card` and stops. The ESP32-2432S028 has a slot
+// (VSPI: SCK 18, MISO 19, MOSI 23, CS 5); on other boards wire a card module
+// to the chip's SPI pins and give its chip select: mcu.sd({ cs: "GP5" }).
+// Prints `ok …` / `FAIL …` / `skip …` lines and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/19-sd-card.fg --board esp32-2432s028 --port COM6
+
+import mcu from "mcu"
+
+let passed = 0
+let failed = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what, ": ", card.error())
+    }
+}
+
+const card = mcu.sd()
+
+if !card.mount() {
+    print(`skip no card (${card.error()})`)
+    print("done: 0 ok, 0 failed")
+} else {
+    print(`${card.type()} card '${card.label()}': ${card.size() / 1024} MB, ${card.free() / 1024} MB free`)
+    check("mount", card.mounted())
+    check("size known", card.size() > 0)
+
+    const n = card.list("/")
+    check(`list root (${n} entries)`, n >= 0)
+    for i in 0..n {
+        if card.entryIsDir(i) {
+            print(`  ${card.entry(i)}/`)
+        } else {
+            print(`  ${card.entry(i)}  ${card.entrySize(i)} bytes`)
+        }
+    }
+
+    if !card.exists("/fogu") {
+        check("mkdir /fogu", card.mkdir("/fogu"))
+    }
+    check("exists /fogu", card.isDir("/fogu"))
+    check("write", card.writeLine("/fogu/test.txt", "line one"))
+    check("append", card.appendLine("/fogu/test.txt", "line ", 2))
+    check(`size 20 (${card.fileSize("/fogu/test.txt")})`, card.fileSize("/fogu/test.txt") == 20)
+
+    const f = card.open("/fogu/test.txt", "r")
+    check("open", f.open())
+    const l1 = f.readLine()
+    const l2 = f.readLine()
+    check(`read back lines ('${l1}', '${l2}')`, l1 == "line one" && l2 == "line 2")
+    check("eof", f.eof())
+    f.close()
+    check("readText", card.readText("/fogu/test.txt").startsWith("line one"))
+
+    check("rename", card.rename("/fogu/test.txt", "/fogu/moved.txt"))
+    check("renamed exists", card.exists("/fogu/moved.txt") && !card.exists("/fogu/test.txt"))
+    check("remove", card.remove("/fogu/moved.txt"))
+    check("removed", !card.exists("/fogu/moved.txt"))
+
+    const line = `boot at ${mcu.millis()} ms`
+    check("append log", card.appendLine("/fogu/log.txt", line))
+    print(`log.txt is ${card.fileSize("/fogu/log.txt")} bytes`)
+
+    card.unmount()
+    check("unmount", !card.mounted())
+    print(`done: ${passed} ok, ${failed} failed`)
+}

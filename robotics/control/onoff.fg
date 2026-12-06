@@ -1,0 +1,55 @@
+// robotics/control/onoff — on/off (bang-bang) control with hysteresis and minimum
+// on/off times, for thermostats, pumps and compressors.
+//
+//   import { OnOff } from "robotics/control/onoff"
+//   let thermostat = new OnOff(21.0, 0.5)             // setpoint, hysteresis
+//   thermostat.minOffMs = 180000                         // protect a compressor
+//   relay.write(thermostat.update(tempC, nowMs))
+
+export struct OnOff {
+    setpoint = 0.0
+    hysteresis = 1.0      // total band: on below setpoint - h/2, off above setpoint + h/2
+    cooling = false       // true: on when the input is ABOVE the band
+    minOnMs = 0
+    minOffMs = 0
+    state = false
+    since = nil           // time of the last change
+
+    new(setpoint: float, hysteresis: float = 1.0, cooling: bool = false) {
+        this.setpoint = setpoint
+        this.hysteresis = hysteresis
+        this.cooling = cooling
+    }
+
+    update(input: float, nowMs: int): bool {
+        const lo = this.setpoint - this.hysteresis / 2.0
+        const hi = this.setpoint + this.hysteresis / 2.0
+        let want = this.state
+        if this.cooling {
+            if input > hi {
+                want = true
+            } else if input < lo {
+                want = false
+            }
+        } else {
+            if input < lo {
+                want = true
+            } else if input > hi {
+                want = false
+            }
+        }
+        if want != this.state {
+            let allowed = true
+            if this.since != nil {
+                const held = nowMs - this.since
+                if this.state && held < this.minOnMs { allowed = false }
+                if !this.state && held < this.minOffMs { allowed = false }
+            }
+            if allowed {
+                this.state = want
+                this.since = nowMs
+            }
+        }
+        return this.state
+    }
+}

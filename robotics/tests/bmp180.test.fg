@@ -1,0 +1,55 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { BMP180 } from "../sensors/bmp180.fg"
+
+// The worked example of the BMP180 datasheet (figure 4):
+// UT = 27898, UP = 23843, oss = 0 -> T = 150 (15.0 C), p = 69964 Pa.
+fn chip() {
+    let c = new RegisterDevice()
+    c.set(0xD0, 0x55)
+    c.setI16BE(0xAA, 408).setI16BE(0xAC, -72).setI16BE(0xAE, -14383)
+    c.setU16BE(0xB0, 32741).setU16BE(0xB2, 32757).setU16BE(0xB4, 23153)
+    c.setI16BE(0xB6, 6190).setI16BE(0xB8, 4).setI16BE(0xBA, -32768)
+    c.setI16BE(0xBC, -8711).setI16BE(0xBE, 2868)
+    // The data register answers according to the last command written to 0xF4.
+    c.onWrite = (reg, value, d) => {
+        if reg == 0xF4 && value == 0x2E { d.setU16BE(0xF6, 27898) }
+        if reg == 0xF4 && value == 0x34 { d.set(0xF6, [0x5D, 0x23, 0x00]) }       // 23843 << 8
+        if reg == 0xF4 && value == 0xF4 { d.set(0xF6, [0x5D, 0x23, 0x60]) }       // oss = 3
+    }
+    return c
+}
+
+test("datasheet example, step by step", (): error => {
+    let bus = new MockI2C()
+    bus.attach(0x77, chip())
+    let s = new BMP180(bus)
+    s.begin()?
+    expect([s.AC1, s.AC2, s.AC3, s.AC4, s.AC5, s.AC6]).toEqual([408, -72, -14383, 32741, 32757, 23153])
+    expect([s.B1, s.B2, s.MB, s.MC, s.MD]).toEqual([6190, 4, -32768, -8711, 2868])
+    expect(s.readRawTemperature()?).toBe(27898)
+    expect(s.compensateT(27898)).toBe(150)
+    expect(s.B5).toBe(2400)
+    expect(s.readRawPressure(0)?).toBe(23843)
+    expect(s.compensateP(23843, 0)).toBe(69964)
+    const m = s.read()?
+    expect(m.temperature).toBeCloseTo(15.0)
+    expect(m.pressure).toBe(69964)
+    return nil
+})
+
+test("oversampling 3 shifts the 19-bit raw value", (): error => {
+    let bus = new MockI2C()
+    bus.attach(0x77, chip())
+    let s = new BMP180(bus)
+    s.begin()?
+    expect(s.readRawPressure(3)?).toBe(190747)   // 0x5D2360 >> 5
+    return nil
+})
+
+test("wrong id", () => {
+    let bus = new MockI2C()
+    bus.attach(0x77, new RegisterDevice().set(0xD0, 0x60))
+    const [_, err] = new BMP180(bus).begin()
+    expect(err.message).toBe("bmp180: unexpected chip id 0x60")
+})

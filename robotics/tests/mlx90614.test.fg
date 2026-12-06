@@ -1,0 +1,55 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, CommandDevice } from "../core/mock.fg"
+import { MLX90614, convertTemperature, celsiusToFahrenheit } from "../sensors/mlx90614.fg"
+
+// Reply frames (LSB, MSB, PEC) with PEC = CRC-8 over B4 cmd B5 lsb msb,
+// computed independently for address 0x5A.
+fn sim(state) {
+    return new CommandDevice((cmd) => {
+        if len(cmd) == 4 {
+            state.writes.push(cmd)
+            return nil
+        }
+        if cmd == [0x06] { return [0xF7, 0x3A, 0xC9] }         // 0x3AF7 -> 28.75 C
+        if cmd == [0x07] {
+            if state.badPec { return [0x8C, 0x3C, 0x00] }
+            return [0x8C, 0x3C, 0xF8]                          // 0x3C8C -> 36.85 C
+        }
+        if cmd == [0x08] { return [0x01, 0x80, 0x48] }         // error flag set
+        if cmd == [0x24] { return [0x32, 0xF3, 0xF6] }         // 0xF332 -> 0.95
+        return nil
+    })
+}
+
+test("conversion", () => {
+    expect(convertTemperature(0x3AF7)).toBeCloseTo(28.75, 1.0e-9)
+    expect(convertTemperature(0x7FFF)).toBeCloseTo(382.19, 1.0e-9)      // datasheet maximum
+    expect(convertTemperature(0x27AD)).toBeCloseTo(-70.01, 1.0e-9)      // datasheet minimum
+    expect(celsiusToFahrenheit(36.85)).toBeCloseTo(98.33, 1.0e-9)
+})
+
+test("temperatures and emissivity with PEC", (): error => {
+    let bus = new MockI2C()
+    const state = { writes: [], badPec: false }
+    bus.attach(0x5A, sim(state))
+    let ir = new MLX90614(bus)
+    expect(ir.ambientTemperature()?).toBeCloseTo(28.75, 1.0e-9)
+    expect(ir.objectTemperature()?).toBeCloseTo(36.85, 1.0e-9)
+    expect(ir.emissivity()?).toBeCloseTo(0.95, 1.0e-4)
+    ir.setEmissivity(0.95)?
+    // erase, then the value 0xF332, each with its PEC over B4 24 lsb msb
+    expect(state.writes).toEqual([[0x24, 0x00, 0x00, 0x28], [0x24, 0x32, 0xF3, 0x2C]])
+    return nil
+})
+
+test("errors: PEC, error flag, range", () => {
+    let bus = new MockI2C()
+    bus.attach(0x5A, sim({ writes: [], badPec: true }))
+    let ir = new MLX90614(bus)
+    const [_, e1] = ir.objectTemperature()
+    expect(e1.message).toBe("mlx90614: PEC mismatch")
+    const [_2, e2] = ir.objectTemperature2()
+    expect(e2.message).toBe("mlx90614: sensor reports an error flag")
+    const [_3, e3] = ir.setEmissivity(1.5)
+    expect(e3).toBeError()
+})

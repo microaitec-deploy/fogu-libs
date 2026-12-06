@@ -1,0 +1,120 @@
+import { test, expect } from "fogu:test"
+import { Scheduler } from "../util/scheduler.fg"
+import { useVirtualTime, isVirtualTime, millis } from "../core/bus.fg"
+
+test("periodic and one-shot tasks on a made-up clock", () => {
+    let s = new Scheduler()
+    let log = []
+    s.every(100, (t) => log.push("a" + str(t.runs)))
+    s.after(250, (t) => log.push("once"))
+    let ran = 0
+    for now in 0..51 { ran += s.tick(1000 + now * 10) }      // 1000 .. 1500
+    expect(log).toEqual(["a1", "a2", "once", "a3", "a4", "a5"])
+    expect(ran).toBe(6)
+    expect(s.pending()).toBe(1)
+})
+
+test("iterations limit, start delay, names", () => {
+    let s = new Scheduler()
+    let at = []
+    const t = s.every(50, (task) => at.push(task.lastMs), 3, 0, "blink")
+    for now in 0..40 { s.tick(now * 10) }
+    expect(at).toEqual([0, 50, 100])
+    expect(t.isDone()).toBe(true)
+    expect(t.enabled).toBe(false)
+    expect(t.name).toBe("blink")
+    expect(s.pending()).toBe(0)
+    expect(s.nextDue(400)).toBeNil()
+    // a finished task can be given a new budget
+    t.restart(20, 1)
+    s.tick(1000)
+    s.tick(1019)
+    expect(len(at)).toBe(3)
+    s.tick(1020)
+    expect(at[-1]).toBe(1020)
+})
+
+test("fixed rate: no drift, late ticks skip lost periods", () => {
+    let s = new Scheduler()
+    let at = []
+    const t = s.every(100, (task) => at.push(task.lastMs))
+    s.tick(0)
+    s.tick(105)            // 5 ms late: the next one is still due at 200
+    s.tick(199)
+    s.tick(200)
+    expect(at).toEqual([105, 200])
+    s.tick(650)            // the runs of 300, 400, 500 and 600 collapse into one
+    expect(at).toEqual([105, 200, 650])
+    expect(t.missed).toBe(3)
+    expect(t.nextMs).toBe(700)
+    expect(s.nextDue(650)).toBe(50)
+    expect(s.nextDue(800)).toBe(0)
+})
+
+test("enable, disable, cancel, interval change, tasks added by tasks", () => {
+    let s = new Scheduler()
+    let n = 0
+    let child = 0
+    const t = s.every(10, (task) => {
+        n += 1
+    })
+    s.tick(0)
+    s.tick(10)
+    t.disable()
+    s.tick(20)
+    s.tick(30)
+    expect(n).toBe(1)
+    t.enable()             // period restarts at the next tick
+    s.tick(100)
+    s.tick(109)
+    expect(n).toBe(1)
+    s.tick(110)
+    expect(n).toBe(2)
+    t.setInterval(50)
+    s.tick(120)
+    expect(n).toBe(3)      // already scheduled with the old period
+    s.tick(169)
+    expect(n).toBe(3)
+    s.tick(170)
+    expect(n).toBe(4)
+    s.cancel(t)
+    s.tick(1000)
+    expect(n).toBe(4)
+    expect(len(s.tasks)).toBe(0)
+
+    s.after(0, (task) => {
+        s.after(5, (inner) => {
+            child += 1
+        })
+    })
+    expect(s.tick(2000)).toBe(1)
+    expect(s.tick(2004)).toBe(0)
+    expect(s.tick(2005)).toBe(1)
+    expect(child).toBe(1)
+})
+
+test("run() on the virtual clock: sleeps to the next task and ends when idle", () => {
+    useVirtualTime(true)
+    expect(isVirtualTime()).toBe(true)
+    let s = new Scheduler()
+    const t0 = millis()
+    let at = []
+    s.every(300, (t) => at.push(millis() - t0), 4)
+    s.after(1000, (t) => at.push(-(millis() - t0)))
+    const ran = s.run()
+    expect(ran).toBe(5)
+    expect(at).toEqual([300, 600, 900, -1000, 1200])
+    expect(millis() - t0).toBe(1200)
+
+    // stop() from a task, and a time budget
+    let s2 = new Scheduler()
+    let n = 0
+    s2.every(10, (t) => {
+        n += 1
+        if n == 3 { s2.stop() }
+    })
+    expect(s2.run()).toBe(3)
+    const t1 = millis()
+    expect(s2.run(95)).toBe(9)
+    expect(millis() - t1).toBe(95)
+})

@@ -1,0 +1,11 @@
+// 01 — List the serial ports of this machine (USB-serial adapters, Arduinos,
+// built-in COM ports). Runs anywhere; an empty list just means none is plugged in.
+import serial from "hardware/serial"
+
+const ports = serial.list()?
+if len(ports) == 0 {
+    print("no serial ports found")
+}
+for p in ports {
+    print(p.name, p.type, p.product ?? "")
+}

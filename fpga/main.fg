@@ -1,0 +1,37 @@
+// fpga — describe digital hardware in Fogu, simulate it, turn it into
+// Verilog and drive the open-source FPGA tools.
+//
+// Import the parts you need:
+//
+//   import { Module, mux, cat, lit } from "fpga/hdl"        // describe
+//   import { simulate } from "fpga/sim"                     // simulate, VCD
+//   import { emit } from "fpga/verilog"                     // Verilog-2001
+//   import { uartTx, fifo } from "fpga/components"          // ready modules
+//   import { board, constraints } from "fpga/boards"        // pins, PCF/LPF/CST
+//   import { build, flash } from "fpga/toolchain"           // yosys, nextpnr, ...
+//   import { crossCheck } from "fpga/verify"                // iverilog, yosys
+//
+// or this entry, which has the usual names directly and every part as a
+// namespace: `import { Module, simulate, emit } from "fpga"`,
+// `import fpga from "fpga"` -> `fpga.components.uartTx(...)`.
+
+import hdlm from "./hdl.fg"
+import simm from "./sim.fg"
+import verilogm from "./verilog.fg"
+import componentsm from "./components.fg"
+import boardsm from "./boards.fg"
+import toolchainm from "./toolchain.fg"
+import verifym from "./verify.fg"
+
+export { Module, Expr, blackbox, lit, mux, cat, rep, clog2, bitsFor } from "./hdl.fg"
+export { simulate } from "./sim.fg"
+export { emit } from "./verilog.fg"
+
+export const hdl = hdlm
+export const sim = simm
+export const verilog = verilogm
+export const components = componentsm
+export const boards = boardsm
+export const toolchain = toolchainm
+export const verify = verifym
+export const version = "0.1.0"

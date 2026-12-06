@@ -1,0 +1,147 @@
+import { test, expect } from "fogu:test"
+import { QuadratureDecoder, RotaryEncoder, QUARTER, HALF, FULL } from "../input/encoder.fg"
+
+// One quadrature cycle with A leading B, as [a, b] pairs after the start 00.
+const CW = [[1, 0], [1, 1], [0, 1], [0, 0]]
+const CCW = [[0, 1], [1, 1], [1, 0], [0, 0]]
+
+fn spin(enc, cycle: list, times: int, t0: int = 0, dt: int = 1): int {
+    let t = t0
+    for n in 0..times {
+        for s in cycle {
+            t += dt
+            enc.update(s[0], s[1], t)
+        }
+    }
+    return t
+}
+
+test("x4 decoding counts every edge in both directions", () => {
+    let enc = new QuadratureDecoder()
+    expect(enc.update(0, 0)).toBe(0)
+    expect(enc.update(1, 0)).toBe(1)
+    expect(enc.update(1, 1)).toBe(1)
+    expect(enc.update(1, 1)).toBe(0)
+    expect(enc.update(0, 1)).toBe(1)
+    expect(enc.update(0, 0)).toBe(1)
+    expect(enc.count).toBe(4)
+    expect(enc.direction).toBe(1)
+    spin(enc, CCW, 3)
+    expect(enc.count).toBe(-8)
+    expect(enc.direction).toBe(-1)
+    expect(enc.errors).toBe(0)
+    // direction reversal in the middle of a cycle
+    enc.update(0, 1)
+    enc.update(0, 0)
+    expect(enc.count).toBe(-8)
+})
+
+test("resolutions: quarter, half, full steps", () => {
+    let q = new QuadratureDecoder(QUARTER)
+    let h = new QuadratureDecoder(HALF)
+    let f = new QuadratureDecoder(FULL)
+    for enc in [q, h, f] {
+        enc.update(0, 0)
+        spin(enc, CW, 5)
+        enc.update(1, 0)
+        enc.update(1, 1)
+    }
+    expect(q.position()).toBe(22)
+    expect(h.position()).toBe(11)
+    expect(f.position()).toBe(5)
+    // negative counts round down, so steps are evenly spaced through zero
+    let n = new QuadratureDecoder(FULL)
+    n.update(0, 0)
+    n.update(0, 1)
+    expect(n.count).toBe(-1)
+    expect(n.position()).toBe(-1)
+})
+
+test("invalid transitions are errors, not counts", () => {
+    let enc = new QuadratureDecoder()
+    enc.update(0, 0)
+    expect(enc.update(1, 1)).toBe(0)
+    expect(enc.errors).toBe(1)
+    expect(enc.count).toBe(0)
+    expect(enc.update(0, 1)).toBe(1)
+    enc.reset()
+    expect(enc.errors).toBe(0)
+})
+
+test("angle, revolutions, velocity and rpm", () => {
+    let enc = new QuadratureDecoder()
+    enc.update(0, 0, 0)
+    // 100 edges per revolution; 25 cycles = 100 edges at 2 ms per edge
+    const t = spin(enc, CW, 25, 0, 2)
+    expect(t).toBe(200)
+    expect(enc.revolutions(100)).toBeCloseTo(1.0)
+    expect(enc.angle(100)).toBeCloseTo(0.0)
+    expect(enc.velocity(t)).toBeCloseTo(500.0)            // edges per second
+    expect(enc.rpm(100, t)).toBeCloseTo(300.0)
+    expect(enc.velocity(t + 501)).toBe(0.0)               // stopped
+    spin(enc, CCW, 1, t, 4)
+    expect(enc.velocity(t + 16)).toBeCloseTo(-250.0)
+    expect(enc.angle(100)).toBeCloseTo(345.6)             // 96 edges
+    enc.reset()
+    spin(enc, CCW, 1, 1000, 1)
+    expect(enc.angle(100)).toBeCloseTo(345.6)             // -4 edges wraps to 96
+})
+
+test("rotary knob: one step per detent (rest at 11)", () => {
+    let knob = new RotaryEncoder()
+    let turns = []
+    knob.onTurn = (delta, position) => turns.push([delta, position])
+    const cw = [[0, 1], [0, 0], [1, 0], [1, 1]]         // from 11, counting up
+    const ccw = [[1, 0], [0, 0], [0, 1], [1, 1]]
+    knob.tick(1, 1, 0)
+    let t = 0
+    for n in 0..3 {
+        for s in cw {
+            t += 10
+            knob.tick(s[0], s[1], t)
+        }
+    }
+    expect(knob.position).toBe(3)
+    expect(knob.direction).toBe(1)
+    expect(knob.stepsPerSecond()).toBeCloseTo(25.0)
+    for s in ccw { knob.tick(s[0], s[1]) }
+    expect(knob.position).toBe(2)
+    expect(knob.direction).toBe(-1)
+    expect(turns).toEqual([[1, 1], [1, 2], [1, 3], [-1, 2]])
+    // wiggling between detents without completing one does nothing
+    expect(knob.tick(0, 1)).toBe(0)
+    expect(knob.tick(1, 1)).toBe(0)
+    expect(knob.position).toBe(2)
+})
+
+test("rotary knob: limits and half-step latch", () => {
+    let knob = new RotaryEncoder()
+    knob.setLimits(0, 2)
+    const cw = [[0, 1], [0, 0], [1, 0], [1, 1]]
+    const ccw = [[1, 0], [0, 0], [0, 1], [1, 1]]
+    knob.tick(1, 1)
+    for n in 0..5 {
+        for s in cw { knob.tick(s[0], s[1]) }
+    }
+    expect(knob.position).toBe(2)
+    // one detent back leaves the limit at once
+    for s in ccw { knob.tick(s[0], s[1]) }
+    expect(knob.position).toBe(1)
+    for n in 0..4 {
+        for s in ccw { knob.tick(s[0], s[1]) }
+    }
+    expect(knob.position).toBe(0)
+
+    let half = new RotaryEncoder("two03")
+    half.tick(0, 0)
+    half.tick(1, 0)
+    expect(half.tick(1, 1)).toBe(1)
+    half.tick(0, 1)
+    expect(half.tick(0, 0)).toBe(1)
+    expect(half.position).toBe(2)
+
+    let low = new RotaryEncoder("four0")
+    low.tick(0, 0)
+    for s in [[0, 1], [1, 1], [1, 0], [0, 0]] { low.tick(s[0], s[1]) }
+    expect(low.position).toBe(-1)
+})

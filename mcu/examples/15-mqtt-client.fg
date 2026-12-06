@@ -1,0 +1,38 @@
+// 15. MQTT: publish the chip's temperature (or a counter) every 10 s and switch
+// the LED from messages on fogu/<mac>/led ("1" / "0"). Uses the public test broker
+// test.mosquitto.org (plain MQTT, port 1883); put your Wi-Fi below.
+//
+//   fogu mcu run examples/15-mqtt-client.fg --board esp32c3-devkitm --port COM7
+//   (then e.g. mosquitto_pub -h test.mosquitto.org -t fogu/<mac>/led -m 1)
+
+import mcu from "mcu"
+
+const SSID = "your-ssid"
+const PASSWORD = "your-password"
+
+const led = mcu.led().output()
+
+if !mcu.wifi.connect(SSID, PASSWORD) {
+    print("could not join the network")
+}
+const id = mcu.wifi.mac()
+const base = `fogu/${id}`
+print("topics under", base)
+
+const broker = mcu.mqtt.connect("mqtt://test.mosquitto.org:1883", { keepAlive: 60s })
+print("broker connected:", broker.connected())
+
+broker.subscribe(`${base}/led`, (msg) => {
+    print("message on", msg.topic(), ":", msg.text())
+    led.write(msg.text() == "1")
+})
+
+let n = 0
+mcu.every(10s, () => {
+    n += 1
+    broker.publish(`${base}/count`, n)
+})
+
+loop {
+    mcu.delay(1s)
+}

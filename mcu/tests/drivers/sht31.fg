@@ -1,0 +1,20 @@
+// Driver test: SHT31 on simulated sensors that answer a single-shot command
+// with six fixed bytes (sht31.json).
+import mcu from "mcu"
+import sht31 from "mcu/drivers/sht31"
+
+const bus = mcu.i2c()
+print("begin", sht31.begin(bus, 0x44))
+print("read", sht31.read(), sht31.temperature(), sht31.humidity())
+print("status", sht31.status(), "heater", sht31.heater(true), sht31.heater(false))
+// the conversion alone: the datasheet's CRC example bytes 0xBE 0xEF (CRC 0x92) as a temperature
+print("decode", sht31.decode([0xBE, 0xEF, 0x92, 0xFF, 0xFF, 0xAC]), sht31.temperature(), sht31.humidity())
+print("ends", sht31.convertTemperature(0), sht31.convertTemperature(65535), sht31.convertHumidity(0), sht31.convertHumidity(65535))
+// below zero: raw T 0x2000 (CRC 0x5D), raw RH 0 (CRC 0x81)
+print("cold", sht31.decode([0x20, 0x00, 0x5D, 0x00, 0x00, 0x81]), sht31.temperature(), sht31.humidity())
+// too few bytes, and a wrong first CRC: the values stay
+print("short", sht31.decode([0x20, 0x00, 0x5D]), "bad first crc", sht31.decode([0xBE, 0xEF, 0x93, 0xFF, 0xFF, 0xAC]), sht31.temperature())
+// a sensor whose second CRC is wrong, and no sensor at all: read fails, the values stay
+print("bad crc", sht31.begin(bus, 0x45), sht31.read(), sht31.temperature())
+print("absent", sht31.begin(bus, 0x46), sht31.read(), sht31.status(), sht31.heater(true))
+print("done")

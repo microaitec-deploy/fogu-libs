@@ -1,0 +1,225 @@
+// fpga/boards — board definitions and pin constraint files.
+//
+//   import { board, constraints } from "fpga/boards"
+//
+//   const b = board("icebreaker")?
+//   const c = constraints(top, "icebreaker", { clk: "clk", led: "led_g", tx: "uart_tx" })?
+//   print(c.format, c.text)         // "pcf" and the lines of the file
+//
+// The pin tables were written from the boards' published constraint files
+// and documentation. They were NOT checked on hardware by this library's
+// tests: compare them with your board's schematic before you flash.
+
+import types from "fogu:types"
+
+fn ulx3s(size, flag) {
+    return {
+        title: `Radiona ULX3S (LFE5U-${size}F)`,
+        family: "ecp5",
+        device: `LFE5U-${size}F-6BG381C`,
+        package: "CABGA381",
+        pnr: [flag, "--package", "CABGA381"],
+        format: "lpf",
+        clock: "clk",
+        clockHz: 25000000,
+        flash: { tool: "openFPGALoader", args: ["-b", "ulx3s"] },
+        pins: {
+            clk: "G2",
+            led0: "B2", led1: "C2", led2: "C1", led3: "D2", led4: "D1", led5: "E2", led6: "E1", led7: "H3",
+            btn_pwr: "D6", btn_f1: "R1", btn_f2: "T1", btn_up: "R18", btn_down: "V1", btn_left: "U1", btn_right: "H16",
+            uart_tx: "L4", uart_rx: "M1",
+            wifi_gpio0: "L2",
+        },
+        notes: [
+            "btn_pwr is active low; the other buttons are active high.",
+            "uart_tx is the FPGA's output (the FTDI chip's RXD), uart_rx its input.",
+            "Drive wifi_gpio0 high, or the ESP32 on the board may reset the FPGA.",
+        ],
+    }
+}
+
+export const BOARDS = {
+    icebreaker: {
+        title: "1BitSquared iCEBreaker (iCE40UP5K)",
+        family: "ice40",
+        device: "iCE40UP5K",
+        package: "SG48",
+        pnr: ["--up5k", "--package", "sg48"],
+        format: "pcf",
+        clock: "clk",
+        clockHz: 12000000,
+        flash: { tool: "iceprog", args: [] },
+        pins: {
+            clk: "35",
+            led_r: "11", led_g: "37",
+            btn: "10",
+            uart_rx: "6", uart_tx: "9",
+            rgb0: "39", rgb1: "40", rgb2: "41",
+            p1a1: "4", p1a2: "2", p1a3: "47", p1a4: "45", p1a7: "3", p1a8: "48", p1a9: "46", p1a10: "44",
+            p1b1: "43", p1b2: "38", p1b3: "34", p1b4: "31", p1b7: "42", p1b8: "36", p1b9: "32", p1b10: "28",
+            p2_1: "27", p2_2: "25", p2_3: "21", p2_4: "19", p2_7: "26", p2_8: "23", p2_9: "20", p2_10: "18",
+        },
+        notes: [
+            "led_r, led_g and btn are active low (LEDR_N, LEDG_N, BTN_N).",
+            "The rgb pins need the SB_RGBA_DRV primitive to drive the RGB LED.",
+        ],
+    },
+    icestick: {
+        title: "Lattice iCEstick (iCE40HX1K)",
+        family: "ice40",
+        device: "iCE40HX1K",
+        package: "TQ144",
+        pnr: ["--hx1k", "--package", "tq144"],
+        format: "pcf",
+        clock: "clk",
+        clockHz: 12000000,
+        flash: { tool: "iceprog", args: [] },
+        pins: {
+            clk: "21",
+            led1: "99", led2: "98", led3: "97", led4: "96", led5: "95",
+            uart_rx: "9", uart_tx: "8",
+            pmod1: "78", pmod2: "79", pmod3: "80", pmod4: "81", pmod7: "87", pmod8: "88", pmod9: "90", pmod10: "91",
+        },
+        notes: ["led1..led4 are the red LEDs around the green led5; all are active high."],
+    },
+    tinyfpga_bx: {
+        title: "TinyFPGA BX (iCE40LP8K)",
+        family: "ice40",
+        device: "iCE40LP8K",
+        package: "CM81",
+        pnr: ["--lp8k", "--package", "cm81"],
+        format: "pcf",
+        clock: "clk",
+        clockHz: 16000000,
+        flash: { tool: "tinyprog", args: ["-p"] },
+        pins: {
+            clk: "B2",
+            led: "B3",
+            usb_pu: "A3", usb_p: "B4", usb_n: "A4",
+            pin1: "A2", pin2: "A1", pin3: "B1", pin4: "C2", pin5: "C1", pin6: "D2", pin7: "D1", pin8: "E2",
+            pin9: "E1", pin10: "G2", pin11: "H1", pin12: "J1", pin13: "H2",
+            pin14: "H9", pin15: "D9", pin16: "D8", pin17: "C9", pin18: "A9", pin19: "B8", pin20: "A8",
+            pin21: "B7", pin22: "A7", pin23: "B6", pin24: "A6",
+        },
+        notes: [
+            "There is no USB-serial chip: a UART needs an adapter on two of the numbered pins.",
+            "Drive usb_pu low if the design does not use USB, so the host sees the board unplug.",
+            "Flashing goes through the board's USB bootloader (tinyprog).",
+        ],
+    },
+    ulx3s_12f: ulx3s(12, "--12k"),
+    ulx3s_25f: ulx3s(25, "--25k"),
+    ulx3s_45f: ulx3s(45, "--45k"),
+    ulx3s_85f: ulx3s(85, "--85k"),
+    tangnano9k: {
+        title: "Sipeed Tang Nano 9K (GW1NR-9C)",
+        family: "gowin",
+        device: "GW1NR-LV9QN88PC6/I5",
+        package: "QN88P",
+        gowinFamily: "GW1N-9C",
+        pnr: ["--device", "GW1NR-LV9QN88PC6/I5", "--vopt", "family=GW1N-9C"],
+        format: "cst",
+        clock: "clk",
+        clockHz: 27000000,
+        flash: { tool: "openFPGALoader", args: ["-b", "tangnano9k"] },
+        pins: {
+            clk: "52",
+            led0: "10", led1: "11", led2: "13", led3: "14", led4: "15", led5: "16",
+            btn_a: "3", btn_b: "4",
+            uart_tx: "17", uart_rx: "18",
+        },
+        // Package pins on the 1.8 V bank.
+        ioType: { "10": "LVCMOS18", "11": "LVCMOS18", "13": "LVCMOS18", "14": "LVCMOS18", "15": "LVCMOS18", "16": "LVCMOS18", "3": "LVCMOS18", "4": "LVCMOS18" },
+        notes: [
+            "The LEDs are active low; the buttons read 0 when pressed. Both are on the 1.8 V bank.",
+            "The open flow for Gowin parts is yosys synth_gowin, nextpnr-himbaechel and gowin_pack (Project Apicula).",
+        ],
+    },
+}
+
+export fn boardNames() {
+    return BOARDS.keys()
+}
+
+// The definition of a board, or an error value naming the known boards.
+export fn board(name) {
+    if types.of(name) == "map" { return name, nil }
+    const b = BOARDS[name]
+    if b == nil { return nil, error(`fpga: unknown board '${name}'; known boards: ${BOARDS.keys().join(", ")}`) }
+    return b, nil
+}
+
+fn site(b, value, port) {
+    if typeof(value) != "str" || value == "" {
+        return nil, error(`fpga: pin for '${port}' must be a board pin name or "@<package pin>"`)
+    }
+    if value.starts_with("@") { return value.slice(1), nil }
+    const pin = b.pins[value]
+    if pin == nil {
+        return nil, error(`fpga: board has no pin named '${value}' (for port '${port}'); known: ${b.pins.keys().join(", ")}; use "@<package pin>" for a raw pin`)
+    }
+    return pin, nil
+}
+
+// The pin constraint file for `top` on a board.
+//
+// `pins` maps each port of the top module to a pin: a name from the board's
+// table ("led_g"), or "@" and a package pin ("@35", "@G2") for pins the table
+// does not list. A port wider than 1 bit takes a list, bit 0 first. Every
+// port must be mapped, each pin used once.
+//
+// Returns { format: "pcf" | "lpf" | "cst", text, clockPort, clockHz }.
+// `opts.clockHz` overrides the frequency written for the board's clock pin.
+export fn constraints(top, boardName, pins, opts = nil) {
+    if types.of(top) != "Module" { return nil, error("fpga: constraints expects a Module") }
+    const [b, berr] = board(boardName)
+    if berr != nil { return nil, berr }
+    if typeof(pins) != "map" { return nil, error("fpga: constraints: pins must be a map of port name to pin") }
+    let rows = []         // [net name, package pin, board pin name]
+    let used = {}
+    let clockPort = ""
+    for port in top.ports() {
+        const value = pins[port.name]
+        if value == nil { return nil, error(`fpga: port '${port.name}' of ${top.name} has no pin`) }
+        const list = match typeof(value) == "list" { true => value, false => [value] }
+        if len(list) != port.width {
+            return nil, error(`fpga: port '${port.name}' has ${port.width} bits but ${len(list)} pins were given`)
+        }
+        for i, v in list {
+            const [pin, perr] = site(b, v, port.name)
+            if perr != nil { return nil, perr }
+            if used[pin] != nil { return nil, error(`fpga: pin ${pin} is used by both '${used[pin]}' and '${port.name}'`) }
+            used[pin] = port.name
+            const net = match port.width == 1 { true => port.name, false => `${port.name}[${i}]` }
+            rows.push([net, pin])
+            if pin == b.pins[b.clock] { clockPort = port.name }
+        }
+    }
+    for name in pins.keys() {
+        if top.port(name) == nil { return nil, error(`fpga: ${top.name} has no port '${name}' to give a pin to`) }
+    }
+    const o = opts ?? {}
+    const hz = o["clockHz"] ?? b.clockHz
+    const mhz = str(float(hz) / 1000000.0)
+    let lines = []
+    if b.format == "pcf" {
+        lines.push(`# ${top.name} on ${b.title}. Generated by the Fogu fpga library.`)
+        for r in rows { lines.push(`set_io ${r[0]} ${r[1]}`) }
+        if clockPort != "" { lines.push(`set_frequency ${clockPort} ${mhz}`) }
+    } else if b.format == "lpf" {
+        lines.push(`# ${top.name} on ${b.title}. Generated by the Fogu fpga library.`)
+        for r in rows {
+            lines.push(`LOCATE COMP "${r[0]}" SITE "${r[1]}";`)
+            lines.push(`IOBUF PORT "${r[0]}" IO_TYPE=LVCMOS33;`)
+        }
+        if clockPort != "" { lines.push(`FREQUENCY PORT "${clockPort}" ${mhz} MHZ;`) }
+    } else {
+        lines.push(`// ${top.name} on ${b.title}. Generated by the Fogu fpga library.`)
+        for r in rows {
+            const io = (b["ioType"] ?? {})[r[1]] ?? "LVCMOS33"
+            lines.push(`IO_LOC "${r[0]}" ${r[1]};`)
+            lines.push(`IO_PORT "${r[0]}" IO_TYPE=${io};`)
+        }
+    }
+    return { format: b.format, text: lines.join("\n") + "\n", clockPort: clockPort, clockHz: hz }, nil
+}

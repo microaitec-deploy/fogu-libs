@@ -1,0 +1,7 @@
+{
+  "i2c": [
+    { "addr": "0x3C", "kind": "ssd1306", "log": false, "dump": [0, 0, 24, 40] },
+    { "addr": "0x3D", "kind": "ssd1306", "log": false }
+  ],
+  "log": true
+}

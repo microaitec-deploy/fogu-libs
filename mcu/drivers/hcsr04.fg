@@ -1,0 +1,231 @@
+// mcu/drivers/hcsr04 — HC-SR04 ultrasonic distance sensor (2 cm to 4 m) on
+// two plain pins: a pulse of at least 10 µs on TRIG starts a measurement, and
+// ECHO is then high for as long as the sound took to the obstacle and back.
+//
+//   import mcu from "mcu"
+//   import hcsr04 from "mcu/drivers/hcsr04"
+//
+//   if !hcsr04.begin(mcu.pin("PD2"), mcu.pin("PD3")) { print("no HC-SR04") }   // TRIG, ECHO
+//   loop {
+//       const mm = hcsr04.read()             // 1000 = 1 m; -1: nothing in range, or no sensor
+//       if mm >= 0 { print(mm, "mm") } else { print("no echo, error", hcsr04.error()) }
+//       mcu.delay(60ms)                      // the sensor wants 60 ms between measurements
+//   }
+//
+// Wiring: VCC to 5 V, GND, TRIG to any output pin (3.3 V is enough for it),
+// ECHO to any input pin. ECHO is a 5 V signal: on a 3.3 V board (Pico, STM32,
+// ESP) put a divider in between (ECHO - 1 kΩ - pin - 2 kΩ - GND) or a level
+// shifter.
+//
+// Units: millimetres from the echo time with the speed of sound at 20 °C,
+// 343 m/s: mm = µs × 343 / 2000 (there and back, so half). The speed changes
+// with the air temperature, about +0.18 % per °C (331.3 + 0.606 × T m/s):
+// at 0 °C the default reads 3.5 % too far. setTemperature() corrects that.
+//
+// Timing: the echo is timed with mcu.micros() between two polled edges, so
+// the resolution is what one turn of the polling loop takes plus the clock's
+// step: about 1 µs (0.2 mm) on the RP2040, STM32 and ESP chips; on the
+// ATmega328P the clock steps by 4 µs and a turn takes an estimated 2 to 5 µs
+// (20 µs each 32nd turn, when the timeout is checked): 1 to 3 mm, about the
+// sensor's own accuracy (3 mm). Those figures come from reading the runtime,
+// not from a measurement, and the driver has not run on hardware (the host
+// simulator checks its logic on a virtual clock). Every loop turn also runs
+// the program's event handlers that are due (mcu.every, onPress, …): one
+// that runs while ECHO is high makes that reading too long by its own
+// duration, and tasks of the same or a higher priority do the same. Nothing
+// here needs interrupts off.
+//
+// One sensor at a time (begin() selects it).
+
+import mcu from "mcu"
+
+// error(): why the last pulse() / read() failed.
+export const OK = 0
+export const NO_ECHO = 1          // ECHO did not rise (or never fell): no sensor, or not wired
+export const OUT_OF_RANGE = 2     // ECHO stayed high past the limit: nothing in range
+
+// How long to wait for ECHO to rise after the trigger (it comes after the
+// 8-cycle burst, about 0.5 ms), and for a previous echo to end.
+const START_TIMEOUT_US = 10000
+const IDLE_TIMEOUT_US = 250000
+
+let trig: pin = nil
+let echo: pin = nil
+let limitUs = 30000               // 5.1 m: past the sensor's 4 m, before the 38 ms "nothing there" pulse
+let speed = 3430                  // speed of sound in 0.1 m/s
+let err = 0
+
+// Microseconds since `t0` (a mcu.micros() value), right across the clock's
+// wrap: both values are reduced to 31 bits first, so the subtraction cannot
+// overflow. Exact for spans under 35 minutes.
+fn since(t0: int): int {
+    return ((mcu.micros() & 0x7FFFFFFF) - (t0 & 0x7FFFFFFF)) & 0x7FFFFFFF
+}
+
+// Waits until ECHO reads `level`, at most `timeoutUs`. False on the timeout.
+fn waitFor(level: bool, timeoutUs: int): bool {
+    const t0 = mcu.micros()
+    let n = 0
+    while echo.read() != level {
+        n += 1
+        if (n & 31) == 0 && since(t0) > timeoutUs {
+            return false
+        }
+    }
+    return true
+}
+
+// Millimetres for an echo of `us` microseconds at the speed set
+// (343 m/s unless setTemperature / setSpeed changed it): us × speed / 2,
+// rounded to the nearest mm. For us from 0 to 500 000; -1 outside that.
+export fn distance(us: int): int {
+    if us < 0 || us > 500000 {
+        return -1
+    }
+    // us * speed <= 500 000 * 4000 = 2.0e9 < 2^31
+    return (us * speed + 10000) / 20000
+}
+
+// The speed of sound, in 0.1 m/s (3430 = 343 m/s), from 2000 to 4000.
+// False (and no change) outside that.
+export fn setSpeed(tenthsOfMetrePerSecond: int): bool {
+    if tenthsOfMetrePerSecond < 2000 || tenthsOfMetrePerSecond > 4000 {
+        return false
+    }
+    speed = tenthsOfMetrePerSecond
+    return true
+}
+
+// Sets the speed of sound for air of `celsius` degrees (-40 to 85):
+// 331.3 + 0.606 × T m/s (20 °C gives 343.4 m/s; the default is the usual
+// rounded 343). False outside that range.
+export fn setTemperature(celsius: int): bool {
+    if celsius < -40 || celsius > 85 {
+        return false
+    }
+    // 606 * 85 = 51 510: far from the limit; + 4000 keeps the rounded division positive
+    speed = 3313 + (606 * celsius + 4000 * 100 + 50) / 100 - 4000
+    return true
+}
+
+// The speed in use, in 0.1 m/s.
+export fn speedOfSound(): int {
+    return speed
+}
+
+// The longest echo that counts as a distance, in µs, from 1000 to 500 000
+// (30 000 = 5.1 m by default). An echo longer than this is OUT_OF_RANGE: the
+// sensor answers with about 38 ms when nothing reflects. False outside 1000..500 000.
+export fn setLimit(us: int): bool {
+    if us < 1000 || us > 500000 {
+        return false
+    }
+    limitUs = us
+    return true
+}
+
+// One measurement: the width of the echo pulse in µs, or -1 with error() set
+// (NO_ECHO, OUT_OF_RANGE). Takes as long as the echo: up to the limit (30 ms)
+// plus 10 ms. After OUT_OF_RANGE the sensor's pulse is still running; the
+// next call waits for its end by itself.
+export fn pulse(): int {
+    err = OK
+    // a previous echo may still be high (after OUT_OF_RANGE, or a too early call)
+    if !waitFor(false, IDLE_TIMEOUT_US) {
+        err = NO_ECHO
+        return -1
+    }
+    // at least 10 µs high. 15 is asked for because a wait can end up to one
+    // step of the clock early: 4 µs on the ATmega328P (so more than 12 µs there)
+    trig.high()
+    mcu.delayUs(15)
+    trig.low()
+    if !waitFor(true, START_TIMEOUT_US) {
+        err = NO_ECHO
+        return -1
+    }
+    const t1 = mcu.micros()
+    if !waitFor(false, limitUs) {
+        err = OUT_OF_RANGE
+        return -1
+    }
+    const us = since(t1)
+    if us > limitUs {
+        err = OUT_OF_RANGE
+        return -1
+    }
+    return us
+}
+
+// One measurement: the distance in mm, or -1 with error() set.
+export fn read(): int {
+    const us = pulse()
+    if us < 0 {
+        return -1
+    }
+    return distance(us)
+}
+
+// The median of three measurements 60 ms apart (it drops a single stray
+// echo), in mm. When one of the three fails, the smaller of the other two;
+// -1 when two or three fail, with error() that of the last failure.
+// Takes 120 ms plus the echoes.
+export fn readMedian(): int {
+    let a = read()
+    let e = err
+    mcu.delay(60ms)
+    let b = read()
+    if err != OK {
+        e = err
+    }
+    mcu.delay(60ms)
+    let c = read()
+    if err != OK {
+        e = err
+    }
+    // sort a <= b <= c; a failure (-1) sorts first
+    if a > b {
+        const t = a
+        a = b
+        b = t
+    }
+    if b > c {
+        const t = b
+        b = c
+        c = t
+    }
+    if a > b {
+        const t = a
+        a = b
+        b = t
+    }
+    if b < 0 {
+        err = e
+        return -1
+    }
+    err = OK
+    return b
+}
+
+// Why the last pulse() / read() failed: OK, NO_ECHO or OUT_OF_RANGE.
+export fn error(): int {
+    return err
+}
+
+// Selects the sensor on these two pins (TRIG becomes an output, low; ECHO an
+// input) and makes one measurement to see that it answers. False when ECHO
+// never rises after a trigger: no sensor there. Nothing in range is still a
+// sensor: true. Takes up to 40 ms (0.25 s when ECHO is stuck high).
+export fn begin(trigPin: pin, echoPin: pin): bool {
+    trig = trigPin
+    echo = echoPin
+    trig.low()
+    trig.output()
+    trig.low()
+    echo.input()
+    limitUs = 30000
+    speed = 3430
+    mcu.delay(1ms)
+    pulse()
+    return err != NO_ECHO
+}

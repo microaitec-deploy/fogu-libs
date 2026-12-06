@@ -1,0 +1,33 @@
+begin true
+temperature false 0
+# 20 polls, 5 ms apart
+gave up after 100 ms true
+read false user register -1 heater false
+done
+[i2c] W 0x40: FE
+[i2c] W 0x40: F3
+# 20 polls without an answer
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+# read() (its first command), userRegister(), heater()
+[i2c] NACK 0x40
+[i2c] NACK 0x40
+[i2c] NACK 0x40

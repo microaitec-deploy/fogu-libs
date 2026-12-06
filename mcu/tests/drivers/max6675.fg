@@ -1,0 +1,28 @@
+// Driver test: MAX6675 on simulated converters (max6675.json) whose
+// conversions take 220 ms and restart at every read, as on the chip: a read
+// that comes too early gets the old value again (and a line in the log).
+// boards: host
+// not on: bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import max6675 from "mcu/drivers/max6675"
+
+const dev = mcu.spi({ cs: "PB2" })
+print("begin", max6675.begin(dev))
+print("read", max6675.read(), max6675.temperature(), max6675.open())
+print("read", max6675.read(), max6675.temperature())
+print("read", max6675.read(), max6675.temperature(), "at", mcu.millis(), "ms")
+// after a pause longer than a conversion read() does not wait
+mcu.delay(300ms)
+print("read", max6675.read(), max6675.temperature(), "at", mcu.millis(), "ms")
+print("convert", max6675.convert(0x7FF8), max6675.convert(0x0008), max6675.convert(0))
+
+// an open thermocouple: the read fails and the last good value stays
+const broken = mcu.spi({ cs: "PB1" })
+print("open", max6675.begin(broken), max6675.read(), max6675.open(), max6675.temperature())
+// no chip, the data line high: the fixed bits are wrong
+const none = mcu.spi({ cs: "PC0" })
+print("absent", max6675.begin(none), max6675.read(), max6675.open())
+// no chip, the data line low: it cannot be told from 0 °C
+const low = mcu.spi({ cs: "PB0" })
+print("stuck low", max6675.begin(low), max6675.read(), max6675.temperature())
+print("done")

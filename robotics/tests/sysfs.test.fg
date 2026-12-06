@@ -1,0 +1,101 @@
+import { test, expect } from "fogu:test"
+import fs from "fogu:fs"
+import { SysfsGpio, SysfsPin, SysfsPwm } from "../core/sysfs.fg"
+
+// A fake /sys/class tree: the files the kernel would create after `export`.
+fn fakeTree(name: str): str {
+    const root = fs.tempDir() + "/robotics-sysfs-" + name + ".tmp.d"
+    fs.removeAll(root)
+    fs.mkdir(root + "/gpio/gpio17")
+    fs.writeText(root + "/gpio/export", "")
+    fs.writeText(root + "/gpio/unexport", "")
+    fs.writeText(root + "/gpio/gpio17/direction", "in\n")
+    fs.writeText(root + "/gpio/gpio17/value", "0\n")
+    fs.mkdir(root + "/pwm/pwmchip0/pwm0")
+    fs.writeText(root + "/pwm/pwmchip0/export", "")
+    fs.writeText(root + "/pwm/pwmchip0/pwm0/period", "0\n")
+    fs.writeText(root + "/pwm/pwmchip0/pwm0/duty_cycle", "0\n")
+    fs.writeText(root + "/pwm/pwmchip0/pwm0/enable", "0\n")
+    return root
+}
+
+test("gpio: direction, write and read go to the kernel files", (): error => {
+    const root = fakeTree("gpio")
+    let gpio = new SysfsGpio(root + "/gpio")
+    expect(gpio.available()).toBe(true)
+    const pin = gpio.pin(17)
+    pin.mode("out")?
+    expect(fs.readText(root + "/gpio/gpio17/direction")?).toBe("out")
+    pin.write(true)?
+    expect(fs.readText(root + "/gpio/gpio17/value")?).toBe("1")
+    pin.write(0)?
+    expect(fs.readText(root + "/gpio/gpio17/value")?).toBe("0")
+    // The kernel answers with a newline.
+    pin.mode("in")?
+    fs.writeText(root + "/gpio/gpio17/value", "1\n")?
+    expect(pin.read()?).toBe(1)
+    fs.writeText(root + "/gpio/gpio17/value", "0\n")?
+    expect(pin.read()?).toBe(0)
+    pin.setEdge("both")?
+    expect(fs.readText(root + "/gpio/gpio17/edge")?).toBe("both")
+    pin.setActiveLow(true)?
+    expect(fs.readText(root + "/gpio/gpio17/active_low")?).toBe("1")
+    pin.unexport()?
+    expect(fs.readText(root + "/gpio/unexport")?).toBe("17")
+    fs.removeAll(root)?
+    return nil
+})
+
+test("gpio: export request and its failure, pull-ups refused", (): error => {
+    const root = fakeTree("export")
+    // gpio27 does not exist: the number is written to `export`, and since no
+    // kernel creates the folder here, the pin reports an error value.
+    let pin = new SysfsPin(27, root + "/gpio")
+    pin.exportWaitMs = 30
+    const [_, err] = pin.mode("out")
+    expect(fs.readText(root + "/gpio/export")?).toBe("27")
+    expect(err.message).toBe("sysfs: gpio27 did not appear after export")
+    const [_a, pullErr] = new SysfsPin(17, root + "/gpio").mode("pullup")
+    expect(pullErr).toBeError()
+    const [_b, modeErr] = new SysfsPin(17, root + "/gpio").mode("analog")
+    expect(modeErr.message).toBe("sysfs: unknown pin mode 'analog'")
+    expect(new SysfsGpio(root + "/nowhere").available()).toBe(false)
+    fs.removeAll(root)?
+    return nil
+})
+
+test("pwm: period, duty and servo pulses in nanoseconds", (): error => {
+    const root = fakeTree("pwm")
+    const dir = root + "/pwm/pwmchip0/pwm0"
+    let pwm = new SysfsPwm(0, 0, root + "/pwm")
+    pwm.begin()?
+    const [_, early] = pwm.setDuty(0.5)
+    expect(early.message).toBe("sysfs: set the PWM period before the duty cycle")
+    pwm.setFrequency(50.0)?
+    expect(fs.readText(dir + "/period")?).toBe("20000000")
+    pwm.setPulseUs(1500)?
+    expect(fs.readText(dir + "/duty_cycle")?).toBe("1500000")
+    pwm.enable(true)?
+    expect(fs.readText(dir + "/enable")?).toBe("1")
+    pwm.setDuty(0.25)?
+    expect(fs.readText(dir + "/duty_cycle")?).toBe("5000000")
+    // Changing the frequency keeps the duty ratio.
+    pwm.setFrequency(1000.0)?
+    expect(fs.readText(dir + "/period")?).toBe("1000000")
+    expect(fs.readText(dir + "/duty_cycle")?).toBe("250000")
+    const [_c, range] = pwm.setDutyNs(2000000)
+    expect(range.message).toBe("sysfs: duty cycle out of range")
+    pwm.setPolarity("inversed")?
+    expect(fs.readText(dir + "/polarity")?).toBe("inversed")
+    pwm.end()?
+    expect(fs.readText(dir + "/enable")?).toBe("0")
+    expect(fs.readText(root + "/pwm/pwmchip0/unexport")?).toBe("0")
+    // A channel the kernel never creates.
+    let other = new SysfsPwm(0, 1, root + "/pwm")
+    other.exportWaitMs = 30
+    const [_d, missing] = other.begin()
+    expect(fs.readText(root + "/pwm/pwmchip0/export")?).toBe("1")
+    expect(missing).toBeError()
+    fs.removeAll(root)?
+    return nil
+})

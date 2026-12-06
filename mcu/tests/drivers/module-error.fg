@@ -1,0 +1,11 @@
+// Import test: modules of the program's own folder (one imports another), and
+// a run-time error inside a module, which must name the module's file and line.
+// emulator: 0.5 s
+// boards: pico uno
+import mcu from "mcu"
+import faulty from "./lib/faulty.fg"
+import shared from "./lib/shared"
+
+print("limit", faulty.LIMIT, "ratio", faulty.ratio(12, 4), "calls", shared.calls)
+print(faulty.ratio(1, shared.calls - 1))
+print("done")

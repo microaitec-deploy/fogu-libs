@@ -1,0 +1,11 @@
+{
+  "name": "fpga",
+  "version": "0.1.0",
+  "description": "FPGA design in Fogu: describe hardware (modules, registers, clocked and combinational processes, memories, state machines, instances), simulate it cycle by cycle with VCD waveforms, emit synthesizable Verilog-2001, use ready components (counter, shift register, debouncer, PWM, UART, SPI and I2C masters, FIFO, RAM, seven-segment, VGA timing) and drive the open-source tools (yosys, nextpnr, icepack/ecppack, iceprog/openFPGALoader) for iCEBreaker, iCEstick, TinyFPGA BX, ULX3S and Tang Nano 9K",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "test": "fogu test"
+  },
+  "dependencies": {}
+}

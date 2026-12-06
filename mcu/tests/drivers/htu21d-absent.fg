@@ -1,0 +1,9 @@
+// Driver test: HTU21D with nothing on the bus (htu21d-absent.json has no
+// device): every call fails as a value, none stops the program.
+import mcu from "mcu"
+import htu21d from "mcu/drivers/htu21d"
+
+const bus = mcu.i2c()
+print("begin", htu21d.begin(bus), "read", htu21d.read(), htu21d.temperature(), htu21d.humidity())
+print("user register", htu21d.userRegister(), "heater", htu21d.heater(true))
+print("done")

@@ -1,0 +1,104 @@
+// robotics/sensors/sht31 — Sensirion SHT30 / SHT31 / SHT35 humidity and
+// temperature sensor (I2C 0x44, or 0x45 with ADDR high).
+//
+// Single-shot measurements without clock stretching; every 16-bit word is
+// protected by the Sensirion CRC-8, which is verified.
+//
+//   import { SHT31 } from "robotics/sensors/sht31"
+//   let s = new SHT31(bus)
+//   s.begin()?
+//   const m = s.read()?                     // { temperature, humidity }
+//   s.setHeater(true)?
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit } from "../core/bits.fg"
+import { crc8Sensirion } from "../math/crc.fg"
+
+export const CMD_SINGLE_HIGH = 0x2400
+export const CMD_SINGLE_MEDIUM = 0x240B
+export const CMD_SINGLE_LOW = 0x2416
+export const CMD_STATUS = 0xF32D
+export const CMD_CLEAR_STATUS = 0x3041
+export const CMD_SOFT_RESET = 0x30A2
+export const CMD_HEATER_ON = 0x306D
+export const CMD_HEATER_OFF = 0x3066
+
+// Temperature in C from the raw 16-bit word (datasheet §4.13).
+export fn convertTemperature(raw: int): float { return -45.0 + 175.0 * raw / 65535.0 }
+
+// Relative humidity in % from the raw 16-bit word.
+export fn convertHumidity(raw: int): float { return 100.0 * raw / 65535.0 }
+
+export struct SHT31 {
+    dev = nil
+    repeatability = "high"
+
+    new(bus, addr: int = 0x44) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    command(cmd: int) { return this.dev.write([cmd / 256, cmd % 256]) }
+
+    // Reads `n` CRC-protected words.
+    readWords(n: int) {
+        const b = this.dev.read(n * 3)?
+        let out = []
+        for i in 0..n {
+            const hi = b[i * 3]
+            const lo = b[i * 3 + 1]
+            if crc8Sensirion([hi, lo]) != b[i * 3 + 2] { return nil, error("sht31: CRC mismatch") }
+            out.push(hi * 256 + lo)
+        }
+        return out, nil
+    }
+
+    // Soft reset and a status read to check that the sensor answers.
+    begin() {
+        this.reset()?
+        const st = this.status()?
+        return st, nil
+    }
+
+    reset() {
+        this.command(CMD_SOFT_RESET)?
+        this.dev.delay(2)
+        return nil
+    }
+
+    // The 16-bit status register (bit 13: heater, bit 4: reset detected, bit 0: checksum error).
+    status() {
+        this.command(CMD_STATUS)?
+        const w = this.readWords(1)?
+        return w[0], nil
+    }
+
+    clearStatus() { return this.command(CMD_CLEAR_STATUS) }
+
+    setHeater(on: bool) {
+        if on { return this.command(CMD_HEATER_ON) }
+        return this.command(CMD_HEATER_OFF)
+    }
+
+    heaterOn() {
+        const st = this.status()?
+        return bit(st, 13), nil
+    }
+
+    // { temperature (C), humidity (% RH) }; repeatability "high" (15 ms),
+    // "medium" (6 ms) or "low" (4 ms).
+    read() {
+        let cmd = CMD_SINGLE_HIGH
+        let wait = 16
+        if this.repeatability == "medium" {
+            cmd = CMD_SINGLE_MEDIUM
+            wait = 7
+        } else if this.repeatability == "low" {
+            cmd = CMD_SINGLE_LOW
+            wait = 5
+        }
+        this.command(cmd)?
+        this.dev.delay(wait)
+        const w = this.readWords(2)?
+        return { temperature: convertTemperature(w[0]), humidity: convertHumidity(w[1]) }, nil
+    }
+}

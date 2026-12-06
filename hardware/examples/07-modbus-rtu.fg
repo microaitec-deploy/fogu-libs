@@ -1,0 +1,36 @@
+// 07 — Modbus RTU: the same client API over an RS-485 serial line (energy
+// meters, VFDs, temperature controllers). Open the serial port with the bus
+// settings, then wrap it with modbus.rtu().
+//
+//   fogu 07-modbus-rtu.fg /dev/ttyUSB0     a real RS-485 bus (NEEDS A DEVICE)
+//   fogu 07-modbus-rtu.fg                  a simulated slave on a virtual pair (Unix)
+import serial from "hardware/serial"
+import modbus from "hardware/modbus"
+
+let port = nil
+if len(Fogu.args) > 0 {
+    // Typical RS-485 settings; check your device's manual.
+    port = serial.open(Fogu.args[0], { baud: 9600, parity: "none", stopBits: 1, timeout: 1s })?
+} else {
+    const [a, b] = serial.pair()?
+    const slave = modbus.rtuServer(b, { unit: 3 })   // a simulated meter at address 3
+    slave.setInputs(0, modbus.fromFloat(230.4))      // voltage
+    slave.setInputs(2, modbus.fromFloat(4.75))       // current
+    port = a
+}
+
+// A float32 has ~7 significant digits: round for display.
+fn round2(x) { return float(int(x * 100.0 + 0.5)) / 100.0 }
+
+let meter = modbus.rtu(port, { unit: 3, timeout: 1s })
+const v = modbus.toFloat(meter.readInputs(0, 2)?)
+const i = modbus.toFloat(meter.readInputs(2, 2)?)
+print(`voltage ${round2(v)} V, current ${round2(i)} A, power ${round2(v * i)} W`)
+
+// One port can serve several slaves on the same bus: change the unit.
+meter.unit = 4
+const [_x, err] = meter.readInputs(0, 2)
+print("unit 4:", err)
+
+meter.close()
+port.close()

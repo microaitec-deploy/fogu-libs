@@ -1,0 +1,98 @@
+// robotics/sensors/mcp9808 — Microchip MCP9808 ±0.25 C digital temperature
+// sensor, I2C address 0x18..0x1F.
+//
+//   import { MCP9808 } from "robotics/sensors/mcp9808"
+//   let s = new MCP9808(bus)
+//   s.begin()?
+//   print(s.temperature()?)                 // degrees Celsius
+//   s.setResolution(3)?                     // 0.0625 C, 250 ms per conversion
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit, writeBit, hex } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const REG_CONFIG = 0x01
+export const REG_UPPER = 0x02
+export const REG_LOWER = 0x03
+export const REG_CRIT = 0x04
+export const REG_AMBIENT = 0x05
+export const REG_MANUF_ID = 0x06
+export const REG_DEVICE_ID = 0x07
+export const REG_RESOLUTION = 0x08
+
+// Degrees Celsius from the T_A register (13-bit two's complement, 1/16 C;
+// bits 15..13 are the alert flags).
+export fn decodeTemperature(raw: int): float {
+    const t = (raw % 4096) / 16.0
+    if bit(raw, 12) { return t - 256.0 }
+    return t
+}
+
+// A limit register word (sign + 10 bits, 0.25 C steps) from degrees Celsius.
+export fn encodeLimit(celsius): int {
+    let q = round(float(celsius) * 4.0)
+    if q < 0 { q += 2048 }
+    return q * 4
+}
+
+export struct MCP9808 {
+    dev = nil
+
+    new(bus, addr: int = 0x18) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks the manufacturer (0x0054) and device (0x04xx) ids.
+    begin() {
+        const manuf = this.dev.readU16BE(REG_MANUF_ID)?
+        const device = this.dev.readU16BE(REG_DEVICE_ID)?
+        if manuf != 0x0054 || device / 256 != 0x04 {
+            return nil, error(`mcp9808: unexpected ids 0x${hex(manuf, 4)} / 0x${hex(device, 4)}`)
+        }
+        return device, nil
+    }
+
+    temperature() {
+        const raw = this.dev.readU16BE(REG_AMBIENT)?
+        return decodeTemperature(raw), nil
+    }
+
+    // { temperature, critical, upper, lower }: the reading with its alert flags.
+    read() {
+        const raw = this.dev.readU16BE(REG_AMBIENT)?
+        return {
+            temperature: decodeTemperature(raw),
+            critical: bit(raw, 15),
+            upper: bit(raw, 14),
+            lower: bit(raw, 13)
+        }, nil
+    }
+
+    // 0 = 0.5 C (30 ms), 1 = 0.25 C (65 ms), 2 = 0.125 C (130 ms), 3 = 0.0625 C (250 ms).
+    setResolution(code: int) { return this.dev.writeU8(REG_RESOLUTION, code % 4) }
+
+    resolution() {
+        const r = this.dev.readU8(REG_RESOLUTION)?
+        return r % 4, nil
+    }
+
+    // Shutdown (low power) mode: config bit 8.
+    shutdown(on: bool = true) {
+        const cfg = this.dev.readU16BE(REG_CONFIG)?
+        return this.dev.writeU16BE(REG_CONFIG, writeBit(cfg, 8, on))
+    }
+
+    wake() {
+        this.shutdown(false)?
+        this.dev.delay(250)
+        return nil
+    }
+
+    // Alert window and critical temperature, in degrees Celsius.
+    setLimits(lower, upper, critical) {
+        this.dev.writeU16BE(REG_LOWER, encodeLimit(lower))?
+        this.dev.writeU16BE(REG_UPPER, encodeLimit(upper))?
+        this.dev.writeU16BE(REG_CRIT, encodeLimit(critical))?
+        return nil
+    }
+}

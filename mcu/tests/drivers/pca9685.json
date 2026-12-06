@@ -1,0 +1,1 @@
+{ "i2c": [ { "addr": "0x40", "kind": "reg", "regs": { "0x00": [17] } } ], "log": true }

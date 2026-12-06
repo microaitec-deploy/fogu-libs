@@ -1,0 +1,7 @@
+{
+  "spi": [
+    { "cs": "PB2", "kind": "max7219", "view": "digits" },
+    { "cs": "PB1", "kind": "max7219", "modules": 2, "view": "matrix", "log": false }
+  ],
+  "log": true
+}

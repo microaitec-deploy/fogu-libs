@@ -1,0 +1,56 @@
+import { test, expect } from "fogu:test"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { QMC5883L } from "../sensors/qmc5883l.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x0D, new RegisterDevice())
+    // X = 3000, Y = -3000, Z = 1500 (little-endian), DRDY set, temperature 2500
+    c.set(0x00, [0xB8, 0x0B, 0x48, 0xF4, 0xDC, 0x05, 0x01, 0xC4, 0x09])
+    return c
+}
+
+test("begin: soft reset, SET/RESET period, control register", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let mag = new QMC5883L(bus)
+    mag.begin()?
+    expect(c.writes).toEqual([[0x0A, 0x80], [0x0B, 0x01], [0x09, 0x1D]])
+    mag.configure(2, 10, 64)?
+    expect(c.get(0x09)).toBe(0xC1)
+    expect(mag.lsbPerGauss).toBe(12000.0)
+    mag.configure(8, 100, 256, false)?
+    expect(c.get(0x09)).toBe(0x58)
+    const [_, err] = mag.configure(4, 10, 64)
+    expect(err).toBeError()
+    return nil
+})
+
+test("gauss readings, heading and temperature", (): error => {
+    let bus = new MockI2C()
+    chip(bus)
+    let mag = new QMC5883L(bus)
+    mag.begin()?
+    expect(mag.ready()?).toBe(true)
+    const m = mag.read()?
+    expect(m.x).toBeCloseTo(1.0, 1.0e-9)
+    expect(m.y).toBeCloseTo(-1.0, 1.0e-9)
+    expect(m.z).toBeCloseTo(0.5, 1.0e-9)
+    expect(mag.heading()?).toBeCloseTo(315.0, 1.0e-9)
+    expect(mag.heading(50.0)?).toBeCloseTo(5.0, 1.0e-9)
+    expect(mag.temperature()?).toBeCloseTo(25.0, 1.0e-9)
+    mag.configure(2, 200, 512)?
+    expect((mag.read()?).x).toBeCloseTo(0.25, 1.0e-9)
+    return nil
+})
+
+test("overflow flag is an error", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let mag = new QMC5883L(bus)
+    mag.begin()?
+    c.set(0x06, 0x02)
+    expect(mag.ready()?).toBe(false)
+    const [_, err] = mag.read()
+    expect(err.message).toBe("qmc5883l: measurement overflow")
+    return nil
+})

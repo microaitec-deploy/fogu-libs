@@ -1,0 +1,202 @@
+// robotics/storage/ds3231 — DS3231 temperature-compensated real-time clock (I2C
+// 0x68): time, two alarms, temperature, square wave, aging offset.
+//
+// Date-times are maps { year, month, day, hour, minute, second } (see
+// `storage/datetime.fg`); `now()` adds `weekday` (0 = Sunday), computed from
+// the date. The chip is always written in 24-hour mode; 12-hour registers
+// written by other software are read correctly.
+//
+//   import { DS3231 } from "robotics/storage/ds3231"
+//   let rtc = new DS3231(bus)
+//   if rtc.lostPower()? { rtc.set({ year: 2026, month: 11, day: 16, hour: 12, minute: 0, second: 0 })? }
+//   print(rtc.now()?, rtc.temperature()?)
+//   rtc.setAlarm1("hour", { hour: 6, minute: 30, second: 0 })?    // every day at 06:30:00
+//   rtc.enableAlarmInterrupt(1, true)?                            // INT/SQW pin goes low
+//   if rtc.alarmFired(1)? { rtc.clearAlarm(1)? }
+
+import { I2CDevice } from "../core/bus.fg"
+import { bcdToDec, decToBcd, bit, setBit, clearBit, writeBit, setField } from "../core/bits.fg"
+import { toUnix, fromUnix, weekday, isValid } from "./datetime.fg"
+
+export const REG_SECONDS = 0x00
+export const REG_ALARM1 = 0x07
+export const REG_ALARM2 = 0x0B
+export const REG_CONTROL = 0x0E
+export const REG_STATUS = 0x0F
+export const REG_AGING = 0x10
+export const REG_TEMP = 0x11
+
+// Decodes an hours register (12- or 24-hour format) to 0..23.
+export fn decodeHour(reg: int): int {
+    if bit(reg, 6) {
+        const h = bcdToDec(reg % 32) % 12
+        if bit(reg, 5) { return h + 12 }
+        return h
+    }
+    return bcdToDec(reg % 64)
+}
+
+export struct DS3231 {
+    dev = nil
+
+    new(bus, addr: int = 0x68) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // The current date and time.
+    now() {
+        const r = this.dev.readReg(REG_SECONDS, 7)?
+        let year = 2000 + bcdToDec(r[6])
+        if bit(r[5], 7) { year += 100 }           // century bit
+        const month = bcdToDec(r[5] % 32)
+        const day = bcdToDec(r[4] % 64)
+        return {
+            year: year,
+            month: month,
+            day: day,
+            hour: decodeHour(r[2]),
+            minute: bcdToDec(r[1] % 128),
+            second: bcdToDec(r[0] % 128),
+            weekday: weekday(year, month, day)
+        }, nil
+    }
+
+    // Sets the clock (years 2000..2199) and clears the oscillator-stop flag.
+    set(dt: map) {
+        if !isValid(dt) || dt.year < 2000 || dt.year > 2199 {
+            return nil, error("ds3231: invalid date-time")
+        }
+        let wd = weekday(dt.year, dt.month, dt.day)
+        if wd == 0 { wd = 7 }                     // register: 1 = Monday … 7 = Sunday
+        let month = decToBcd(dt.month)
+        if dt.year >= 2100 { month += 0x80 }
+        this.dev.writeReg(REG_SECONDS, [
+            decToBcd(dt.second ?? 0),
+            decToBcd(dt.minute ?? 0),
+            decToBcd(dt.hour ?? 0),
+            wd,
+            decToBcd(dt.day),
+            month,
+            decToBcd(dt.year % 100)
+        ])?
+        const status = this.dev.readU8(REG_STATUS)?
+        return this.dev.writeU8(REG_STATUS, clearBit(status, 7))
+    }
+
+    // UNIX time in seconds (the clock taken as UTC).
+    unix() {
+        const dt = this.now()?
+        return toUnix(dt), nil
+    }
+
+    setUnix(seconds: int) { return this.set(fromUnix(seconds)) }
+
+    // True when the oscillator stopped (first power-up, flat battery): the
+    // time is not to be trusted until `set`.
+    lostPower() {
+        const status = this.dev.readU8(REG_STATUS)?
+        return bit(status, 7), nil
+    }
+
+    // Die temperature in degrees Celsius, 0.25 resolution (10-bit two's complement).
+    temperature() {
+        const r = this.dev.readReg(REG_TEMP, 2)?
+        let raw = r[0] * 4 + r[1] / 64
+        if raw >= 512 { raw -= 1024 }
+        return raw * 0.25, nil
+    }
+
+    // Starts a temperature conversion now (CONV bit) instead of waiting for
+    // the 64 s cycle; a conversion takes up to 200 ms.
+    convertTemperature() {
+        const control = this.dev.readU8(REG_CONTROL)?
+        this.dev.writeU8(REG_CONTROL, setBit(control, 5))?
+        this.dev.delay(200)
+        return nil
+    }
+
+    // Alarm 1. Modes: "everySecond", "second" (seconds match), "minute"
+    // (minutes and seconds match), "hour" (hours, minutes, seconds), "date"
+    // (day of month + time), "day" (day of week 1..7 + time).
+    setAlarm1(mode: str, at = nil) {
+        const t = at ?? {}
+        const order = ["everySecond", "second", "minute", "hour", "date", "day"]
+        const level = order.index_of(mode)
+        if level < 0 { return nil, error("ds3231: unknown alarm 1 mode '" + mode + "'") }
+        let sec = decToBcd(t.second ?? 0)
+        let min = decToBcd(t.minute ?? 0)
+        let hour = decToBcd(t.hour ?? 0)
+        let day = decToBcd(t.day ?? 1)
+        if level < 1 { sec += 0x80 }              // A1M1
+        if level < 2 { min += 0x80 }              // A1M2
+        if level < 3 { hour += 0x80 }             // A1M3
+        if level < 4 { day += 0x80 }              // A1M4
+        if mode == "day" { day += 0x40 }          // DY/DT: match the day of the week
+        return this.dev.writeReg(REG_ALARM1, [sec, min, hour, day])
+    }
+
+    // Alarm 2 (no seconds: fires at second 00). Modes: "everyMinute",
+    // "minute" (minutes match), "hour" (hours and minutes), "date", "day".
+    setAlarm2(mode: str, at = nil) {
+        const t = at ?? {}
+        const order = ["everyMinute", "minute", "hour", "date", "day"]
+        const level = order.index_of(mode)
+        if level < 0 { return nil, error("ds3231: unknown alarm 2 mode '" + mode + "'") }
+        let min = decToBcd(t.minute ?? 0)
+        let hour = decToBcd(t.hour ?? 0)
+        let day = decToBcd(t.day ?? 1)
+        if level < 1 { min += 0x80 }              // A2M2
+        if level < 2 { hour += 0x80 }             // A2M3
+        if level < 3 { day += 0x80 }              // A2M4
+        if mode == "day" { day += 0x40 }
+        return this.dev.writeReg(REG_ALARM2, [min, hour, day])
+    }
+
+    // True when alarm `n` (1 or 2) has matched since it was last cleared.
+    alarmFired(n: int) {
+        const status = this.dev.readU8(REG_STATUS)?
+        return bit(status, n - 1), nil
+    }
+
+    // Clears the flag of alarm `n` (releases the INT pin).
+    clearAlarm(n: int) {
+        const status = this.dev.readU8(REG_STATUS)?
+        return this.dev.writeU8(REG_STATUS, clearBit(status, n - 1))
+    }
+
+    // Routes alarm `n` to the INT/SQW pin (active low). Enabling also sets
+    // INTCN, which turns the square wave off.
+    enableAlarmInterrupt(n: int, on: bool = true) {
+        let control = this.dev.readU8(REG_CONTROL)?
+        control = writeBit(control, n - 1, on)
+        if on { control = setBit(control, 2) }
+        return this.dev.writeU8(REG_CONTROL, control)
+    }
+
+    // Square wave on the INT/SQW pin: 1, 1024, 4096 or 8192 Hz; 0 turns it
+    // off (the pin serves the alarms again).
+    squareWave(hz: int) {
+        let control = this.dev.readU8(REG_CONTROL)?
+        if hz == 0 { return this.dev.writeU8(REG_CONTROL, setBit(control, 2)) }
+        const rs = [1, 1024, 4096, 8192].index_of(hz)
+        if rs < 0 { return nil, error("ds3231: square wave must be 0, 1, 1024, 4096 or 8192 Hz") }
+        control = clearBit(control, 2)
+        control = setField(control, 3, 2, rs)
+        return this.dev.writeU8(REG_CONTROL, control)
+    }
+
+    // The 32.768 kHz output pin.
+    enable32k(on: bool) {
+        const status = this.dev.readU8(REG_STATUS)?
+        return this.dev.writeU8(REG_STATUS, writeBit(status, 3, on))
+    }
+
+    // Aging offset, -128..127 (about 0.1 ppm per step at 25 °C; positive slows the clock).
+    agingOffset() { return this.dev.readI8(REG_AGING) }
+
+    setAgingOffset(value: int) {
+        let v = value
+        if v < 0 { v += 256 }
+        return this.dev.writeU8(REG_AGING, v)
+    }
+}

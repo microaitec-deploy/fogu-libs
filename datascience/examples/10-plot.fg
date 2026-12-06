@@ -1,0 +1,40 @@
+// Charts from data frames, saved as SVG and PNG files.
+// Run from the library folder: fogu examples/10-plot.fg
+import df from "datascience/dataframe"
+import plot from "fogu:plot"
+import fs from "fogu:fs"
+
+fs.mkdir("examples/out")?
+const raw = df.readCsv("examples/data/sales.csv")?
+const sales = raw.withColumn("revenue", "units * price")
+
+// bar chart: revenue per region (f.plot returns a fogu:plot Figure)
+const byRegion = sales.groupBy("region", { revenue: "sum" }).sort("revenue", { desc: true })
+const bars = byRegion.plot("bar", "region", "revenue", { title: "Revenue by region", width: 600, height: 360 })
+bars.ylabel("€")
+bars.save("examples/out/revenue-by-region.svg")?
+bars.save("examples/out/revenue-by-region.png")?
+
+// line chart: weekly revenue and units (x must be numeric, so number the weeks)
+const perDate = sales.groupBy("date", { revenue: "sum", units: "sum" }).sort("date")
+let weekNo = []
+for i in 0..perDate.rows {
+    weekNo.push(i + 1)
+}
+const weekly = perDate.withColumn("week", weekNo)
+const fig = weekly.plot("line", "week", ["revenue", "units"], { title: "Weekly sales", width: 600, height: 360 })
+fig.hline(weekly.mean("revenue"), { color: "gray" })    // average revenue
+fig.save("examples/out/weekly-sales.svg")?
+
+// histogram of order sizes (charts need numbers: drop the row with a missing
+// value) and a donut chart of units per product
+sales.dropNil().plot("hist", "units", { bins: 5, title: "Units per order" }).save("examples/out/units-hist.svg")?
+const perProduct = sales.groupBy("product", { units: "sum" })
+perProduct.plot("pie", "product", "units", { donut: true }).save("examples/out/units-by-product.svg")?
+
+const files = fs.list("examples/out")?
+for name in files.sort() {
+    if name.ends_with(".svg") || name.ends_with(".png") {
+        print(name)
+    }
+}

@@ -1,0 +1,102 @@
+// robotics/input/joystick — analog stick conditioning: calibration, dead zone,
+// exponential response, polar form and arcade/tank mixing.
+//
+//   import { Axis, Joystick } from "robotics/input/joystick"
+//   let stick = new Joystick(new Axis(0, 512, 1023), new Axis(0, 512, 1023))
+//   stick.x.deadzone = 0.08
+//   stick.y.expo = 0.4
+//   const s = stick.read(adcX, adcY)          // { x, y, magnitude, angle }
+//   const [left, right] = stick.arcade(adcX, adcY)
+
+import math from "fogu:math"
+import { atan2, RAD } from "../math/trig.fg"
+
+export struct Axis {
+    min = 0
+    center = 512
+    max = 1023
+    deadzone = 0.05       // fraction of the travel around the centre that reads 0
+    expo = 0.0            // 0 = linear … 1 = cubic (finer control near the centre)
+    inverted = false
+
+    new(min = 0, center = 512, max = 1023) {
+        this.min = min
+        this.center = center
+        this.max = max
+    }
+
+    // Sets the centre from samples taken with the stick at rest.
+    calibrateCenter(samples: list) {
+        let s = 0.0
+        for v in samples { s += v }
+        this.center = s / len(samples)
+    }
+
+    // Widens min/max to include a sample (move the stick around its limits).
+    calibrateRange(raw) {
+        if raw < this.min { this.min = raw }
+        if raw > this.max { this.max = raw }
+    }
+
+    // Raw reading -> -1.0 .. 1.0.
+    normalize(raw): float {
+        let x = 0.0
+        if raw >= this.center {
+            x = (float(raw) - this.center) / (float(this.max) - this.center)
+        } else {
+            x = (float(raw) - this.center) / (float(this.center) - this.min)
+        }
+        if x > 1.0 { x = 1.0 }
+        if x < -1.0 { x = -1.0 }
+        let sign = 1.0
+        if x < 0.0 {
+            sign = -1.0
+            x = -x
+        }
+        if x <= this.deadzone {
+            x = 0.0
+        } else {
+            // Rescale so the output is continuous at the edge of the dead zone.
+            x = (x - this.deadzone) / (1.0 - this.deadzone)
+        }
+        x = x * (1.0 - this.expo) + x * x * x * this.expo
+        if this.inverted { sign = -sign }
+        return sign * x
+    }
+}
+
+export struct Joystick {
+    x = nil
+    y = nil
+
+    new(x = nil, y = nil) {
+        this.x = x ?? new Axis()
+        this.y = y ?? new Axis()
+    }
+
+    // { x, y } in -1..1, the magnitude limited to 1 and the angle in degrees
+    // (0 = +x, counter-clockwise, -180..180).
+    read(rawX, rawY): map {
+        const x = this.x.normalize(rawX)
+        const y = this.y.normalize(rawY)
+        let m = math.sqrt(x * x + y * y)
+        if m > 1.0 { m = 1.0 }
+        return { x: x, y: y, magnitude: m, angle: atan2(y, x) * RAD }
+    }
+
+    // Arcade drive mixing: y = throttle, x = turn -> [left, right] in -1..1,
+    // scaled down together when the sum exceeds 1.
+    arcade(rawX, rawY): list {
+        const turn = this.x.normalize(rawX)
+        const throttle = this.y.normalize(rawY)
+        let left = throttle + turn
+        let right = throttle - turn
+        let peak = math.abs(left)
+        if math.abs(right) > peak { peak = math.abs(right) }
+        if peak > 1.0 {
+            left = left / peak
+            right = right / peak
+        }
+        return [left, right]
+    }
+}

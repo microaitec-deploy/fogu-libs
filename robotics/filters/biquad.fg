@@ -1,0 +1,80 @@
+// robotics/filters/biquad — second-order IIR sections with the coefficients of
+// the "Audio EQ Cookbook" (R. Bristow-Johnson): low-pass, high-pass,
+// band-pass, notch. Q = 0.7071 gives a Butterworth response.
+//
+//   import { lowPass } from "robotics/filters/biquad"
+//   const f = lowPass(50.0, 1000.0)             // 50 Hz cutoff, 1 kHz sampling
+//   const y = f.update(x)
+
+import { sin, cos, TAU } from "../math/trig.fg"
+
+// Direct form I: y = b0 x + b1 x1 + b2 x2 - a1 y1 - a2 y2 (a0 normalised to 1).
+export struct Biquad {
+    b0 = 1.0
+    b1 = 0.0
+    b2 = 0.0
+    a1 = 0.0
+    a2 = 0.0
+    x1 = 0.0
+    x2 = 0.0
+    y1 = 0.0
+    y2 = 0.0
+
+    new(b0: float, b1: float, b2: float, a0: float, a1: float, a2: float) {
+        this.b0 = b0 / a0
+        this.b1 = b1 / a0
+        this.b2 = b2 / a0
+        this.a1 = a1 / a0
+        this.a2 = a2 / a0
+    }
+
+    update(x): float {
+        const v = float(x)
+        const y = this.b0 * v + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2
+        this.x2 = this.x1
+        this.x1 = v
+        this.y2 = this.y1
+        this.y1 = y
+        return y
+    }
+
+    reset() {
+        this.x1 = 0.0
+        this.x2 = 0.0
+        this.y1 = 0.0
+        this.y2 = 0.0
+    }
+
+    // Gain at 0 Hz.
+    dcGain(): float { return (this.b0 + this.b1 + this.b2) / (1.0 + this.a1 + this.a2) }
+}
+
+export fn lowPass(hz: float, sampleRate: float, q: float = 0.7071067811865476) {
+    const w = TAU * hz / sampleRate
+    const alpha = sin(w) / (2.0 * q)
+    const c = cos(w)
+    return new Biquad((1.0 - c) / 2.0, 1.0 - c, (1.0 - c) / 2.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+}
+
+export fn highPass(hz: float, sampleRate: float, q: float = 0.7071067811865476) {
+    const w = TAU * hz / sampleRate
+    const alpha = sin(w) / (2.0 * q)
+    const c = cos(w)
+    return new Biquad((1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+}
+
+// Constant 0 dB peak gain band-pass.
+export fn bandPass(hz: float, sampleRate: float, q: float = 1.0) {
+    const w = TAU * hz / sampleRate
+    const alpha = sin(w) / (2.0 * q)
+    const c = cos(w)
+    return new Biquad(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+}
+
+// Notch (band-stop), e.g. 50/60 Hz mains hum.
+export fn notch(hz: float, sampleRate: float, q: float = 10.0) {
+    const w = TAU * hz / sampleRate
+    const alpha = sin(w) / (2.0 * q)
+    const c = cos(w)
+    return new Biquad(1.0, -2.0 * c, 1.0, 1.0 + alpha, -2.0 * c, 1.0 - alpha)
+}

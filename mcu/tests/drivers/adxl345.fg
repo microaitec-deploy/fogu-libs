@@ -1,0 +1,22 @@
+// Driver test: ADXL345 on simulated register maps (adxl345.json): a sensor
+// lying almost flat at 0x53, one at the ends of the ±16 g range at 0x1D,
+// another chip (identity 0xE6) at 0x54 and nothing at 0x55.
+import mcu from "mcu"
+import adxl345 from "mcu/drivers/adxl345"
+
+const bus = mcu.i2c()
+print("begin", adxl345.begin(bus, 0x53))
+print("read", adxl345.read(), adxl345.x(), adxl345.y(), adxl345.z())
+print("range", adxl345.range(2), adxl345.range(4), adxl345.range(8), adxl345.range(16), adxl345.range(3), adxl345.range(0))
+print("rate", adxl345.rate(25), adxl345.rate(50), adxl345.rate(100), adxl345.rate(200), adxl345.rate(400), adxl345.rate(800), adxl345.rate(1600), adxl345.rate(0))
+print("standby", adxl345.standby(true), adxl345.standby(false))
+print("ends", adxl345.begin(bus, 0x1D), adxl345.read(), adxl345.x(), adxl345.y(), adxl345.z())
+
+// the conversion alone
+print("convert", adxl345.convert(0), adxl345.convert(1), adxl345.convert(-1), adxl345.convert(2), adxl345.convert(128), adxl345.convert(32767), adxl345.convert(-32768))
+print("decode", adxl345.decode([0x80, 0x00, 0x80, 0xFF, 0x00, 0x00]), adxl345.x(), adxl345.y(), adxl345.z())
+// too few bytes: the values stay
+print("short", adxl345.decode([1, 2, 3, 4, 5]), adxl345.x(), adxl345.y(), adxl345.z())
+print("other chip", adxl345.begin(bus, 0x54))
+print("absent", adxl345.begin(bus, 0x55), adxl345.read(), adxl345.range(2), adxl345.rate(100), adxl345.standby(true), adxl345.x())
+print("done")

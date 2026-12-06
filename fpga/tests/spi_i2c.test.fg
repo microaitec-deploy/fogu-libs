@@ -1,0 +1,290 @@
+import { test, expect } from "fogu:test"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { spiMaster, i2cMaster } from "../components.fg"
+
+// One SPI transfer against a slave modelled here, which follows the same
+// mode: it samples MOSI on the sampling edge and changes MISO on the other.
+// Returns what each side received and what the bus looked like.
+fn spiTransfer(sim, mode, width, masterWord, slaveWord) {
+    const cpol = mode >> 1
+    const cpha = mode & 1
+    const top = 1 << (width - 1)
+    let slaveShift = slaveWord
+    let slaveGot = 0
+    let miso = 0
+    if cpha == 0 { miso = (slaveShift >> (width - 1)) & 1 }
+    let edges = 0
+    let csHighDuring = 0
+    sim.set("tx", masterWord)
+    sim.set("start", 1)
+    sim.tick()
+    sim.set("start", 0)
+    let prev = sim.get("sclk")
+    let cycles = 0
+    while sim.get("done") == 0 && cycles < 10000 {
+        sim.set("miso", miso)
+        sim.tick()
+        cycles += 1
+        csHighDuring += sim.get("cs_n") & sim.get("busy") & (1 - sim.get("done"))
+        const now = sim.get("sclk")
+        if now != prev {
+            edges += 1
+            const leading = now != cpol
+            const sampling = (cpha == 0) == leading
+            if sampling {
+                slaveGot = ((slaveGot << 1) | sim.get("mosi")) & ((1 << width) - 1)
+                if cpha == 0 { slaveShift = (slaveShift << 1) & ((1 << width) - 1) }
+            } else {
+                miso = match (slaveShift & top) != 0 { true => 1, false => 0 }
+                if cpha == 1 { slaveShift = (slaveShift << 1) & ((1 << width) - 1) }
+            }
+        }
+        prev = now
+    }
+    return { masterGot: sim.get("rx"), slaveGot: slaveGot, edges: edges, cycles: cycles, csHighDuring: csHighDuring }
+}
+
+test("SPI master exchanges words in all four modes", () => {
+    for mode in 0..4 {
+        const sim = simulate(spiMaster({ mode: mode, div: 2 }))?
+        expect(sim.get("cs_n")).toBe(1)
+        expect(sim.get("sclk")).toBe(mode >> 1)
+        for pair in [[0xA5, 0x3C], [0x00, 0xFF], [0xFF, 0x00], [0x81, 0x7E]] {
+            const r = spiTransfer(sim, mode, 8, pair[0], pair[1])
+            expect(r.slaveGot).toBe(pair[0])
+            expect(r.masterGot).toBe(pair[1])
+            expect(r.edges).toBe(16)
+            expect(r.csHighDuring).toBe(0)
+            expect(sim.get("cs_n")).toBe(1)
+            expect(sim.get("sclk")).toBe(mode >> 1)
+            sim.tick()
+            expect(sim.get("busy")).toBe(0)
+            expect(sim.get("done")).toBe(0)
+        }
+    }
+})
+
+test("SPI master: other widths and clock dividers", () => {
+    for cfg in [[12, 1, 0], [16, 3, 3], [4, 5, 1]] {
+        const sim = simulate(spiMaster({ width: cfg[0], div: cfg[1], mode: cfg[2] }))?
+        const mask = (1 << cfg[0]) - 1
+        const r = spiTransfer(sim, cfg[2], cfg[0], 0xBEEF & mask, 0x1234 & mask)
+        expect(r.slaveGot).toBe(0xBEEF & mask)
+        expect(r.masterGot).toBe(0x1234 & mask)
+        expect(r.edges).toBe(2 * cfg[0])
+        // div cycles per half period, plus the half period before CS rises.
+        expect(r.cycles).toBe(cfg[1] * (2 * cfg[0] + 1))
+    }
+})
+
+test("SPI master ignores start while busy", () => {
+    const sim = simulate(spiMaster({ div: 1 }))?
+    sim.set("tx", 0xF0)
+    sim.set("start", 1)
+    sim.tick(3)
+    sim.set("tx", 0x0F)                 // start stays high: must not restart
+    let dones = 0
+    for i in 0..15 {
+        sim.tick()
+        dones += sim.get("done")
+    }
+    expect(dones).toBe(1)
+})
+
+// An I2C bus with one slave at address 0x50 modelled here: a pointer
+// register followed by data, like a small EEPROM. Both lines are open
+// drain: a line is 1 only when nobody pulls it low.
+struct I2cBus {
+    sim = nil
+    memory = nil
+    pointer = 0
+    state = "idle"          // idle addr write read
+    bitn = 0
+    shift = 0
+    slaveSda = 1
+    acking = false
+    ackSeen = false
+    masterAck = false
+    readNotWrite = false
+    gotPointer = false
+    scl = 1
+    sda = 1
+    starts = 0
+    stops = 0
+    new(sim) {
+        this.sim = sim
+        this.memory = []
+        for i in 0..256 { this.memory.push(0) }
+    }
+
+    fn lineScl() { return 1 - this.sim.get("scl_oe") }
+    fn lineSda() { return (1 - this.sim.get("sda_oe")) & this.slaveSda }
+
+    fn step() {
+        this.sim.set("sda_i", this.lineSda())
+        this.sim.tick()
+        const scl = this.lineScl()
+        const sda = this.lineSda()
+        if scl == 1 && this.scl == 1 && this.sda == 1 && sda == 0 {
+            this.starts += 1
+            this.state = "addr"
+            this.bitn = 0
+            this.shift = 0
+            this.slaveSda = 1
+            this.acking = false
+        } else if scl == 1 && this.scl == 1 && this.sda == 0 && sda == 1 {
+            this.stops += 1
+            this.state = "idle"
+            this.slaveSda = 1
+        } else if scl == 1 && this.scl == 0 {
+            this.rising(sda)
+        } else if scl == 0 && this.scl == 1 {
+            this.falling()
+        }
+        this.scl = scl
+        this.sda = this.lineSda()
+    }
+
+    fn rising(sda) {
+        if this.state == "addr" || this.state == "write" {
+            if this.bitn < 8 {
+                this.shift = (this.shift << 1) | sda
+                this.bitn += 1
+            }
+        } else if this.state == "read" {
+            if this.bitn < 8 {
+                this.bitn += 1
+            } else {
+                this.masterAck = sda == 0
+                this.ackSeen = true
+            }
+        }
+    }
+
+    fn falling() {
+        if this.state == "addr" || this.state == "write" {
+            if this.acking {
+                this.acking = false
+                this.slaveSda = 1
+                this.bitn = 0
+                this.shift = 0
+                if this.state == "addr" {
+                    if this.readNotWrite {
+                        this.state = "read"
+                        this.slaveSda = (this.memory[this.pointer] >> 7) & 1
+                    } else {
+                        this.state = "write"
+                        this.gotPointer = false
+                    }
+                }
+            } else if this.bitn == 8 {
+                if this.state == "addr" {
+                    if (this.shift >> 1) != 0x50 {
+                        this.state = "idle"
+                        return
+                    }
+                    this.readNotWrite = (this.shift & 1) == 1
+                } else if !this.gotPointer {
+                    this.pointer = this.shift
+                    this.gotPointer = true
+                } else {
+                    this.memory[this.pointer] = this.shift
+                    this.pointer = (this.pointer + 1) & 0xFF
+                }
+                this.slaveSda = 0
+                this.acking = true
+            }
+        } else if this.state == "read" {
+            if this.ackSeen {
+                this.ackSeen = false
+                if this.masterAck {
+                    this.pointer = (this.pointer + 1) & 0xFF
+                    this.bitn = 0
+                    this.slaveSda = (this.memory[this.pointer] >> 7) & 1
+                } else {
+                    this.state = "idle"
+                    this.slaveSda = 1
+                }
+            } else if this.bitn < 8 {
+                this.slaveSda = (this.memory[this.pointer] >> (7 - this.bitn)) & 1
+            } else {
+                this.slaveSda = 1
+            }
+        }
+    }
+
+    // Runs one command of the master; returns { ack, data, cycles }.
+    fn command(o) {
+        const sim = this.sim
+        sim.eval()
+        if sim.get("ready") != 1 { return { ack: -1, data: -1, cycles: 0 } }
+        sim.set("cmd_start", o["start"] ?? 0)
+        sim.set("cmd_stop", o["stop"] ?? 0)
+        sim.set("cmd_read", o["read"] ?? 0)
+        sim.set("cmd_ack", o["ack"] ?? 0)
+        sim.set("din", o["data"] ?? 0)
+        sim.set("cmd_valid", 1)
+        this.step()
+        sim.set("cmd_valid", 0)
+        let cycles = 1
+        while sim.get("done") == 0 && cycles < 100000 {
+            this.step()
+            cycles += 1
+        }
+        return { ack: sim.get("ack"), data: sim.get("dout"), cycles: cycles }
+    }
+}
+
+test("I2C master writes bytes to a slave", () => {
+    let bus = new I2cBus(simulate(i2cMaster({ div: 2 }))?)
+    expect(bus.command({ start: 1, data: 0xA0 }).ack).toBe(1)
+    expect(bus.command({ data: 0x10 }).ack).toBe(1)
+    expect(bus.command({ data: 0x5A }).ack).toBe(1)
+    expect(bus.command({ data: 0xC3, stop: 1 }).ack).toBe(1)
+    expect(bus.memory[0x10]).toBe(0x5A)
+    expect(bus.memory[0x11]).toBe(0xC3)
+    expect([bus.starts, bus.stops]).toEqual([1, 1])
+    expect([bus.lineScl(), bus.lineSda()]).toEqual([1, 1])      // bus released
+})
+
+test("I2C master reads with a repeated start, ACK and final NACK", () => {
+    let bus = new I2cBus(simulate(i2cMaster({ div: 3 }))?)
+    bus.memory[0x20] = 0x81
+    bus.memory[0x21] = 0x7E
+    bus.memory[0x22] = 0x00
+    expect(bus.command({ start: 1, data: 0xA0 }).ack).toBe(1)
+    expect(bus.command({ data: 0x20 }).ack).toBe(1)
+    expect(bus.command({ start: 1, data: 0xA1 }).ack).toBe(1)   // repeated start
+    expect(bus.command({ read: 1, ack: 1 }).data).toBe(0x81)
+    expect(bus.command({ read: 1, ack: 1 }).data).toBe(0x7E)
+    expect(bus.command({ read: 1, ack: 0, stop: 1 }).data).toBe(0x00)
+    expect([bus.starts, bus.stops]).toEqual([2, 1])
+    expect(bus.state).toBe("idle")
+    expect([bus.lineScl(), bus.lineSda()]).toEqual([1, 1])
+})
+
+test("I2C master reports a missing acknowledge", () => {
+    let bus = new I2cBus(simulate(i2cMaster({ div: 1 }))?)
+    const r = bus.command({ start: 1, stop: 1, data: 0x42 })    // nobody at address 0x21
+    expect(r.ack).toBe(0)
+    expect([bus.starts, bus.stops]).toEqual([1, 1])
+    expect(bus.command({ start: 1, stop: 1, data: 0xA0 }).ack).toBe(1)
+})
+
+test("I2C master timing: SCL period is four quarters of div cycles", () => {
+    const sim = simulate(i2cMaster({ div: 5 }))?
+    let bus = new I2cBus(sim)
+    // START (4 quarters) + 9 bits (4 quarters each) + STOP (4 quarters), plus the accepting cycle.
+    const r = bus.command({ start: 1, stop: 1, data: 0xA0 })
+    expect(r.cycles).toBe(1 + 5 * 4 * 11)
+    // SDA only moves while SCL is low, except for the one START and the one STOP.
+    expect([bus.starts, bus.stops]).toEqual([1, 1])
+})
+
+test("SPI and I2C masters give Verilog", () => {
+    expect(emit(spiMaster({ mode: 3 }))?).toContain("module spi_master_w8_d2_m3")
+    expect(emit(i2cMaster())?).toContain("module i2c_master_d4")
+    const [_, err] = emit(spiMaster({ mode: 4 }))
+    expect(err.message).toContain("mode")
+})

@@ -1,0 +1,94 @@
+// mcu/drivers/bh1750 — ROHM BH1750FVI ambient light sensor over I2C.
+//
+//   import mcu from "mcu"
+//   import bh1750 from "mcu/drivers/bh1750"
+//
+//   const bus = mcu.i2c()
+//   if !bh1750.begin(bus, 0x23) { print("no BH1750") }     // 0x5C when ADDR is high
+//   loop {
+//       print(bh1750.lux())                                // 0..54613 lx, -1 when the sensor is silent
+//       mcu.delay(1s)
+//   }
+//
+// Units: lux. The sensor measures continuously in its high-resolution mode
+// (1 lx steps, a new value every 120 ms, 180 ms at most): lux() returns the
+// latest one and does not wait. One device at a time (begin() selects it).
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x23
+export const ADDRESS_ALT = 0x5C
+
+const POWER_ON = 0x01
+const RESET = 0x07
+const CONTINUOUS_HIGH = 0x10
+const CONTINUOUS_HIGH_2 = 0x11
+
+let bus: i2c = nil
+let addr: uint8 = 0x23
+let half = false
+
+// Lux from the 16-bit raw value of the high-resolution mode: raw / 1.2,
+// rounded (datasheet: "measurement accuracy" 1.2 counts per lux).
+export fn convert(raw: int): int {
+    return (raw * 5 + 3) / 6
+}
+
+// Selects the sensor on `i2cBus` at `address`, powers it on and starts
+// continuous measurements at 1 lx resolution; waits for the first one
+// (180 ms). False when nothing answers there.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    half = false
+    if !bus.write(addr, [POWER_ON]) || !bus.write(addr, [RESET]) || !bus.write(addr, [CONTINUOUS_HIGH]) {
+        return false
+    }
+    mcu.delay(180ms)
+    return true
+}
+
+// Switches to the 0.5 lx mode (`true`: twice the resolution, half the range,
+// 0..27306 lx) or back to the 1 lx mode. Wait 180 ms before the next lux().
+export fn fine(on: bool): bool {
+    half = on
+    if on {
+        return bus.write(addr, [CONTINUOUS_HIGH_2])
+    }
+    return bus.write(addr, [CONTINUOUS_HIGH])
+}
+
+// The latest raw 16-bit value, or -1 when the sensor does not answer.
+export fn raw(): int {
+    const d = bus.read(addr, 2)
+    if d.len() < 2 {
+        return -1
+    }
+    return (d[0] << 8) | d[1]
+}
+
+// The latest measurement in lux, or -1 when the sensor does not answer.
+export fn lux(): int {
+    const r = raw()
+    if r < 0 {
+        return -1
+    }
+    if half {
+        // raw / 1.2 / 2, rounded
+        return (r * 5 + 6) / 12
+    }
+    return convert(r)
+}
+
+// The latest measurement in tenths of a lux (most useful in the 0.5 lx mode), or -1.
+export fn decilux(): int {
+    const r = raw()
+    if r < 0 {
+        return -1
+    }
+    // raw / 1.2 * 10 = raw * 25 / 3
+    if half {
+        return (r * 25 + 3) / 6
+    }
+    return (r * 25 + 1) / 3
+}

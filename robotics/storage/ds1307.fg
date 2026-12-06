@@ -1,0 +1,105 @@
+// robotics/storage/ds1307 — DS1307 real-time clock (I2C 0x68) with its 56 bytes
+// of battery-backed RAM and the square-wave output.
+//
+// Date-times are maps { year, month, day, hour, minute, second } (years
+// 2000..2099); `now()` adds `weekday` (0 = Sunday).
+//
+//   import { DS1307 } from "robotics/storage/ds1307"
+//   let rtc = new DS1307(bus)
+//   if !(rtc.isRunning()?) { rtc.set({ year: 2026, month: 11, day: 16, hour: 12, minute: 0, second: 0 })? }
+//   print(rtc.now()?)
+//   rtc.writeRam(0, [0xCA, 0xFE])?
+//   print(rtc.readRam(0, 2)?)
+
+import { I2CDevice, toBytes } from "../core/bus.fg"
+import { bcdToDec, decToBcd, bit, setBit, clearBit } from "../core/bits.fg"
+import { toUnix, fromUnix, weekday, isValid } from "./datetime.fg"
+import { decodeHour } from "./ds3231.fg"
+
+export const REG_SECONDS = 0x00
+export const REG_CONTROL = 0x07
+export const RAM_START = 0x08
+export const RAM_SIZE = 56
+
+export struct DS1307 {
+    dev = nil
+
+    new(bus, addr: int = 0x68) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    now() {
+        const r = this.dev.readReg(REG_SECONDS, 7)?
+        const year = 2000 + bcdToDec(r[6])
+        const month = bcdToDec(r[5] % 32)
+        const day = bcdToDec(r[4] % 64)
+        return {
+            year: year,
+            month: month,
+            day: day,
+            hour: decodeHour(r[2]),
+            minute: bcdToDec(r[1] % 128),
+            second: bcdToDec(r[0] % 128),
+            weekday: weekday(year, month, day)
+        }, nil
+    }
+
+    // Sets the clock in 24-hour mode; writing the seconds also clears the
+    // clock-halt bit, so the oscillator starts.
+    set(dt: map) {
+        if !isValid(dt) || dt.year < 2000 || dt.year > 2099 {
+            return nil, error("ds1307: invalid date-time")
+        }
+        return this.dev.writeReg(REG_SECONDS, [
+            decToBcd(dt.second ?? 0),
+            decToBcd(dt.minute ?? 0),
+            decToBcd(dt.hour ?? 0),
+            weekday(dt.year, dt.month, dt.day) + 1,       // register: 1 = Sunday … 7 = Saturday
+            decToBcd(dt.day),
+            decToBcd(dt.month),
+            decToBcd(dt.year - 2000)
+        ])
+    }
+
+    unix() {
+        const dt = this.now()?
+        return toUnix(dt), nil
+    }
+
+    setUnix(seconds: int) { return this.set(fromUnix(seconds)) }
+
+    // False while the clock-halt bit (CH, bit 7 of the seconds) is set: a
+    // new chip, or one that lost its battery.
+    isRunning() {
+        const sec = this.dev.readU8(REG_SECONDS)?
+        return !bit(sec, 7), nil
+    }
+
+    // Stops (true) or starts (false) the oscillator, keeping the seconds.
+    halt(on: bool) {
+        const sec = this.dev.readU8(REG_SECONDS)?
+        if on { return this.dev.writeU8(REG_SECONDS, setBit(sec, 7)) }
+        return this.dev.writeU8(REG_SECONDS, clearBit(sec, 7))
+    }
+
+    // Square wave on the SQW/OUT pin: 1, 4096, 8192 or 32768 Hz; 0 turns
+    // it off and drives the pin to `idleLevel`.
+    squareWave(hz: int, idleLevel: int = 0) {
+        if hz == 0 { return this.dev.writeU8(REG_CONTROL, idleLevel * 0x80) }
+        const rs = [1, 4096, 8192, 32768].index_of(hz)
+        if rs < 0 { return nil, error("ds1307: square wave must be 0, 1, 4096, 8192 or 32768 Hz") }
+        return this.dev.writeU8(REG_CONTROL, 0x10 + rs)       // SQWE + RS1:RS0
+    }
+
+    // `n` bytes of the battery-backed RAM from `offset` (0..55).
+    readRam(offset: int, n: int) {
+        if offset < 0 || n < 0 || offset + n > RAM_SIZE { return nil, error("ds1307: RAM range out of bounds (56 bytes)") }
+        return this.dev.readReg(RAM_START + offset, n)
+    }
+
+    writeRam(offset: int, data) {
+        const b = toBytes(data)
+        if offset < 0 || offset + len(b) > RAM_SIZE { return nil, error("ds1307: RAM range out of bounds (56 bytes)") }
+        return this.dev.writeReg(RAM_START + offset, b)
+    }
+}

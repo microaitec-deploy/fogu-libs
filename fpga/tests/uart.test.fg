@@ -1,0 +1,161 @@
+import { test, expect } from "fogu:test"
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+import { uartTx, uartRx } from "../components.fg"
+
+// The line levels of one 8N1 frame, one entry per bit.
+fn frame(byte) {
+    let bits = [0]
+    for i in 0..8 { bits.push((byte >> i) & 1) }
+    bits.push(1)
+    return bits
+}
+
+// Drives `rx` with a frame whose bits last `cycles[i]` clock cycles each
+// and returns what the receiver reported: { data, valid, errors }.
+fn drive(sim, levels, cyclesPerBit, out) {
+    for level in levels {
+        sim.set("rx", level)
+        for i in 0..cyclesPerBit {
+            sim.tick()
+            if sim.get("valid") == 1 { out.bytes.push(sim.get("data")) }
+            if sim.get("frame_error") == 1 { out.errors += 1 }
+        }
+    }
+}
+
+test("divisor is the rounded ratio of clock and baud", () => {
+    const text = emit(uartTx({ clkHz: 12000000, baud: 115200 }))?
+    expect(text).toContain("module uart_tx_12000000_115200")
+    expect(text).toContain("count == 7'd103")          // 104 cycles per bit
+    const [_, err] = emit(uartTx({ clkHz: 1000, baud: 900 }))
+    expect(err.message).toContain("clkHz")
+})
+
+test("transmitter: start bit, eight data bits LSB first, stop bit", () => {
+    const sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?       // 4 cycles per bit
+    expect(sim.get("tx")).toBe(1)
+    expect(sim.get("ready")).toBe(1)
+    sim.set("data", 0xA5)
+    sim.set("valid", 1)
+    sim.tick()
+    sim.set("valid", 0)
+    sim.set("data", 0)                                              // the byte was captured
+    let seen = []
+    for i in 0..40 {
+        seen.push(sim.get("tx"))
+        expect(sim.get("ready")).toBe(0)
+        sim.tick()
+    }
+    let want = []
+    for level in frame(0xA5) {
+        for i in 0..4 { want.push(level) }
+    }
+    expect(seen).toEqual(want)
+    expect(sim.get("ready")).toBe(1)
+    expect(sim.get("tx")).toBe(1)
+})
+
+test("transmitter sends back-to-back bytes when valid stays high", () => {
+    const sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?
+    sim.set("valid", 1)
+    sim.set("data", 0x0F)
+    let seen = []
+    for i in 0..82 {
+        sim.tick()
+        if sim.get("ready") == 1 { sim.set("data", 0xF0) }
+        seen.push(sim.get("tx"))
+    }
+    let want = []
+    for byte in [0x0F, 0xF0] {
+        for level in frame(byte) {
+            for i in 0..4 { want.push(level) }
+        }
+        want.push(1)                                                // one idle cycle between frames
+    }
+    expect(seen).toEqual(want)
+})
+
+test("receiver decodes frames at the nominal, a slow and a fast baud rate", () => {
+    for cycles in [40, 41, 39] {                                    // nominal is 40: 2.5 % slow and fast
+        const sim = simulate(uartRx({ clkHz: 4000, baud: 100 }))?
+        sim.set("rx", 1)
+        sim.tick(5)
+        const out = { bytes: [], errors: 0 }
+        for byte in [0x00, 0xFF, 0x55, 0xA3, 0x80, 0x01] {
+            drive(sim, frame(byte), cycles, out)
+        }
+        sim.tick(60)
+        expect(out.bytes).toEqual([0x00, 0xFF, 0x55, 0xA3, 0x80, 0x01])
+        expect(out.errors).toBe(0)
+    }
+})
+
+test("receiver reports a frame error and drops the byte", () => {
+    const sim = simulate(uartRx({ clkHz: 800, baud: 100 }))?
+    sim.set("rx", 1)
+    sim.tick(4)
+    const out = { bytes: [], errors: 0 }
+    let broken = frame(0x42)
+    broken[9] = 0                                                   // stop bit low
+    drive(sim, broken, 8, out)
+    drive(sim, [1, 1], 8, out)
+    expect(out.bytes).toEqual([])
+    expect(out.errors).toBe(1)
+    drive(sim, frame(0x42), 8, out)
+    drive(sim, [1], 8, out)
+    expect(out.bytes).toEqual([0x42])
+})
+
+test("receiver ignores a glitch shorter than half a bit", () => {
+    const sim = simulate(uartRx({ clkHz: 1600, baud: 100 }))?      // 16 cycles per bit
+    sim.set("rx", 1)
+    sim.tick(4)
+    const out = { bytes: [], errors: 0 }
+    drive(sim, [0], 3, out)
+    drive(sim, [1], 200, out)
+    expect(out.bytes).toEqual([])
+    expect(out.errors).toBe(0)
+    expect(sim.get("state")).toBe(0)
+})
+
+test("loopback: what the transmitter sends, the receiver gets", () => {
+    let top = new Module("uart_loop")
+    const clk = top.input("clk")
+    const rst = top.input("rst")
+    const data = top.input("data", 8)
+    const valid = top.input("valid")
+    const ready = top.output("ready")
+    const got = top.output("got", 8)
+    const gotValid = top.output("got_valid")
+    const line = top.wire("line")
+    top.instance(uartTx({ clkHz: 1000, baud: 100 }), "u_tx", { clk: clk, rst: rst, data: data, valid: valid, ready: ready, tx: line })
+    top.instance(uartRx({ clkHz: 1000, baud: 100 }), "u_rx", { clk: clk, rst: rst, rx: line, data: got, valid: gotValid })
+    const sim = simulate(top)?
+    const sent = [0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0xFF]
+    let received = []
+    let next = 0
+    for i in 0..1200 {
+        const more = next < len(sent)
+        sim.set("valid", more)
+        if more { sim.set("data", sent[next]) }
+        sim.eval()
+        if more && sim.get("ready") == 1 { next += 1 }
+        sim.tick()
+        if sim.get("got_valid") == 1 { received.push(sim.get("got")) }
+    }
+    expect(received).toEqual(sent)
+    // A reset in the middle of a frame returns both sides to idle.
+    sim.set("valid", 1)
+    sim.set("data", 0x99)
+    sim.tick(30)
+    sim.set("valid", 0)
+    sim.set("rst", 1)
+    sim.tick()
+    sim.set("rst", 0)
+    sim.eval()
+    expect(sim.get("ready")).toBe(1)
+    expect(sim.get("line")).toBe(1)
+    expect(sim.get("u_rx.state")).toBe(0)
+})

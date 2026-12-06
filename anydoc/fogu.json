@@ -1,0 +1,12 @@
+{
+  "name": "anydoc",
+  "version": "0.2.0",
+  "description": "Convert documents (doc, docx, odt, rtf, epub, pdf, ppt/pptx/odp, xls/xlsx/ods, csv) to GitHub-Flavored Markdown for Fogu, on the anydoc Rust crate (native core through fogu:ffi)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path native/Cargo.toml",
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,195 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { SSD1306 } from "../displays/ssd1306.fg"
+
+// A simulated SSD1306: parses the control byte, the commands (with their
+// arguments) and keeps the GDDRAM with the column/page address window of
+// horizontal addressing mode (or SH1106 page addressing).
+struct FakeOled {
+    ram = []
+    cols = 128
+    commands = []
+    colStart = 0
+    colEnd = 127
+    pageStart = 0
+    pageEnd = 7
+    col = 0
+    page = 0
+    on = false
+    inverted = false
+    contrast = 0x7F
+    multiplex = 63
+    chargePump = false
+    comPins = 0
+    memoryMode = 2
+    dataMessages = 0
+    longest = 0
+
+    new(cols = 128) {
+        this.cols = cols
+        this.ram = []
+        this.commands = []
+        for i in 0..(cols * 8) { this.ram.push(0) }
+    }
+
+    i2cWrite(data: list) {
+        if len(data) > this.longest { this.longest = len(data) }
+        if data[0] == 0x40 {
+            this.dataMessages += 1
+            for i in 1..len(data) {
+                this.ram[this.page * this.cols + this.col] = data[i]
+                this.col += 1
+                if this.memoryMode == 0 && this.col > this.colEnd {
+                    this.col = this.colStart
+                    this.page += 1
+                    if this.page > this.pageEnd { this.page = this.pageStart }
+                }
+            }
+            return nil
+        }
+        if data[0] != 0x00 { panic("bad control byte") }
+        const c = data[1]
+        this.commands.push(data.slice(1))
+        if c == 0xAE { this.on = false }
+        if c == 0xAF { this.on = true }
+        if c == 0xA6 { this.inverted = false }
+        if c == 0xA7 { this.inverted = true }
+        if c == 0x81 { this.contrast = data[2] }
+        if c == 0xA8 { this.multiplex = data[2] }
+        if c == 0x8D { this.chargePump = data[2] == 0x14 }
+        if c == 0xDA { this.comPins = data[2] }
+        if c == 0x20 { this.memoryMode = data[2] }
+        if c == 0x21 {
+            this.colStart = data[2]
+            this.colEnd = data[3]
+            this.col = data[2]
+        }
+        if c == 0x22 {
+            this.pageStart = data[2]
+            this.pageEnd = data[3]
+            this.page = data[2]
+        }
+        if c >= 0xB0 && c <= 0xB7 {
+            // SH1106 style: page, column low nibble, column high nibble
+            this.page = c - 0xB0
+            this.col = data[2] + (data[3] - 0x10) * 16
+        }
+        return nil
+    }
+
+    i2cRead(n: int): list { return [0] }
+
+    at(x: int, y: int): int {
+        let v = this.ram[(y / 8) * this.cols + x]
+        for i in 0..(y % 8) { v = v / 2 }
+        return v % 2
+    }
+}
+
+test("init sequence 128x64", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x3C, new FakeOled())
+    let oled = new SSD1306(bus)
+    oled.begin()?
+    expect(chip.commands).toEqual([
+        [0xAE], [0xD5, 0x80], [0xA8, 0x3F], [0xD3, 0x00], [0x40], [0x8D, 0x14], [0x20, 0x00], [0xA1],
+        [0xC8], [0xDA, 0x12], [0x81, 0xCF], [0xD9, 0xF1], [0xDB, 0x40], [0xA4], [0xA6], [0x2E], [0xAF]
+    ])
+    expect(chip.on).toBe(true)
+    expect(chip.chargePump).toBe(true)
+    return nil
+})
+
+test("128x32 uses sequential COM pins and 31 multiplex", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x3D, new FakeOled())
+    let oled = new SSD1306(bus, 128, 32, 0x3D)
+    oled.begin()?
+    expect(chip.multiplex).toBe(31)
+    expect(chip.comPins).toBe(0x02)
+    expect(chip.contrast).toBe(0x8F)
+    return nil
+})
+
+test("show() transfers the framebuffer in chunks", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x3C, new FakeOled())
+    let oled = new SSD1306(bus)
+    oled.begin()?
+    oled.fb.pixel(0, 0)
+    oled.fb.pixel(127, 63)
+    oled.fb.pixel(64, 20)
+    oled.fb.hline(10, 40, 5)
+    oled.show()?
+    expect(chip.at(0, 0)).toBe(1)
+    expect(chip.at(127, 63)).toBe(1)
+    expect(chip.at(64, 20)).toBe(1)
+    expect(chip.at(14, 40)).toBe(1)
+    expect(chip.at(15, 40)).toBe(0)
+    let lit = 0
+    for b in chip.ram {
+        let x = b
+        while x > 0 {
+            lit += x % 2
+            x = x / 2
+        }
+    }
+    expect(lit).toBe(8)
+    // 1024 bytes in messages of 31 data bytes: 34 messages, none longer than 32 bytes.
+    expect(chip.dataMessages).toBe(34)
+    expect(chip.longest).toBe(32)
+    // The address window was set to the whole screen.
+    expect(chip.commands[-2]).toEqual([0x21, 0, 127])
+    expect(chip.commands[-1]).toEqual([0x22, 0, 7])
+    // A second frame overwrites from the origin again.
+    oled.fb.clear()
+    oled.show()?
+    expect(chip.at(127, 63)).toBe(0)
+    return nil
+})
+
+test("contrast, invert, power, rotation, scroll", (): error => {
+    let bus = new MockI2C()
+    let chip = bus.attach(0x3C, new FakeOled())
+    let oled = new SSD1306(bus)
+    oled.setContrast(0x20)?
+    expect(chip.contrast).toBe(0x20)
+    oled.invert()?
+    expect(chip.inverted).toBe(true)
+    oled.invert(false)?
+    expect(chip.inverted).toBe(false)
+    oled.power(true)?
+    expect(chip.on).toBe(true)
+    oled.power(false)?
+    expect(chip.on).toBe(false)
+    chip.commands = []
+    oled.rotate180()?
+    oled.startScroll(true, 0, 7)?
+    oled.stopScroll()?
+    expect(chip.commands).toEqual([[0xA0], [0xC0], [0x26, 0, 0, 0, 7, 0, 0xFF], [0x2F], [0x2E]])
+    return nil
+})
+
+test("SH1106 page addressing with the 2 column offset", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x3C, new FakeOled(132))
+    let oled = new SSD1306(bus, 128, 64, 0x3C, { sh1106: true })
+    oled.begin()?
+    expect(chip.commands.contains([0x20, 0x00])).toBe(false)
+    oled.fb.pixel(0, 0)
+    oled.fb.pixel(127, 63)
+    oled.show()?
+    expect(chip.at(2, 0)).toBe(1)
+    expect(chip.at(129, 63)).toBe(1)
+    expect(chip.at(0, 0)).toBe(0)
+    expect(chip.commands[-1]).toEqual([0xB7, 0x02, 0x10])
+    return nil
+})
+
+test("a missing display is an error value", () => {
+    let oled = new SSD1306(new MockI2C())
+    const [_, err] = oled.begin()
+    expect(err).toBeError()
+    const [_2, err2] = oled.show()
+    expect(err2).toBeError()
+})

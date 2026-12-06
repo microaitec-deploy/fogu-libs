@@ -1,0 +1,11 @@
+// Driver test: HT16K33 with nothing on the bus (ht16k33-absent.json has no
+// device): every call fails as a value, none stops the program.
+import mcu from "mcu"
+import ht16k33 from "mcu/drivers/ht16k33"
+
+const bus = mcu.i2c()
+print("begin", ht16k33.begin(bus, 0x70))
+// the module's copy of the display memory works without a chip; sending it does not
+print("number", ht16k33.number(12), ht16k33.row(4), "show", ht16k33.show())
+print("settings", ht16k33.brightness(1), ht16k33.display(true), ht16k33.display(false), ht16k33.blink(1), ht16k33.standby(true), ht16k33.standby(false))
+print("done")

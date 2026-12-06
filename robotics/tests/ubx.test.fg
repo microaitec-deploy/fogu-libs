@@ -1,0 +1,75 @@
+import { test, expect } from "fogu:test"
+import { encode, decode, cfgRate, cfgMsg, navPvt, UbxStream, NAV, NAV_PVT, CFG, CFG_RATE } from "../protocols/ubx.fg"
+
+// Reference frames built with Python's struct module and the UBX checksum.
+const PVT = "b56201075c0000ca5b07e80705110d2d3b07190000002efbffff0381000e44f417054c52401c59d10700e3180700d2040000290900006affffffc4090000e2ffffffc8090000f10d84007800000031d4000091000000000000000000000000000000e09b"
+
+test("encode: the well-known CFG-RATE 5 Hz command and a poll request", () => {
+    expect(cfgRate(200).hex()).toBe("b56206080600c80001000100de6a")
+    expect(encode(NAV, NAV_PVT).hex()).toBe("b562010700000819")
+    expect(cfgMsg(0xF0, 0x05, 0).slice(0, 9).hex()).toBe("b56206010300f00500")
+})
+
+test("decode checks sync, length and checksum", () => {
+    const [f, err] = decode(cfgRate(1000, 2, 0))
+    expect(err).toBeNil()
+    expect(f.cls).toBe(CFG)
+    expect(f.id).toBe(CFG_RATE)
+    expect(f.payload.readU16(0)).toBe(1000)
+    expect(f.payload.readU16(2)).toBe(2)
+    let bad = cfgRate(200)
+    bad[7] = 0xC9
+    const [_a, e1] = decode(bad)
+    expect(e1.message).toBe("ubx: checksum mismatch")
+    const [_b, e2] = decode([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(e2.message).toBe("ubx: missing sync bytes")
+    const [_c, e3] = decode(cfgRate(200).slice(0, 12))
+    expect(e3).toBeError()
+})
+
+test("NAV-PVT payload", (): error => {
+    const f = decode(bytes(PVT, "hex"))?
+    const p = navPvt(f.payload)?
+    expect(p.iTOW).toBe(123456000)
+    expect([p.year, p.month, p.day, p.hour, p.minute, p.second]).toEqual([2024, 5, 17, 13, 45, 59])
+    expect(p.validDate).toBe(true)
+    expect(p.validTime).toBe(true)
+    expect(p.nano).toBe(-1234)
+    expect(p.fixType).toBe(3)
+    expect(p.gnssFixOk).toBe(true)
+    expect(p.carrierSolution).toBe(2)
+    expect(p.satellites).toBe(14)
+    expect(p.lon).toBeCloseTo(8.545594, 1.0e-9)
+    expect(p.lat).toBeCloseTo(47.397742, 1.0e-9)
+    expect(p.height).toBeCloseTo(512.345, 1.0e-9)
+    expect(p.altitude).toBeCloseTo(465.123, 1.0e-9)
+    expect(p.hAcc).toBeCloseTo(1.234, 1.0e-9)
+    expect(p.vAcc).toBeCloseTo(2.345, 1.0e-9)
+    expect(p.velN).toBeCloseTo(-0.15, 1.0e-9)
+    expect(p.velE).toBeCloseTo(2.5, 1.0e-9)
+    expect(p.velD).toBeCloseTo(-0.03, 1.0e-9)
+    expect(p.groundSpeed).toBeCloseTo(2.504, 1.0e-9)
+    expect(p.heading).toBeCloseTo(86.54321, 1.0e-9)
+    expect(p.pDOP).toBeCloseTo(1.45, 1.0e-9)
+    const [_x, err] = navPvt([1, 2, 3])
+    expect(err).toBeError()
+    return nil
+})
+
+test("stream: UBX frames mixed with NMEA text and a corrupted frame", () => {
+    let rx = new UbxStream()
+    let bad = cfgRate(100)
+    bad[8] = 0x55
+    const wire = bytes("$GPGGA,1*00\r\n").concat(cfgRate(200), [0xB5, 0x00], bad, bytes(PVT, "hex"), encode(NAV, NAV_PVT))
+    let got = []
+    let i = 0
+    while i < len(wire) {
+        let end = i + 9
+        if end > len(wire) { end = len(wire) }
+        for f in rx.feed(wire.slice(i, end)) { got.push([f.cls, f.id, len(f.payload)]) }
+        i = end
+    }
+    expect(got).toEqual([[6, 8, 6], [1, 7, 92], [1, 7, 0]])
+    expect(rx.frames).toBe(3)
+    expect(rx.badChecksum).toBe(1)
+})

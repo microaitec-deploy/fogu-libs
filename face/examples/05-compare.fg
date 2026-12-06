@@ -1,0 +1,11 @@
+// 05 — Are two photos the same person?
+// needs: the recognition model (downloaded once, 38 MB, on the first run)
+import face from "face"
+
+const a = "data/known/einstein.jpg"
+print("einstein-2:", face.compare(a, "data/einstein-2.jpg")?)
+print("langevin  :", face.compare(a, "data/langevin.jpg")?)
+
+// `same` means similarity >= threshold (default face.threshold = 0.363).
+// Old or low-resolution photos need a stricter one (0.5 in the next examples).
+print("similarity only:", face.similarity(a, "data/einstein-2.jpg")?)

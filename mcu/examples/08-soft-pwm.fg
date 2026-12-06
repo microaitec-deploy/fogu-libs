@@ -1,0 +1,32 @@
+// 8. Fade the LED up and down with software PWM. There is no hardware PWM in
+// the mcu library yet; this toggles the pin by hand with a 20 ms period and
+// 1 ms steps (mcu.delayMs), so expect 21 brightness levels and some flicker.
+//
+//   fogu mcu build examples/08-soft-pwm.fg --board pico
+
+import mcu from "mcu"
+
+const led = mcu.led().output()
+const period: u8 = 20
+
+fn pwmCycles(onMs: int, cycles: int) {
+    for i in 0..cycles {
+        if onMs > 0 {
+            led.high()
+            mcu.delayMs(onMs)
+        }
+        if onMs < period {
+            led.low()
+            mcu.delayMs(period - onMs)
+        }
+    }
+}
+
+loop {
+    for level in 0..period + 1 {
+        pwmCycles(level, 3)
+    }
+    for level in 0..period + 1 {
+        pwmCycles(period - level, 3)
+    }
+}

@@ -1,0 +1,382 @@
+// mcu/drivers/hx711 — Avia HX711 24-bit converter for load cells (kitchen
+// and luggage scales) on two plain pins: DOUT (data, low when a conversion
+// is ready) and PD_SCK (clock, and power-down when held high).
+//
+//   import mcu from "mcu"
+//   import hx711 from "mcu/drivers/hx711"
+//
+//   if !hx711.begin(mcu.pin("D3"), mcu.pin("D2")) { print("no HX711") }   // DOUT, PD_SCK
+//   hx711.tare(8)                           // the empty scale is zero (mean of 8 readings)
+//   hx711.setScale(430000, 1000)            // 430 000 counts are 1000 g (from your own calibration)
+//   loop {
+//       if hx711.read() { print(hx711.value(), "g", hx711.raw()) }
+//       else { print("HX711 error", hx711.error()) }
+//   }
+//
+// Wiring: VCC to 3.3 V or 5 V (the supply of the board's pins), GND, DT /
+// DOUT and SCK / PD_SCK to any two pins; the load cell to E+ / E- / A+ / A-.
+//
+// Units: raw() is the converter's signed 24-bit count (-8 388 608 to
+// 8 388 607; the two ends mean the input is out of range). value() is
+// (raw - offset) × units / counts in whatever unit setScale() was given.
+// The count per gram depends on the cell and the gain: find it with
+// calibrate() and a known weight.
+//
+// Rate: the chip converts 10 times a second (80 with its RATE pin high);
+// read() waits for the next conversion (at most the timeout, 1 s). After
+// power-up, begin(), powerUp() and setGain() the chip's output settles for
+// 400 ms (50 ms at 80 Hz, datasheet): begin() returns after the first
+// conversion, which comes after that time.
+//
+// Channel and gain: channel A with gain 128 (default) or 64, or channel B
+// with gain 32. The chip takes the choice from the number of clock pulses
+// of a reading (25, 27, 26) and uses it from the NEXT conversion on, so
+// the first read() after setGain() clocks out one reading and drops it.
+//
+// Timing. A reading is 25 to 27 clock pulses; a bit is taken while PD_SCK is
+// high. The datasheet wants PD_SCK high and low for at least 0.2 µs each,
+// and high for at most 50 µs: 60 µs high powers the chip down, which resets
+// it in the middle of the reading. The pulses are made with pin calls:
+//   ATmega328P (16 MHz): a pin call takes an estimated 2 to 4 µs, so PD_SCK
+//     is high for about 6 µs without any wait: well inside 0.2..50 µs.
+//   RP2040, STM32, ESP: pin calls can be shorter than 0.2 µs; begin()
+//     measures them and adds a 1 µs wait to each half of a pulse where they
+//     are (clockWaitUs() tells, setClockWait() overrides).
+// Those figures come from the runtime's source, not from a measurement,
+// and the driver has not run on hardware: the host simulator checks its
+// logic on a virtual clock. An event handler, a task or an interrupt that
+// takes the CPU while PD_SCK is high can stretch the pulse past the limit;
+// the driver times every pulse with mcu.micros(), and when one took more
+// than 50 µs it drops the reading (SPOILED), resets the chip through a
+// power-down and reads again next time — it does not return the bits.
+//
+// One chip at a time (begin() selects it).
+
+import mcu from "mcu"
+import bits from "mcu/drivers/bits"
+
+// error(): why the last call failed.
+export const OK = 0
+export const TIMEOUT = 1          // DOUT did not go low in time: no chip, no supply, or powered down
+export const SPOILED = 2          // a clock pulse took too long; the reading was dropped and the chip reset
+export const STUCK = 3            // DOUT is still low after the 25th pulse: not an HX711, or the line is shorted
+
+// The longest a clock pulse may take, measured around it, in µs (datasheet: PD_SCK high 50 µs at most).
+const PULSE_LIMIT_US = 50
+
+let dout: pin = nil
+let sck: pin = nil
+let pulses = 25                   // per reading: 25 = A / 128, 26 = B / 32, 27 = A / 64 for the next conversion
+let stale = false                 // the chip may not be on the selected channel / gain yet
+let clockWait = 0                 // µs waited in each half of a clock pulse (0: the pin calls are slow enough)
+let timeoutMs = 1000
+let outRaw = 0
+let off = 0
+let scaleCounts = 1
+let scaleUnits = 1
+let scaleSign = 1
+let err: uint8 = 0
+
+// b - a for two mcu.micros() values, right across the clock's wrap: both are
+// reduced to 31 bits first, so the subtraction cannot overflow.
+fn span(a: int, b: int): int {
+    return ((b & 0x7FFFFFFF) - (a & 0x7FFFFFFF)) & 0x7FFFFFFF
+}
+
+// One clock pulse: the bit on DOUT while PD_SCK is high (0 or 1), or -1
+// when the pulse took longer than the limit. No loop and no wait in the
+// high half on a slow chip, so that no event handler can run inside it.
+fn pulse(): int {
+    const t = mcu.micros()
+    sck.high()
+    if clockWait > 0 {
+        mcu.delayUs(clockWait)
+    }
+    let b = 0
+    if dout.read() {
+        b = 1
+    }
+    sck.low()
+    const took = span(t, mcu.micros())
+    if clockWait > 0 {
+        mcu.delayUs(clockWait)
+    }
+    if took > PULSE_LIMIT_US {
+        return -1
+    }
+    return b
+}
+
+// PD_SCK high for 100 µs (60 at least) powers the chip down; low again
+// resets it: channel A, gain 128.
+fn resetChip() {
+    sck.high()
+    mcu.delayUs(100)
+    sck.low()
+}
+
+// Waits for DOUT low (a conversion is ready), at most the timeout.
+fn waitReady(): bool {
+    const t0 = mcu.millis()
+    while dout.read() {
+        if mcu.elapsed(t0) >= timeoutMs {
+            return false
+        }
+        mcu.delay(1ms)
+    }
+    return true
+}
+
+// One reading into outRaw. False with err set.
+fn one(): bool {
+    if !waitReady() {
+        err = TIMEOUT
+        return false
+    }
+    let v = 0
+    for i in 0..pulses {
+        const b = pulse()
+        if b < 0 {
+            // the chip may have powered down in the middle: start it afresh
+            resetChip()
+            stale = true
+            err = SPOILED
+            return false
+        }
+        if i < 24 {
+            v = (v << 1) | b               // the highest bit first
+        }
+    }
+    // the 25th pulse puts DOUT back high until the next conversion
+    if !dout.read() {
+        err = STUCK
+        return false
+    }
+    outRaw = bits.signed(v, 24)
+    err = OK
+    return true
+}
+
+// Selects the chip on these two pins (PD_SCK becomes an output, DOUT an
+// input with its pull-up), resets it (power-down and up: channel A, gain
+// 128) and reads once. Offset and scale go back to 0 and 1 : 1. False with
+// error() set when no conversion comes (TIMEOUT: no chip) or DOUT stays
+// low (STUCK). Takes the chip's settling time: about 0.4 s (1 s without a chip).
+export fn begin(doutPin: pin, sckPin: pin): bool {
+    dout = doutPin
+    sck = sckPin
+    sck.low()
+    sck.output()
+    sck.low()
+    dout.inputPullUp()
+    pulses = 25
+    timeoutMs = 1000
+    off = 0
+    scaleCounts = 1
+    scaleUnits = 1
+    scaleSign = 1
+    outRaw = 0
+    // 8 reads of DOUT between two readings of the clock, minus what reading
+    // the clock takes: under 4 µs (0.5 µs a call) the pin calls alone may
+    // make a pulse shorter than the chip's 0.2 µs
+    let x = false
+    const t0 = mcu.micros()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    x = dout.read()
+    const t1 = mcu.micros()
+    const t2 = mcu.micros()
+    clockWait = 0
+    if span(t0, t1) - span(t1, t2) < 4 {
+        clockWait = 1
+    }
+    resetChip()
+    stale = false
+    return one()
+}
+
+// True when a conversion is waiting to be read (DOUT low).
+export fn ready(): bool {
+    return !dout.read()
+}
+
+// One reading → raw() and value(). It waits for the next conversion (up to
+// the timeout; handlers run meanwhile). False with error() set; the last
+// good reading stays. After setGain(), powerUp() or a SPOILED reading it
+// takes two conversions: the first one only tells the chip the channel.
+export fn read(): bool {
+    if stale {
+        if !one() {
+            return false
+        }
+        stale = false
+    }
+    return one()
+}
+
+// The mean of `n` readings (1 to 64), rounded to the nearest → raw() and
+// value(). False for another n, or with error() set as soon as one fails.
+// Takes n conversions: 0.1 s each at 10 Hz.
+export fn readAverage(n: int): bool {
+    if n < 1 || n > 64 {
+        return false
+    }
+    let sum = 0
+    for i in 0..n {
+        if !read() {
+            return false
+        }
+        sum += outRaw                      // |sum| <= 64 * 2^23 = 536 870 912
+    }
+    outRaw = bits.divRound(sum, n)
+    return true
+}
+
+// The last good reading: the converter's count, -8 388 608 to 8 388 607.
+export fn raw(): int {
+    return outRaw
+}
+
+// Makes the present load the zero: the offset becomes the mean of `n`
+// readings (1 to 64). False when a reading fails (the offset stays).
+export fn tare(n: int): bool {
+    if !readAverage(n) {
+        return false
+    }
+    off = outRaw
+    return true
+}
+
+// The offset: the count that value() treats as zero. setOffset() takes
+// -8 388 608 to 8 388 607 (a count the chip can give); false outside that.
+export fn offset(): int {
+    return off
+}
+
+export fn setOffset(counts: int): bool {
+    if counts < -8388608 || counts > 8388607 {
+        return false
+    }
+    off = counts
+    return true
+}
+
+// The scale: `counts` above the offset are `units` (setScale(430000, 1000):
+// 430 000 counts are 1000 g). A negative `counts` is a cell wired the other
+// way round. Limits, which keep value() inside an int: counts from 1 to
+// 16 777 215 (either sign), units from 1, units × counts below 2^31, and
+// units at most 127 × counts. False (and no change) outside them.
+export fn setScale(counts: int, units: int): bool {
+    if counts < -16777215 || counts > 16777215 || counts == 0 || units < 1 {
+        return false
+    }
+    let c = counts
+    let s = 1
+    if c < 0 {
+        c = -c
+        s = -1
+    }
+    if units > 2147483647 / c || (units - 1) / c >= 127 {
+        return false
+    }
+    scaleCounts = c
+    scaleUnits = units
+    scaleSign = s
+    return true
+}
+
+// Sets the scale from a known load that is on the cell now: the mean of `n`
+// readings (1 to 64) minus the offset is `units`. Tare the empty scale
+// first. False when a reading fails, when the load makes no difference to
+// the count, or when setScale() refuses the pair.
+export fn calibrate(units: int, n: int): bool {
+    if !readAverage(n) {
+        return false
+    }
+    return setScale(outRaw - off, units)   // |raw - offset| <= 16 777 215
+}
+
+// The counts of the scale (positive) — what setScale() or calibrate() set.
+export fn scaleCountsPer(): int {
+    return scaleCounts
+}
+
+// The last good reading in the units of the scale: (raw - offset) × units /
+// counts, rounded toward zero.
+export fn value(): int {
+    // |raw - offset| <= 16 777 215; mulDiv never forms the full product:
+    // (a / c) * units <= 127 * |a| < 2^31 and (a % c) * units < counts * units < 2^31
+    return scaleSign * bits.mulDiv(outRaw - off, scaleUnits, scaleCounts)
+}
+
+// Selects channel A with gain 128 or 64, or channel B (its gain is always
+// 32): setGain(128), setGain(64), setGain(32). The next read() tells the
+// chip (one conversion, dropped); then the output settles for 400 ms
+// (50 ms at 80 Hz). False for another number.
+export fn setGain(gain: int): bool {
+    let n = 0
+    if gain == 128 {
+        n = 25
+    } else if gain == 32 {
+        n = 26
+    } else if gain == 64 {
+        n = 27
+    } else {
+        return false
+    }
+    if n != pulses {
+        pulses = n
+        stale = true
+    }
+    return true
+}
+
+// How long read() waits for a conversion, in ms (1 to 60 000; 1000 at
+// begin()). False outside that.
+export fn setTimeout(ms: int): bool {
+    if ms < 1 || ms > 60000 {
+        return false
+    }
+    timeoutMs = ms
+    return true
+}
+
+// Power-down (under 1 µA): PD_SCK is held high. read() then fails with
+// TIMEOUT until powerUp().
+export fn powerDown() {
+    sck.low()
+    sck.high()
+    mcu.delayUs(100)
+}
+
+// Wakes the chip: it starts afresh (channel A, gain 128; the next read()
+// puts the selected channel back) and settles for 400 ms.
+export fn powerUp() {
+    sck.low()
+    stale = true
+}
+
+// The wait in each half of a clock pulse, in µs: 0 where the pin calls are
+// slow enough by themselves, 1 where begin() measured fast ones.
+// setClockWait() overrides it (0 to 10; a pulse must stay under 50 µs).
+export fn clockWaitUs(): int {
+    return clockWait
+}
+
+export fn setClockWait(us: int): bool {
+    if us < 0 || us > 10 {
+        return false
+    }
+    clockWait = us
+    return true
+}
+
+// Why the last call failed: OK, TIMEOUT, SPOILED or STUCK.
+export fn error(): int {
+    return err
+}

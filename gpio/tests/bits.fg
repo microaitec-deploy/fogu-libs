@@ -1,0 +1,12 @@
+// gpio.bits: register helpers (Fogu has no bitwise operators).
+import gpio from "../main.fg"
+
+const b = gpio.bits
+print("get:", b.get(10, 0), b.get(10, 1), b.get(10, 3))
+print("set/clear/toggle:", b.set(0, 7), b.clear(255, 0), b.toggle(5, 1), b.set(8, 3, true))
+print("and/or/xor:", b.and(12, 10), b.or(12, 10), b.xor(12, 10), b.and(0xff00, 0x0ff0))
+print("not:", b.not(0x0f), b.not(0, 16))
+print("shl/shr:", b.shl(1, 10), b.shr(0x1234, 8))
+print("field:", b.field(0b10110100, 2, 3), b.withField(0, 4, 4, 0xa))
+print("update:", b.hex(b.update(0xf0, 0x0f, 0x05)))
+print("hex/bin:", b.hex(72), b.hex(4660, 4), b.bin(5), b.bin(5, 3))

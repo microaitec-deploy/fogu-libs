@@ -1,0 +1,44 @@
+import { test, skip, expect } from "fogu:test"
+import fs from "fogu:fs"
+import { LinuxI2C, packMsg, packRdwr, pointerSize, I2C_M_RD } from "../core/linux_i2c.fg"
+
+test("struct i2c_msg and i2c_rdwr_ioctl_data layouts", () => {
+    // 64-bit: addr, flags, len, 2 bytes of padding, 8-byte pointer.
+    expect(packMsg(0x48, I2C_M_RD, 6, 0x7FFF12345678).hex()).toBe("480001000600000078563412ff7f0000")
+    expect(packMsg(0x76, 0, 1, 0x1000, 4).hex()).toBe("760000000100000000100000")
+    expect(packRdwr(0x7FFF12345678, 2).hex()).toBe("78563412ff7f0000" + "0200000000000000")
+    expect(packRdwr(0x2000, 2, 4).hex()).toBe("0020000002000000")
+    expect([4, 8]).toContain(pointerSize())
+})
+
+// These go through the real libc calls. No I2C adapter is needed: a missing
+// device must be an error value, and an ordinary file refuses the I2C ioctls.
+fn libcPaths(): error {
+    let bus = new LinuxI2C()
+    const [_, missing] = bus.open("/dev/i2c-does-not-exist")
+    expect(missing).toBeError()
+    const [_a, closed] = bus.write(0x48, [0])
+    expect(closed.message).toBe("linux_i2c: the bus is not open")
+
+    const path = fs.tempDir() + "/robotics-not-i2c.tmp.bin"
+    fs.writeText(path, "plain file")?
+    bus.open(path)?
+    expect(bus.fd).toBeGreaterThan(2)
+    const [_b, werr] = bus.write(0x48, [1, 2])
+    expect(werr.message).toBe("linux_i2c: cannot select address 0x48 on " + path)
+    const [_c, rerr] = bus.read(0x48, 2)
+    expect(rerr).toBeError()
+    const [_d, xerr] = bus.writeRead(0x48, [0xD0], 1)
+    expect(xerr.message).toBe("linux_i2c: transfer with 0x48 failed (no acknowledge?)")
+    expect(bus.scan()?).toEqual([])
+    bus.close()
+    expect(bus.fd).toBe(-1)
+    fs.remove(path)?
+    return nil
+}
+
+if Fogu.os == "linux" {
+    test("libc calls: open errors and non-I2C files are error values", libcPaths)
+} else {
+    skip("libc calls (Linux only)", () => {})
+}

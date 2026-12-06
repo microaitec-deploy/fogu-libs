@@ -1,0 +1,82 @@
+// robotics/sensors/mlx90614 — Melexis MLX90614 infrared thermometer (SMBus,
+// address 0x5A).
+//
+// Every read is "write command, repeated start, read LSB MSB PEC"; the bus
+// must implement `writeRead` with a real repeated start (the sensor ignores
+// a stop in between). The PEC (CRC-8) is verified on reads and generated on
+// EEPROM writes.
+//
+//   import { MLX90614 } from "robotics/sensors/mlx90614"
+//   let ir = new MLX90614(bus)
+//   print(ir.objectTemperature()?, ir.ambientTemperature()?)    // degrees Celsius
+//   ir.setEmissivity(0.95)?                 // stored in EEPROM; power-cycle to apply
+
+import { I2CDevice } from "../core/bus.fg"
+import { crc8 } from "../math/crc.fg"
+import { round } from "../math/util.fg"
+
+export const RAM_AMBIENT = 0x06
+export const RAM_OBJECT1 = 0x07
+export const RAM_OBJECT2 = 0x08
+export const EEPROM_EMISSIVITY = 0x24
+export const EEPROM_ADDRESS = 0x2E
+
+// Degrees Celsius from a RAM temperature word (0.02 K per bit).
+export fn convertTemperature(raw: int): float { return raw * 0.02 - 273.15 }
+
+export fn celsiusToFahrenheit(c): float { return float(c) * 9.0 / 5.0 + 32.0 }
+
+export struct MLX90614 {
+    dev = nil
+
+    new(bus, addr: int = 0x5A) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // The 16-bit word of a RAM (0x00..0x1F) or EEPROM (0x20..0x3F) cell.
+    readWord(cmd: int) {
+        const b = this.dev.writeRead([cmd], 3)?
+        const a = this.dev.addr * 2
+        if crc8([a, cmd, a + 1, b[0], b[1]]) != b[2] { return nil, error("mlx90614: PEC mismatch") }
+        return b[1] * 256 + b[0], nil
+    }
+
+    writeWord(cmd: int, value: int) {
+        const lo = value % 256
+        const hi = (value / 256) % 256
+        const pec = crc8([this.dev.addr * 2, cmd, lo, hi])
+        return this.dev.write([cmd, lo, hi, pec])
+    }
+
+    // An EEPROM cell must be erased (written with 0) before a new value.
+    writeEeprom(cmd: int, value: int) {
+        this.writeWord(cmd, 0)?
+        this.dev.delay(10)
+        this.writeWord(cmd, value)?
+        this.dev.delay(10)
+        return nil
+    }
+
+    readTemperature(cmd: int) {
+        const raw = this.readWord(cmd)?
+        if raw >= 0x8000 { return nil, error("mlx90614: sensor reports an error flag") }
+        return convertTemperature(raw), nil
+    }
+
+    ambientTemperature() { return this.readTemperature(RAM_AMBIENT) }
+    objectTemperature() { return this.readTemperature(RAM_OBJECT1) }
+
+    // The second zone of dual-zone parts (MLX90614xCx).
+    objectTemperature2() { return this.readTemperature(RAM_OBJECT2) }
+
+    // Emissivity 0.1..1.0.
+    emissivity() {
+        const raw = this.readWord(EEPROM_EMISSIVITY)?
+        return raw / 65535.0, nil
+    }
+
+    setEmissivity(e) {
+        if e < 0.1 || e > 1.0 { return nil, error("mlx90614: emissivity must be between 0.1 and 1.0") }
+        return this.writeEeprom(EEPROM_EMISSIVITY, round(65535.0 * e))
+    }
+}

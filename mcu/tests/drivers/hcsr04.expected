@@ -1,0 +1,61 @@
+# mm = us * 343 / 2000, rounded: 5830 us -> 999.8 -> 1000; 500 000 us -> 85 750; outside 0..500 000: -1
+distance 0 1000 85750 -1 -1
+begin true 0
+# The simulated module raises ECHO for exactly the width of the scenario. The driver polls the
+# pin every 2 us (the cost of a read on the simulator) and reads the clock after each edge, so
+# an even width is measured exactly - except that every 32nd turn also checks the timeout
+# (2 us more): widths of 70, 136, 202, ... (70 + 66 k) us fall into that turn and read 2 us long.
+# 5830 us: 5830 * 343 / 2000 = 999.8 -> 1000 mm
+1 m 5830 1000 0
+# 116 us * 343 / 2000 = 19.9 -> 20 mm
+2 cm 20
+# 23 324 us * 343 / 2000 = 4000.07 -> 4000 mm
+4 m 4000
+# 1060 = 70 + 66 * 15: the timeout-check turn, 2 us long
+grid 1062
+# 1166 us -> 199.97 -> 200 mm, 5830 us -> 1000 mm, 1750 us -> 300.1 -> 300 mm: the median is 300
+median 300 0
+# 200 mm, no echo, 300 mm: the smaller of the two good ones
+median of two 200 0
+# no echo, no echo, 300 mm: -1, error NO_ECHO (1)
+median of one -1 1
+# 0 C: 331.3 m/s; 5830 us * 331.3 / 2000 = 965.7 -> 966 mm
+at 0 C true 3313 966
+# 20 C: 331.3 + 0.606 * 20 = 343.42 -> 343.4 m/s
+at 20 C true 3434 true 3430
+arguments false false false false false false
+# a 38 ms echo is past the 30 ms limit: OUT_OF_RANGE (2), but the module is there
+begin far true 2
+far -1 2 -1 2
+# with the limit at 40 ms the same echo is a distance: 38 000 * 343 / 2000 = 6517 mm
+limit 40 ms true 38000 6517 0
+# nothing on the pins: ECHO never rises, NO_ECHO (1) after the 10 ms start timeout, twice (+ 1 ms in begin)
+absent false 1 -1 1
+absent took 21 ms true
+# ECHO stuck high: begin() gives up after 250 ms without sending a trigger
+stuck high false 1
+stuck high took 251 ms true
+done
+# trigger: high(), delayUs(15), low(): 15 us + the 2 us of the low() call
+[hcsr04] trigger ok (17 us), echo 5830 us
+[hcsr04] trigger ok (17 us), echo 5830 us
+[hcsr04] trigger ok (17 us), echo 5830 us
+[hcsr04] trigger ok (17 us), echo 116 us
+[hcsr04] trigger ok (17 us), echo 23324 us
+[hcsr04] trigger ok (17 us), echo 1060 us
+[hcsr04] trigger ok (17 us), echo 1166 us
+[hcsr04] trigger ok (17 us), echo 5830 us
+[hcsr04] trigger ok (17 us), echo 1750 us
+[hcsr04] trigger ok (17 us), echo 1166 us
+[hcsr04] trigger ok (17 us), no echo
+[hcsr04] trigger ok (17 us), echo 1750 us
+[hcsr04] trigger ok (17 us), no echo
+[hcsr04] trigger ok (17 us), no echo
+[hcsr04] trigger ok (17 us), echo 1750 us
+[hcsr04] trigger ok (17 us), echo 5830 us
+# the second sensor: five triggers, none while its 38 ms echo was still high
+[hcsr04] trigger ok (17 us), echo 38000 us
+[hcsr04] trigger ok (17 us), echo 38000 us
+[hcsr04] trigger ok (17 us), echo 38000 us
+[hcsr04] trigger ok (17 us), echo 38000 us
+[hcsr04] trigger ok (17 us), echo 38000 us

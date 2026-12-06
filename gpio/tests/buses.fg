@@ -1,0 +1,49 @@
+// I2C (mock register devices) and SPI (mock loopback: MISO wired to MOSI).
+import gpio from "../main.fg"
+
+gpio.mock(true)
+
+// a fake temperature sensor at 0x48: register 0 = 0x19 0x80 (25.5 °C as a 16-bit value)
+gpio.mockI2c(1, 0x48, [0x19, 0x80, 0x00, 0x4b])
+gpio.mockI2c(1, 0x76, [])
+const bus = gpio.i2c(1)?
+print(bus.toString(), "scan:", bus.scan().map((a) => gpio.bits.hex(a)))
+const t = bus.device(0x48)
+print(t.toString(), "exists:", t.exists(), bus.device(0x50).exists())
+print("readReg(0):", t.readReg(0), "readRegs(0, 4):", t.readRegs(0, 4).hex())
+print("readU16(0):", t.readU16(0), "le:", t.readU16(0, true), "readI16:", t.readI16(0))
+print("temperature:", float(t.readI16(0)?) / 256.0)
+t.writeReg(3, 0x2a)?
+print("writeReg(3, 0x2a):", t.readReg(3))
+t.writeReg(4, [1, 2, 3])?
+print("writeReg(4, [1, 2, 3]):", t.readRegs(4, 3).toList())
+t.writeReg(7, bytes("hi"))?
+print("writeReg(7, buffer):", t.readRegs(7, 2).text())
+t.writeU16(10, 0x1234)?
+print("writeU16:", t.readRegs(10, 2).hex(), t.readU16(10))
+t.updateReg(3, 0x0f, 0x05)?
+print("updateReg(3, 0x0f, 0x05):", gpio.bits.hex(t.readReg(3)?))
+// raw transfers: write a register pointer, read with a repeated start
+print("writeRead:", t.writeRead([0], 2).hex(), "read(2):", t.read(2).hex())
+t.write([0x20, 9, 8])?
+print("write:", gpio.mockI2cRegs(1, 0x48).slice(0x20, 0x22).toList())
+const [_v, nack] = bus.device(0x50).readReg(0)
+print("no device:", nack.message)
+bus.close()
+const [_c, closed] = t.readReg(0)
+print("closed bus:", closed.message)
+
+// SPI
+const spi = gpio.spi(0, 0, { speed: 2000000, mode: 1 })?
+print(spi.toString(), spi.bus, spi.cs)
+let i = spi.info()?
+print("info:", i.speed, i.mode, i.bits, i.device)
+print("transfer list:", spi.transfer([0x01, 0x80, 0x00]).toList())
+print("transfer buffer:", spi.transfer(bytes("ab")).text())
+print("read(3):", spi.read(3).toList(), "read(2, 0xff):", spi.read(2, 0xff).toList())
+print("write:", spi.write([1, 2]))
+spi.configure({ mode: 3, speed: 100000, lsbFirst: true })?
+i = spi.info()?
+print("configured:", i.mode, i.speed, i.lsbFirst, "transfers:", i.transfers)
+spi.close()
+print("handles:", gpio.handles())

@@ -1,0 +1,57 @@
+// robotics/filters/median — spike rejection: sliding-window median
+// (RunningMedian / MedianFilter libraries) and helpers on plain lists.
+//
+//   import { MedianFilter, median } from "robotics/filters/median"
+//   let f = new MedianFilter(5)
+//   const clean = f.update(sonarCm)            // a single outlier never gets through
+
+// Median of a list of numbers (the mean of the two middle ones when even).
+export fn median(xs: list): float {
+    const s = xs.sort()
+    const n = len(s)
+    if n == 0 { panic("median: empty list") }
+    if n % 2 == 1 { return float(s[n / 2]) }
+    return (s[n / 2 - 1] + s[n / 2]) / 2.0
+}
+
+// Mean of the list after dropping the `drop` lowest and `drop` highest values.
+export fn trimmedMean(xs: list, drop: int = 1): float {
+    const s = xs.sort()
+    const kept = s.slice(drop, len(s) - drop)
+    if len(kept) == 0 { panic("trimmedMean: nothing left after trimming") }
+    let sum = 0.0
+    for x in kept { sum += x }
+    return sum / len(kept)
+}
+
+// Median of the last `size` samples.
+export struct MedianFilter {
+    size = 5
+    buf = []
+
+    new(size: int = 5) {
+        if size < 1 { panic("MedianFilter: size must be at least 1") }
+        this.size = size
+        this.buf = []
+    }
+
+    update(x): float {
+        this.buf.push(x)
+        if len(this.buf) > this.size { this.buf.shift() }
+        return median(this.buf)
+    }
+
+    value(): float { return median(this.buf) }
+
+    // Mean of the middle samples of the window (RunningMedian `getAverage(n)`).
+    average(drop: int = 1): float {
+        if len(this.buf) <= 2 * drop { return median(this.buf) }
+        return trimmedMean(this.buf, drop)
+    }
+
+    count(): int { return len(this.buf) }
+
+    reset() {
+        this.buf = []
+    }
+}

@@ -1,0 +1,22 @@
+// 38 - SHT31 and AHT20 temperature / humidity sensors on one I2C bus.
+// Either sensor may be missing: the program prints what it finds.
+// Wiring: VCC to 3.3 V, GND, SDA, SCL. SHT31 at 0x44 (0x45 with ADDR high), AHT20 at 0x38.
+import mcu from "mcu"
+import sht31 from "mcu/drivers/sht31"
+import aht20 from "mcu/drivers/aht20"
+
+const bus = mcu.i2c()
+mcu.delay(100ms)                              // the AHT20 wants 100 ms after power-up
+const haveSht = sht31.begin(bus, 0x44)
+const haveAht = aht20.begin(bus, 0x38)
+print("SHT31:", haveSht, "AHT20:", haveAht)
+
+loop {
+    if haveSht && sht31.read() {
+        print("SHT31", sht31.temperature(), "x 0.01 C", sht31.humidity(), "x 0.01 %")
+    }
+    if haveAht && aht20.read() {
+        print("AHT20", aht20.temperature(), "x 0.01 C", aht20.humidity(), "x 0.01 %")
+    }
+    mcu.delay(2s)
+}

@@ -1,0 +1,51 @@
+// Weather station without hardware: a simulated BME280 on the mock I2C bus,
+// read by the real driver and drawn on an SSD1306 framebuffer, which is
+// printed as ASCII art. Swap `bus` for `board.i2c()` (Firmata) or a
+// `LinuxI2C` and the rest stays the same.
+//
+//   fogu examples/weather_station.fg
+
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { BME280, altitude } from "../sensors/bme280.fg"
+import { SSD1306 } from "../displays/ssd1306.fg"
+import { roundTo } from "../math/util.fg"
+
+// A BME280 loaded with the calibration and raw readings of the datasheet's
+// worked example (25.08 C, 1006.53 hPa).
+fn simulatedBme280() {
+    let c = new RegisterDevice()
+    c.set(0xD0, 0x60)
+    c.setU16LE(0x88, 27504).setI16LE(0x8A, 26435).setI16LE(0x8C, -1000)
+    c.setU16LE(0x8E, 36477).setI16LE(0x90, -10685).setI16LE(0x92, 3024).setI16LE(0x94, 2855)
+    c.setI16LE(0x96, 140).setI16LE(0x98, -7).setI16LE(0x9A, 15500).setI16LE(0x9C, -14600)
+    c.setI16LE(0x9E, 6000)
+    c.set(0xA1, 75)
+    // Register images are real bytes: `list<u8>` stores one byte per element.
+    const humidityCalib: list<u8> = [0x72, 0x01, 0x00, 0x13, 0x29, 0x03, 30]
+    const rawSample: list<u8> = [0x65, 0x5A, 0xC0, 0x7E, 0xED, 0x00, 0x75, 0x30]
+    c.set(0xE1, humidityCalib)
+    c.set(0xF7, rawSample)
+    return c
+}
+
+let bus = new MockI2C()
+bus.attach(0x76, simulatedBme280())
+bus.attach(0x3C, new RegisterDevice())          // the OLED only receives
+
+let sensor = new BME280(bus, 0x76)
+sensor.begin()?
+const m = sensor.read()?
+print("temperature", roundTo(m.temperature, 2), "C")
+print("pressure   ", roundTo(m.pressure / 100.0, 2), "hPa")
+print("humidity   ", roundTo(m.humidity, 1), "%")
+print("altitude   ", roundTo(altitude(m.pressure), 1), "m")
+
+let oled = new SSD1306(bus, 128, 32)
+oled.begin()?
+oled.fb.rect(0, 0, 128, 32)
+oled.fb.text(str(roundTo(m.temperature, 1)) + " C", 6, 4)
+oled.fb.text(str(roundTo(m.pressure / 100.0, 0)) + " hPa", 6, 14)
+oled.fb.text(str(roundTo(m.humidity, 0)) + " %", 80, 4)
+oled.show()?
+print(oled.fb.toAscii())
+print("bytes sent to the display:", bus.written(0x3C).reduce((n, w) => n + len(w), 0))

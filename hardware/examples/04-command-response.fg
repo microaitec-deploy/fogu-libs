@@ -1,0 +1,60 @@
+// 04 — Send a command and wait for the answer: the request/response pattern
+// of modems (AT commands), lab instruments (SCPI) and most serial protocols.
+//
+//   fogu 04-command-response.fg /dev/ttyUSB0   a real modem (NEEDS A DEVICE)
+//   fogu 04-command-response.fg                a simulated modem on a virtual pair (Unix)
+import serial from "hardware/serial"
+
+// A tiny fake modem on the other end of a virtual pair, run as a background task.
+fn fakeModem(port) {
+    loop {
+        const [cmd, err] = port.readLine(10s)
+        if err != nil {
+            return
+        }
+        const reply = match cmd {
+            "AT" => "OK\r\n"
+            "ATI" => "Fogu Virtual Modem\r\nRevision 1.0\r\nOK\r\n"
+            "AT+CSQ" => "+CSQ: 18,99\r\nOK\r\n"
+            _ => "ERROR\r\n"
+        }
+        port.write(cmd + "\r\n" + reply)    // echo + answer, like a real modem
+    }
+}
+
+let port = nil
+if len(Fogu.args) > 0 {
+    port = serial.open(Fogu.args[0], { baud: 115200, timeout: 2s })?
+} else {
+    const [a, b] = serial.pair()?
+    fg fakeModem(b)
+    port = a
+}
+
+// Sends one command and collects the reply lines until "OK" or "ERROR".
+fn command(cmd) {
+    port.clear()                          // drop stale input first
+    port.write(cmd + "\r\n")?
+    let reply = []
+    loop {
+        const line = port.readLine(2s)?   // a timeout returns the error to the caller
+        if line == "" || line == cmd {
+            continue                      // blank lines and the modem's echo
+        }
+        if line == "OK" {
+            return reply, nil
+        }
+        if line.starts_with("ERROR") || line.starts_with("+CME ERROR") {
+            return nil, error(`${cmd}: ${line}`)
+        }
+        reply.push(line)
+    }
+}
+
+print(command("AT")?)
+print(command("ATI")?)
+print(command("AT+CSQ")?)
+
+const [_r, err] = command("AT+NOPE")
+print("bad command:", err)
+port.close()

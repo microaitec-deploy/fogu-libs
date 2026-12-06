@@ -1,0 +1,74 @@
+// mcu/drivers/pcf8574 — NXP / TI PCF8574 and PCF8574A 8-pin I/O expanders
+// over I2C.
+//
+//   import mcu from "mcu"
+//   import pcf8574 from "mcu/drivers/pcf8574"
+//
+//   const bus = mcu.i2c()
+//   if !pcf8574.begin(bus, 0x20) { print("no PCF8574") }      // 0x20..0x27; PCF8574A: 0x38..0x3F
+//   pcf8574.write(0, false)               // P0 low (it can sink 25 mA: an LED to VCC lights)
+//   print(pcf8574.read(7))                // P7: false while a button to GND is pressed
+//
+// The chip has no direction register: a pin written high is a weak pull-up
+// (about 100 µA) that an outside signal can pull low, so a pin that is read must
+// stay written high — which it is after begin(). Outputs sink current (LEDs
+// and loads go between the pin and VCC) but source almost none.
+//
+// One expander at a time: the level written to each pin is kept in this
+// module's variable. For a second chip call begin() with its address (all
+// its pins go high) and write its pins again.
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x20
+export const ADDRESS_A = 0x38
+
+let bus: i2c = nil
+let addr: uint8 = 0x20
+let latch: uint8 = 0xFF
+
+// Selects the expander on `i2cBus` at `address` and writes all pins high
+// (inputs). False when nothing answers there.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    latch = 0xFF
+    return bus.write(addr, [latch])
+}
+
+// Writes pin `pin` (0..7): low drives it to GND, high releases it.
+export fn write(pin: int, high: bool): bool {
+    if pin < 0 || pin > 7 {
+        return false
+    }
+    if high {
+        latch = latch | (1 << pin)
+    } else {
+        latch = latch & ~(1 << pin)
+    }
+    return bus.write(addr, [latch])
+}
+
+// Writes all 8 pins at once (bit 0 = P0; the bits above bit 7 are ignored).
+export fn writePort(value: int): bool {
+    latch = value & 0xFF
+    return bus.write(addr, [latch])
+}
+
+// The levels of all 8 pins (bit 0 = P0), or -1 when the chip does not answer.
+export fn readPort(): int {
+    const d = bus.read(addr, 1)
+    if d.len() < 1 {
+        return -1
+    }
+    return d[0]
+}
+
+// The level of pin `pin`; false also when the chip does not answer.
+export fn read(pin: int): bool {
+    if pin < 0 || pin > 7 {
+        return false
+    }
+    const v = readPort()
+    return v >= 0 && (v & (1 << pin)) != 0
+}

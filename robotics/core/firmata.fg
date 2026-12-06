@@ -1,0 +1,350 @@
+// robotics/core/firmata — Firmata client: drive an Arduino (running the stock
+// StandardFirmata sketch) from the host over a serial port. It provides the
+// three contracts of `core/bus.fg`: pins (`board.pin(13)`), an I2C bus
+// (`board.i2c()`), plus analog inputs, PWM and servos — so every driver of
+// this package can run against sensors wired to the Arduino.
+//
+//   import serial from "hardware/serial"      // fogu add hardware
+//   import { Firmata } from "robotics/core/firmata"
+//   import { BME280 } from "robotics/sensors/bme280"
+//
+//   const port = serial.open("/dev/ttyACM0", { baud: 57600 })?
+//   let board = new Firmata(port)
+//   board.connect()?                              // waits for the firmware report
+//   const led = board.pin(13)
+//   led.mode("out")?
+//   led.write(1)?
+//   let sensor = new BME280(board.i2c(), 0x76)
+//
+// The port is anything with `write(bytes)` and `read(max, timeoutMs) -> buffer`
+// (a serial port of the `hardware` library, or `FirmataSim` of `core/firmata_sim.fg` in tests).
+// Protocol: Firmata 2.5 (https://github.com/firmata/protocol).
+
+import time from "fogu:time"
+import { toBytes, level } from "./bus.fg"
+import { hex, bit, writeBit } from "./bits.fg"
+
+// Pin modes.
+export const MODE_INPUT = 0x00
+export const MODE_OUTPUT = 0x01
+export const MODE_ANALOG = 0x02
+export const MODE_PWM = 0x03
+export const MODE_SERVO = 0x04
+export const MODE_I2C = 0x06
+export const MODE_PULLUP = 0x0B
+
+// Message ids.
+export const DIGITAL_MESSAGE = 0x90
+export const ANALOG_MESSAGE = 0xE0
+export const REPORT_ANALOG = 0xC0
+export const REPORT_DIGITAL = 0xD0
+export const SET_PIN_MODE = 0xF4
+export const SET_DIGITAL_PIN_VALUE = 0xF5
+export const REPORT_VERSION = 0xF9
+export const SYSTEM_RESET = 0xFF
+export const START_SYSEX = 0xF0
+export const END_SYSEX = 0xF7
+export const EXTENDED_ANALOG = 0x6F
+export const SERVO_CONFIG = 0x70
+export const STRING_DATA = 0x71
+export const I2C_REQUEST = 0x76
+export const I2C_REPLY = 0x77
+export const I2C_CONFIG = 0x78
+export const REPORT_FIRMWARE = 0x79
+export const SAMPLING_INTERVAL = 0x7A
+
+// A list of 8-bit values as 7-bit pairs (LSB first), the sysex data encoding.
+export fn to7bit(data: list): list {
+    let out = []
+    for b in data {
+        out.push(b % 128)
+        out.push((b / 128) % 128)
+    }
+    return out
+}
+
+// 7-bit pairs back to values.
+export fn from7bit(data: list): list {
+    let out = []
+    let i = 0
+    while i + 1 < len(data) {
+        out.push(data[i] + data[i + 1] * 128)
+        i += 2
+    }
+    return out
+}
+
+export struct Firmata {
+    port = nil
+    timeoutMs = 1000
+    version = nil             // [major, minor] of the protocol
+    firmware = nil            // { name, major, minor }
+    digital = []              // last reported value of each digital port (8 pins each)
+    analog = []               // last reported value of each analog channel
+    outputs = []              // what was written to each digital port
+    messages = []             // STRING_DATA texts sent by the board
+    i2cReplies = []           // { addr, reg, data }
+    i2cReady = false
+    pending = []              // bytes of the message being received
+    need = 0                  // bytes still expected for a 3-byte message
+    inSysex = false
+
+    new(port, timeoutMs: int = 1000) {
+        this.port = port
+        this.timeoutMs = timeoutMs
+        this.digital = []
+        this.analog = []
+        this.outputs = []
+        this.messages = []
+        this.i2cReplies = []
+        this.pending = []
+        for i in 0..16 {
+            this.digital.push(0)
+            this.analog.push(0)
+            this.outputs.push(0)
+        }
+    }
+
+    send(data: list) {
+        this.port.write(bytes(data))?
+        return nil
+    }
+
+    sysex(command: int, data: list) { return this.send([START_SYSEX, command].concat(data).concat([END_SYSEX])) }
+
+    // ---- receiving -------------------------------------------------------
+
+    // Parses bytes coming from the board.
+    feed(data) {
+        for b in toBytes(data) {
+            if this.inSysex {
+                if b == END_SYSEX {
+                    this.inSysex = false
+                    this.handleSysex(this.pending)
+                    this.pending = []
+                } else {
+                    this.pending.push(b)
+                }
+            } else if this.need > 0 {
+                this.pending.push(b)
+                this.need -= 1
+                if this.need == 0 {
+                    this.handleMessage(this.pending)
+                    this.pending = []
+                }
+            } else if b == START_SYSEX {
+                this.inSysex = true
+                this.pending = []
+            } else if b >= 0x80 {
+                // Channel messages carry the port / channel in the low nibble.
+                let cmd = b
+                if b < 0xF0 { cmd = b - b % 16 }
+                if cmd == DIGITAL_MESSAGE || cmd == ANALOG_MESSAGE || cmd == REPORT_VERSION {
+                    this.pending = [b]
+                    this.need = 2
+                }
+            }
+        }
+        return nil
+    }
+
+    handleMessage(m: list) {
+        const value = m[1] + m[2] * 128
+        if m[0] == REPORT_VERSION {
+            this.version = [m[1], m[2]]
+        } else if m[0] >= ANALOG_MESSAGE {
+            this.analog[m[0] - ANALOG_MESSAGE] = value
+        } else {
+            this.digital[m[0] - DIGITAL_MESSAGE] = value % 256
+        }
+    }
+
+    handleSysex(m: list) {
+        if len(m) == 0 { return nil }
+        const cmd = m[0]
+        if cmd == REPORT_FIRMWARE && len(m) >= 3 {
+            this.firmware = { name: bytes(from7bit(m.slice(3))).text(), major: m[1], minor: m[2] }
+        } else if cmd == I2C_REPLY && len(m) >= 5 {
+            const v = from7bit(m.slice(1))
+            this.i2cReplies.push({ addr: v[0], reg: v[1], data: v.slice(2) })
+        } else if cmd == STRING_DATA {
+            this.messages.push(bytes(from7bit(m.slice(1))).text())
+        }
+        return nil
+    }
+
+    // Reads what the port has (waiting at most `waitMs`) and parses it.
+    // Returns the number of bytes received.
+    poll(waitMs: int = 1) {
+        const data = this.port.read(256, waitMs)?
+        if len(data) > 0 { this.feed(data) }
+        return len(data), nil
+    }
+
+    // Polls until `ready()` is true; an error value after `timeoutMs`.
+    waitFor(ready, what: str) {
+        const deadline = time.now() + this.timeoutMs
+        while !ready() {
+            const left = deadline - time.now()
+            if left <= 0 { return nil, error("firmata: timed out waiting for " + what) }
+            let slice = 20
+            if left < slice { slice = left }
+            this.poll(slice)?
+        }
+        return true, nil
+    }
+
+    // ---- board -----------------------------------------------------------
+
+    // Asks for the firmware name and version (an Arduino resets when the
+    // port opens and reports by itself after ~2 s; asking again is harmless).
+    connect() {
+        this.sysex(REPORT_FIRMWARE, [])?
+        this.waitFor(() => this.firmware != nil, "the firmware report")?
+        return this.firmware, nil
+    }
+
+    reset() { return this.send([SYSTEM_RESET]) }
+
+    // How often the board reports analog inputs and I2C continuous reads.
+    samplingInterval(ms: int) { return this.sysex(SAMPLING_INTERVAL, [ms % 128, (ms / 128) % 128]) }
+
+    // ---- digital ---------------------------------------------------------
+
+    pinMode(pin: int, mode: int) { return this.send([SET_PIN_MODE, pin, mode]) }
+
+    digitalWrite(pin: int, value) {
+        const port = pin / 8
+        const v = writeBit(this.outputs[port], pin % 8, level(value) == 1)
+        this.outputs[port] = v
+        return this.send([DIGITAL_MESSAGE + port, v % 128, v / 128])
+    }
+
+    // Enables or disables the reports of one digital port (pins port*8 .. port*8+7).
+    reportDigital(port: int, on: bool = true) { return this.send([REPORT_DIGITAL + port, level(on)]) }
+
+    // The last reported level of an input pin (after `reportDigital`).
+    digitalRead(pin: int) {
+        this.poll(1)?
+        if bit(this.digital[pin / 8], pin % 8) { return 1, nil }
+        return 0, nil
+    }
+
+    // ---- analog, PWM, servo ---------------------------------------------
+
+    // Enables or disables the reports of an analog channel (A0 = 0).
+    reportAnalog(channel: int, on: bool = true) { return this.send([REPORT_ANALOG + channel, level(on)]) }
+
+    // The last reported value (0..1023 on AVR boards) of an analog channel.
+    analogRead(channel: int) {
+        this.poll(1)?
+        return this.analog[channel], nil
+    }
+
+    // PWM duty (0..255) or servo angle, depending on the pin mode.
+    analogWrite(pin: int, value: int) {
+        if pin < 16 && value < 16384 { return this.send([ANALOG_MESSAGE + pin, value % 128, (value / 128) % 128]) }
+        return this.sysex(EXTENDED_ANALOG, [pin, value % 128, (value / 128) % 128, (value / 16384) % 128])
+    }
+
+    servoConfig(pin: int, minPulseUs: int = 544, maxPulseUs: int = 2400) {
+        return this.sysex(SERVO_CONFIG, [pin, minPulseUs % 128, minPulseUs / 128, maxPulseUs % 128, maxPulseUs / 128])
+    }
+
+    // Angle in degrees (0..180); values of 544 and above are pulse widths in µs.
+    servoWrite(pin: int, value: int) { return this.analogWrite(pin, value) }
+
+    // ---- I2C -------------------------------------------------------------
+
+    i2cConfig(delayUs: int = 0) {
+        this.sysex(I2C_CONFIG, [delayUs % 128, (delayUs / 128) % 128])?
+        this.i2cReady = true
+        return nil
+    }
+
+    i2cWrite(addr: int, data) {
+        if !this.i2cReady { this.i2cConfig()? }
+        return this.sysex(I2C_REQUEST, [addr % 128, 0x00].concat(to7bit(toBytes(data))))
+    }
+
+    // Reads `n` bytes, optionally after writing the register number `reg`
+    // (StandardFirmata does that write without releasing the bus).
+    i2cRead(addr: int, n: int, reg = nil) {
+        if !this.i2cReady { this.i2cConfig()? }
+        let args = [n]
+        if reg != nil { args = [reg, n] }
+        this.sysex(I2C_REQUEST, [addr % 128, 0x08].concat(to7bit(args)))?
+        let found = nil
+        this.waitFor(() => {
+            for i in 0..len(this.i2cReplies) {
+                if this.i2cReplies[i].addr == addr {
+                    found = this.i2cReplies.remove(i)
+                    return true
+                }
+            }
+            return false
+        }, "the I2C reply of 0x" + hex(addr))?
+        if len(found.data) < n {
+            return nil, error("firmata: i2c 0x" + hex(addr) + " answered " + str(len(found.data)) + " of " + str(n) + " bytes")
+        }
+        return bytes(found.data.slice(0, n)), nil
+    }
+
+    // The I2C bus contract on this board.
+    i2c() { return new FirmataI2C(this) }
+
+    // The Pin contract for a digital pin.
+    pin(n: int) { return new FirmataPin(this, n) }
+}
+
+// I2C bus over Firmata. `writeRead` with a one-byte write is a register read
+// (no stop in between); longer writes are sent as a write followed by a read.
+export struct FirmataI2C {
+    board = nil
+
+    new(board) {
+        this.board = board
+    }
+
+    write(addr: int, data) { return this.board.i2cWrite(addr, data) }
+    read(addr: int, n: int) { return this.board.i2cRead(addr, n) }
+
+    writeRead(addr: int, data, n: int) {
+        const b = toBytes(data)
+        if len(b) == 1 { return this.board.i2cRead(addr, n, b[0]) }
+        this.board.i2cWrite(addr, b)?
+        return this.board.i2cRead(addr, n)
+    }
+}
+
+// A digital pin over Firmata.
+export struct FirmataPin {
+    board = nil
+    number = 0
+
+    new(board, number: int) {
+        this.board = board
+        this.number = number
+    }
+
+    mode(m: str) {
+        if m == "out" { return this.board.pinMode(this.number, MODE_OUTPUT) }
+        if m == "in" {
+            this.board.pinMode(this.number, MODE_INPUT)?
+        } else if m == "pullup" {
+            this.board.pinMode(this.number, MODE_PULLUP)?
+        } else {
+            return nil, error("firmata: unknown pin mode '" + m + "'")
+        }
+        return this.board.reportDigital(this.number / 8, true)
+    }
+
+    write(v) { return this.board.digitalWrite(this.number, v) }
+    read() { return this.board.digitalRead(this.number) }
+
+    // PWM duty 0..255 (the pin must support PWM).
+    pwm(duty: int) {
+        this.board.pinMode(this.number, MODE_PWM)?
+        return this.board.analogWrite(this.number, duty)
+    }
+}

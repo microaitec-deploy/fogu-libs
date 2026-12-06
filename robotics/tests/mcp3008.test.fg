@@ -1,0 +1,50 @@
+import { test, expect } from "fogu:test"
+import { MockSPI, MockPin } from "../core/mock.fg"
+import { MCP3008, MCP3208 } from "../sensors/mcp3008.fg"
+
+// Single-ended results by channel; differential pairs answer 1000 + pair.
+const VALUES = [0, 1023, 512, 341, 7, 800, 1, 999]
+
+// The chip clocks the result out after a null bit; the bits before it are
+// undefined (driven high here to check the driver masks them).
+fn mcp3008(tx) {
+    if tx[0] != 0x01 { return [0xFF, 0xFF, 0xFF] }
+    const cfg = tx[1] / 16
+    let v = 1000 + cfg % 8
+    if cfg >= 8 { v = VALUES[cfg % 8] }
+    return [0xFF, 0xF8 + v / 256, v % 256]
+}
+
+test("mcp3008: command bytes and 10-bit results", (): error => {
+    let spi = new MockSPI(mcp3008)
+    let cs = new MockPin(8, 1)
+    let adc = new MCP3008(spi, cs, 3.3)
+    expect(adc.read(0)?).toBe(0)
+    expect(adc.read(1)?).toBe(1023)
+    expect(adc.read(7)?).toBe(999)
+    expect(spi.log).toEqual([[0x01, 0x80, 0x00], [0x01, 0x90, 0x00], [0x01, 0xF0, 0x00]])
+    expect(cs.history).toEqual([0, 1, 0, 1, 0, 1])
+    expect(adc.readDifferential(2)?).toBe(1002)
+    expect(spi.log.last()).toEqual([0x01, 0x20, 0x00])
+    expect(adc.readVolts(2)?).toBeCloseTo(1.65, 1.0e-9)
+    expect(adc.toVolts(1023)).toBeCloseTo(3.296777343750, 1.0e-9)
+    const [_, err] = adc.read(8)
+    expect(err).toBeError()
+    return nil
+})
+
+test("mcp3208: command bytes and 12-bit results", (): error => {
+    let spi = new MockSPI((tx) => {
+        const cfg = (tx[0] - 4) * 4 + tx[1] / 64
+        const v = 4000 + cfg
+        return [0xFF, 0xE0 + v / 256, v % 256]
+    })
+    let adc = new MCP3208(spi, nil, 5.0)
+    expect(adc.read(0)?).toBe(4008)
+    expect(adc.read(5)?).toBe(4013)
+    expect(spi.log).toEqual([[0x06, 0x00, 0x00], [0x07, 0x40, 0x00]])
+    expect(adc.readDifferential(3)?).toBe(4003)
+    expect(spi.log.last()).toEqual([0x04, 0xC0, 0x00])
+    expect(adc.toVolts(2048)).toBeCloseTo(2.5, 1.0e-9)
+    return nil
+})

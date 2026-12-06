@@ -1,0 +1,134 @@
+// _bits.fg — bit helpers for register work (Fogu has no bitwise operators).
+// Values are non-negative ints (up to 2^62); exported as gpio.bits.
+//
+//   bits.get(0b1010 = 10, 1) → 1     bits.set(v, n, on = true)    bits.toggle(v, n)
+//   bits.and(a, b) / or(a, b) / xor(a, b)   bits.shl(v, n) / shr(v, n)
+//   bits.field(v, lsb, width) → the field's value   bits.withField(v, lsb, width, x)
+//   bits.hex(v, digits = 2) → "0x48"   bits.bin(v, digits = 8) → "00001010"
+
+const DIGITS = "0123456789abcdef"
+
+fn check(v, what) {
+    if typeof(v) != "int" || v < 0 {
+        panic(`gpio.bits.${what}: expected a non-negative int, got ${v}`)
+    }
+}
+
+// 2^n
+export fn pow2(n) {
+    return 2 ** n
+}
+
+export fn shl(v, n) {
+    check(v, "shl")
+    return v * (2 ** n)
+}
+
+export fn shr(v, n) {
+    check(v, "shr")
+    return v / (2 ** n)
+}
+
+// get(v, n) → 0 · 1
+export fn get(v, n) {
+    check(v, "get")
+    return (v / (2 ** n)) % 2
+}
+
+// set(v, n, on = true) → v with bit n set (or cleared)
+export fn set(v, n, on = true) {
+    const b = get(v, n)
+    if on && b == 0 {
+        return v + 2 ** n
+    }
+    if !on && b == 1 {
+        return v - 2 ** n
+    }
+    return v
+}
+
+export fn clear(v, n) {
+    return set(v, n, false)
+}
+
+export fn toggle(v, n) {
+    return set(v, n, get(v, n) == 0)
+}
+
+fn combine(a, b, what, op) {
+    check(a, what)
+    check(b, what)
+    let x = a
+    let y = b
+    let out = 0
+    let p = 1
+    while x > 0 || y > 0 {
+        if op(x % 2, y % 2) {
+            out += p
+        }
+        x = x / 2
+        y = y / 2
+        p = p * 2
+    }
+    return out
+}
+
+export fn and(a, b) {
+    return combine(a, b, "and", (x, y) => x == 1 && y == 1)
+}
+
+export fn or(a, b) {
+    return combine(a, b, "or", (x, y) => x == 1 || y == 1)
+}
+
+export fn xor(a, b) {
+    return combine(a, b, "xor", (x, y) => x != y)
+}
+
+// not(v, width = 8) → the low `width` bits inverted
+export fn not(v, width = 8) {
+    check(v, "not")
+    return (2 ** width - 1) - (v % (2 ** width))
+}
+
+// field(v, lsb, width) → bits lsb .. lsb+width-1 as a number
+export fn field(v, lsb, width) {
+    check(v, "field")
+    return (v / (2 ** lsb)) % (2 ** width)
+}
+
+// withField(v, lsb, width, x) → v with that field replaced by x
+export fn withField(v, lsb, width, x) {
+    const old = field(v, lsb, width)
+    return v - old * (2 ** lsb) + (x % (2 ** width)) * (2 ** lsb)
+}
+
+// update(v, mask, x) → v with the bits of mask taken from x
+export fn update(v, mask, x) {
+    return v - and(v, mask) + and(x, mask)
+}
+
+fn digits(v, base, n) {
+    let s = ""
+    let x = v
+    while x > 0 {
+        s = DIGITS[x % base] + s
+        x = x / base
+    }
+    while len(s) < n {
+        s = "0" + s
+    }
+    return s
+}
+
+// hex(v, digits = 2) → "0x48"
+export fn hex(v, n = 2) {
+    check(v, "hex")
+    return "0x" + digits(v, 16, n)
+}
+
+// bin(v, digits = 8) → "00001010"
+export fn bin(v, n = 8) {
+    check(v, "bin")
+    return digits(v, 2, n)
+}

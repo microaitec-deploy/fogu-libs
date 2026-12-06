@@ -1,0 +1,196 @@
+// robotics/core/bus — the transport contracts every driver of this package uses,
+// and `I2CDevice`, the register helper built on top of an I2C bus.
+//
+// Contracts (structural: any struct or map with these methods works).
+// Every method that touches hardware returns an error *value* on failure,
+// so calls are written `bus.write(addr, data)?` or `const [v, err] = …`.
+//
+//   I2C bus   write(addr, data)            -> nil | error
+//             read(addr, n)                -> buffer, error
+//             writeRead(addr, data, n)     -> buffer, error   (repeated start)
+//   SPI bus   transfer(data)               -> buffer, error   (chip select handled by the backend)
+//   Pin       mode("in" | "out" | "pullup") -> nil | error
+//             write(level)                 -> nil | error      (true/false or 1/0)
+//             read()                       -> int (0 | 1), error
+//
+// `data` is a list of byte ints or a buffer. Backends: `core/mock.fg`
+// (simulation), `core/firmata.fg` (an Arduino over a serial port),
+// `core/sysfs.fg` (Linux GPIO/PWM), `core/linux_i2c.fg` (/dev/i2c-N).
+//
+//   import { I2CDevice } from "robotics/core/bus"
+//   let dev = new I2CDevice(bus, 0x68)
+//   const id = dev.readU8(0x75)?           // WHO_AM_I
+//   dev.writeU8(0x6B, 0x00)?               // wake up
+
+import time from "fogu:time"
+import { band, bor, bnot } from "./bits.fg"
+
+export const INPUT = "in"
+export const OUTPUT = "out"
+export const INPUT_PULLUP = "pullup"
+export const HIGH = 1
+export const LOW = 0
+
+let virtualTime = false
+let virtualMs = 0
+
+// Waits `ms` milliseconds (cooperatively). With virtual time on — the mock
+// bus turns it on — nothing waits and the time is only accounted for.
+export fn delayMs(ms: int) {
+    if virtualTime {
+        virtualMs += ms
+        return nil
+    }
+    if ms > 0 { time.delay(ms) }
+    return nil
+}
+
+// Milliseconds: the wall clock, or the virtual clock when it is on.
+export fn millis(): int {
+    if virtualTime { return virtualMs }
+    return time.now()
+}
+
+export fn useVirtualTime(on: bool) {
+    virtualTime = on
+}
+
+export fn isVirtualTime(): bool { return virtualTime }
+
+// Moves the virtual clock forward (tests).
+export fn advance(ms: int) {
+    virtualMs += ms
+}
+
+// A list of byte ints from a list, a buffer, a str or one int.
+export fn toBytes(data): list {
+    const t = typeof(data)
+    if t == "list" { return data }
+    if t == "buffer" { return data.toList() }
+    if t == "int" { return [data] }
+    if t == "str" { return bytes(data).toList() }
+    panic("toBytes: expected a list, buffer, str or int, got " + t)
+}
+
+// 1 for true / non-zero, 0 for false / 0 / nil.
+export fn level(v): int {
+    if v == true || v == 1 { return 1 }
+    if v == false || v == 0 || v == nil { return 0 }
+    return 1
+}
+
+// One device (7-bit address) on an I2C bus, with register access helpers.
+export struct I2CDevice {
+    bus = nil
+    addr = 0
+
+    new(bus, addr: int) {
+        this.bus = bus
+        this.addr = addr
+    }
+
+    // Raw transfers.
+    write(data) { return this.bus.write(this.addr, toBytes(data)) }
+    read(n: int) { return this.bus.read(this.addr, n) }
+    writeRead(data, n: int) { return this.bus.writeRead(this.addr, toBytes(data), n) }
+
+    // True when the device acknowledges its address.
+    probe(): bool {
+        const [_, err] = this.bus.read(this.addr, 1)
+        return err == nil
+    }
+
+    // `n` bytes starting at register `reg`.
+    readReg(reg: int, n: int = 1) { return this.bus.writeRead(this.addr, [reg], n) }
+
+    // Register `reg` followed by the data bytes (an int, a list or a buffer).
+    writeReg(reg: int, data) { return this.bus.write(this.addr, [reg].concat(toBytes(data))) }
+
+    readU8(reg: int) {
+        const b = this.readReg(reg, 1)?
+        return b[0], nil
+    }
+
+    readI8(reg: int) {
+        const b = this.readReg(reg, 1)?
+        return b.readI8(0), nil
+    }
+
+    readU16BE(reg: int) {
+        const b = this.readReg(reg, 2)?
+        return b.readU16(0, true), nil
+    }
+
+    readU16LE(reg: int) {
+        const b = this.readReg(reg, 2)?
+        return b.readU16(0), nil
+    }
+
+    readI16BE(reg: int) {
+        const b = this.readReg(reg, 2)?
+        return b.readI16(0, true), nil
+    }
+
+    readI16LE(reg: int) {
+        const b = this.readReg(reg, 2)?
+        return b.readI16(0), nil
+    }
+
+    readU24BE(reg: int) {
+        const b = this.readReg(reg, 3)?
+        return b[0] * 65536 + b[1] * 256 + b[2], nil
+    }
+
+    writeU8(reg: int, value: int) { return this.bus.write(this.addr, [reg, value % 256]) }
+
+    writeU16BE(reg: int, value: int) {
+        return this.bus.write(this.addr, [reg, (value / 256) % 256, value % 256])
+    }
+
+    writeU16LE(reg: int, value: int) {
+        return this.bus.write(this.addr, [reg, value % 256, (value / 256) % 256])
+    }
+
+    // Read-modify-write: the bits of `maskBits` take the bits of `value`.
+    updateReg(reg: int, maskBits: int, value: int) {
+        const old = this.readU8(reg)?
+        const next = bor(band(old, bnot(maskBits)), band(value, maskBits))
+        return this.writeU8(reg, next)
+    }
+
+    delay(ms: int) { return delayMs(ms) }
+}
+
+// One chip on an SPI bus. `cs` is an optional Pin driven low around each
+// transfer (leave it nil when the backend handles chip select).
+export struct SPIDevice {
+    bus = nil
+    cs = nil
+
+    new(bus, cs = nil) {
+        this.bus = bus
+        this.cs = cs
+    }
+
+    transfer(data) {
+        if this.cs != nil { this.cs.write(0)? }
+        const [out, err] = this.bus.transfer(toBytes(data))
+        if this.cs != nil { this.cs.write(1)? }
+        if err != nil { return nil, err }
+        return out, nil
+    }
+
+    write(data) {
+        const [_, err] = this.transfer(data)
+        return err
+    }
+
+    // Sends `data`, then clocks `n` more bytes out and returns them.
+    writeRead(data, n: int) {
+        const tx = toBytes(data)
+        let pad = []
+        for i in 0..n { pad.push(0) }
+        const out = this.transfer(tx.concat(pad))?
+        return out.slice(len(tx)), nil
+    }
+}

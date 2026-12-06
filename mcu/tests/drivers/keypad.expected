@@ -1,0 +1,43 @@
+no begin 0 -1 true 0 false
+begin true
+# The mock's clock: begin() takes 16 µs (8 pin calls of 2 µs). A scan takes
+# 4 x (2 + 2 + 50 + 4 x 2 + 2) = 256 µs and the program waits 10 ms after it:
+# scan number s runs from 16 + 10256 s µs for 256 µs.
+#   s:      2      3      4      5     10      11      12      13      20      21
+#   µs: 20528  30784  41040  51296  102576  112832  123088  133344  205136  215392
+# Keys are numbered row * 4 + column: "5" is 5, "9" is 10, "7" is 8, "D" is 15.
+# "5" down from 15 to 45 ms: seen by scan 2, the same in scan 3: reported
+# there, once, though scan 4 sees it too. down() is bit 5 = 32
+key 5 5 scan 3 down 32
+# "9" down from 100 to 105 ms (scan 10 sees it), up until 118 ms (scan 11 does
+# not: no two equal scans), down again (scans 12 and 13): reported at 13.
+# down() is bit 10 = 1024
+key 10 9 scan 13 down 1024
+# "7" down from 200 to 207 ms: only scan 20 sees it: never reported.
+# "1" and "D" down together from 230 to 290 ms: seen by scan 23 (235904 µs),
+# confirmed by scan 24, which reports the lower number; scan 25 the other.
+# down() is bit 0 + bit 15 = 32769
+key 0 1 scan 24 down 32769
+held true true false false false
+key 15 D scan 25 down 32769
+# "1", "2" and "4" down from 320 to 385 ms: three corners of a rectangle, and
+# the fourth corner, "5", reads as pressed too (a keypad without diodes).
+# Seen by scan 32 (328208 µs), confirmed by 33; one key per call. Bits 0, 1,
+# 4 and 5 = 51
+key 0 1 scan 33 down 51
+key 1 2 scan 34 down 51
+key 4 4 scan 35 down 51
+key 5 5 scan 36 down 51
+all up 0 40
+names 1 A * D true true
+begin 4x3 true
+# 40 scans end at 16 + 40 x 10256 = 410256 µs; begin4x3() takes 14 µs. A scan
+# of 3 columns takes 4 x 62 = 248 µs: scan s runs from 410270 + 10248 s µs.
+# "#" (key 14) and "A" (key 3, fourth column) down from 450 to 490 ms: seen by
+# scan 4 (451262 µs), confirmed by scan 5; "A" is on a wire nobody reads.
+# Bit 14 = 16384
+key # scan 5 down 16384
+# 7 scans end at 482006 µs: a scan by hand still finds "#" down
+raw 16384
+layout true E false false E
+done

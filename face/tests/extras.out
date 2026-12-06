@@ -1,0 +1,10 @@
+buffer 28 true
+true
+buffer PNG
+64 64
+255 216 63
+63
+true
+true
+face.useModel: fixtures/missing.onnx not found
+0.1.0 true

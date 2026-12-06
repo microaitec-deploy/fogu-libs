@@ -1,0 +1,73 @@
+// The Firmata client over a real serial channel, without a board: a
+// pseudo-terminal pair (Linux, macOS) with the simulated board served by a
+// task on the other end, and an MPU6050 driver running over its I2C bus.
+// Needs the serial ports of the `hardware` library:
+//
+//   fogu add hardware
+//   fogu examples/firmata_over_serial.fg
+
+import serial from "hardware/serial"
+import time from "fogu:time"
+import { Firmata } from "../core/firmata.fg"
+import { FirmataSim } from "../core/firmata_sim.fg"
+import { MockI2C, RegisterDevice } from "../core/mock.fg"
+import { MPU6050 } from "../sensors/mpu6050.fg"
+
+// A port that records what the host sends and never answers.
+struct DeadPort {
+    sent = []
+    new() {
+        const log: list<u8> = []      // a byte log: one byte per element
+        this.sent = log
+    }
+    write(data) {
+        for b in data { this.sent.push(b) }
+        return len(data), nil
+    }
+    read(max, timeout) { return bytes(0), nil }
+}
+
+fn mpuChip(bus) {
+    const c = bus.attach(0x68, new RegisterDevice())
+    c.set(0x75, 0x68)
+    const sample: list<u8> = [0x40, 0x00, 0xE0, 0x00, 0x00, 0x00, 0xF2, 0xB8, 0x00, 0x83, 0xFE, 0xFA, 0x33, 0x2C]
+    c.set(0x3B, sample)
+    return c
+}
+
+fn overSerial(): error {
+    const [host, device] = serial.pair()?
+    let chips = new MockI2C()
+    mpuChip(chips)
+    let sim = new FirmataSim(chips)
+    let running = true
+    const stopped = chan (1)
+    fg fn() {
+        while running {
+            const [data, err] = device.read(256, 10ms)
+            if err == nil && len(data) > 0 { sim.write(data) }
+            const [reply, _] = sim.read()
+            if len(reply) > 0 { device.write(reply) }
+        }
+        stopped <- true
+    }()
+    let board = new Firmata(host, 2000)
+    const fw = board.connect()?
+    print("firmware:", fw.name)
+    board.pin(13).mode("out")?
+    board.pin(13).write(1)?
+    let imu = new MPU6050(board.i2c())
+    print("MPU6050 id:", imu.begin()?)
+    const raw = imu.readRaw()?
+    print("raw accel x:", raw.ax, "raw gyro z:", raw.gz)
+    time.delay(30ms)
+    print("pin 13 on the board:", sim.pinValue(13))
+    running = false
+    <-stopped
+    host.close()
+    device.close()
+    return nil
+}
+
+const err = overSerial()
+if err != nil { print("failed:", err.message) }

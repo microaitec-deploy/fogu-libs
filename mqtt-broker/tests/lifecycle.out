@@ -1,0 +1,21 @@
+listeners: true true nil true
+connect watched v5 tcp
+subscribe watched [a/b@1]
+publish watched a/b x
+unsubscribe watched [a/b]
+disconnect watched (client disconnected) will=false
+ws protocol: mqtt
+ws connack: 20020000
+ws suback: 9003000100
+ws publish: ws/hello hi browser
+from ws: ws/up hi w
+clients: [w:ws]
+stats: 3 2 1 true true
+handles: 2
+closed sub: [nil, error: subscription closed]
+publish after close: error: inline.publish: the broker is closed
+handles after close: 0
+restarted on the same port: true
+round trip: works
+port in use: true
+handles at the end: 0

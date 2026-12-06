@@ -1,0 +1,21 @@
+<Watch GPIO27 both> nothing yet: nil
+<Event GPIO27 falling #1> falling 0 false 27 GPIO27 1
+<Event GPIO27 rising #2> rising 1 2 ordered: true float
+no change, no event: nil
+closed watch: true
+next on closed: watch closed
+falling only: [falling, falling]
+each saw: [1, 2, 3]
+channel: falling rising
+debounced: falling after >= 15ms: true more: nil
+glitch ignored: nil
+release: rising
+queue 4: 4 dropped: 6 last seq: 10
+waitFor: falling
+waitFor timeout: nil
+on(): 2
+pin closed: pin closed
+gpio.watch: rising GPIO4
+watched output is now: in
+event: rising
+handles: 0

@@ -1,0 +1,24 @@
+begin true
+write true true true false
+read 127 false true false
+port true true true true false
+absent false -1 false false false
+done
+# all pins high; P0 low (FE); P3 low too (F6); P0 high again (F7)
+[i2c] W 0x20: FF
+[i2c] W 0x20: FE
+[i2c] W 0x20: F6
+[i2c] W 0x20: F7
+[i2c] R 0x20: 7F
+[i2c] R 0x20: 7F
+[i2c] R 0x20: 7F
+[i2c] W 0x20: 0F
+# P7 high: 8F; P0 low: 8E; 0x1A5 is written as its low 8 bits, A5
+[i2c] W 0x20: 8F
+[i2c] W 0x20: 8E
+[i2c] W 0x20: A5
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21
+[i2c] NACK 0x21

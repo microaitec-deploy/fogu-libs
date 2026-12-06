@@ -1,0 +1,166 @@
+import { test, expect } from "fogu:test"
+import { Framebuffer } from "../displays/framebuffer.fg"
+import { glyph, glyphOf, columns } from "../displays/font5x7.fg"
+
+fn art(rows: list): str { return rows.join("\n") }
+
+test("font: 95 glyphs, known columns", () => {
+    expect(columns()).toHaveLength(475)
+    expect(glyph("A")).toEqual([0x7E, 0x11, 0x11, 0x11, 0x7E])
+    expect(glyph(" ")).toEqual([0, 0, 0, 0, 0])
+    expect(glyph("!")).toEqual([0x00, 0x00, 0x5F, 0x00, 0x00])
+    expect(glyph("0")).toEqual([0x3E, 0x51, 0x49, 0x45, 0x3E])
+    expect(glyph("z")).toEqual([0x44, 0x64, 0x54, 0x4C, 0x44])
+    expect(glyphOf(200)).toEqual(glyph("?"))
+    expect(glyph("é")).toEqual(glyph("?"))
+})
+
+test("pixels and the SSD1306 page layout", () => {
+    let fb = new Framebuffer(16, 16)
+    fb.pixel(0, 0)
+    fb.pixel(3, 7)
+    fb.pixel(3, 8)
+    fb.pixel(15, 15)
+    fb.pixel(99, 99)         // ignored
+    fb.pixel(-1, 0)
+    expect(fb.buf[0]).toBe(0x01)
+    expect(fb.buf[3]).toBe(0x80)
+    expect(fb.buf[16 + 3]).toBe(0x01)
+    expect(fb.buf[31]).toBe(0x80)
+    expect(fb.getPixel(3, 7)).toBe(1)
+    expect(fb.getPixel(4, 7)).toBe(0)
+    expect(fb.getPixel(99, 0)).toBe(0)
+    expect(fb.count()).toBe(4)
+    fb.pixel(3, 7, 0)
+    fb.pixel(0, 0, 2)
+    fb.pixel(1, 0, 2)
+    expect(fb.buf[3]).toBe(0)
+    expect(fb.buf[0]).toBe(0)
+    expect(fb.buf[1]).toBe(1)
+    expect(fb.page(1)[3]).toBe(1)
+    expect(len(fb.toBytes())).toBe(32)
+})
+
+test("lines", () => {
+    let fb = new Framebuffer(5, 3)
+    fb.line(0, 0, 4, 2)
+    expect(fb.toAscii()).toBe(art(["##...", "..##.", "....#"]))
+    fb.clear()
+    fb.line(4, 2, 0, 0)
+    expect(fb.count()).toBe(5)
+    let sq = new Framebuffer(4, 4)
+    sq.line(0, 3, 3, 0)
+    expect(sq.toAscii()).toBe(art(["...#", "..#.", ".#..", "#..."]))
+    sq.clear()
+    sq.line(1, 0, 1, 3).hline(0, 2, 4)
+    expect(sq.toAscii()).toBe(art([".#..", ".#..", "####", ".#.."]))
+})
+
+test("rectangles", () => {
+    let fb = new Framebuffer(6, 5)
+    fb.rect(1, 1, 4, 3)
+    expect(fb.toAscii()).toBe(art(["......", ".####.", ".#..#.", ".####.", "......"]))
+    fb.fillRect(1, 1, 4, 3, 2)
+    expect(fb.toAscii()).toBe(art(["......", "......", "..##..", "......", "......"]))
+    fb.clear(1)
+    expect(fb.count()).toBe(6 * 8)       // the whole page byte is filled
+    fb.fillRect(0, 0, 6, 5, 0)
+    expect(fb.toAscii("X", " ")).toBe(art(["      ", "      ", "      ", "      ", "      "]))
+})
+
+test("circles", () => {
+    let fb = new Framebuffer(7, 7)
+    fb.circle(3, 3, 2)
+    expect(fb.toAscii()).toBe(art([".......", "..###..", ".#...#.", ".#...#.", ".#...#.", "..###..", "......."]))
+    fb.clear()
+    fb.fillCircle(3, 3, 2)
+    expect(fb.toAscii()).toBe(art([".......", "..###..", ".#####.", ".#####.", ".#####.", "..###..", "......."]))
+    // The filled circle covers its outline exactly, for several radii.
+    for r in 1..8 {
+        let a = new Framebuffer(20, 20)
+        a.fillCircle(10, 10, r)
+        const before = a.count()
+        a.circle(10, 10, r)
+        expect(a.count()).toBe(before)
+        // row through the centre is the full diameter
+        let n = 0
+        for x in 0..20 { n += a.getPixel(x, 10) }
+        expect(n).toBe(2 * r + 1)
+    }
+    let dot = new Framebuffer(3, 3)
+    dot.circle(1, 1, 0)
+    expect(dot.count()).toBe(1)
+})
+
+test("triangles", () => {
+    let fb = new Framebuffer(5, 5)
+    fb.triangle(0, 0, 4, 0, 0, 4)
+    expect(fb.toAscii()).toBe(art(["#####", "#..#.", "#.#..", "##...", "#...."]))
+    fb.clear()
+    fb.fillTriangle(0, 0, 4, 0, 0, 4)
+    expect(fb.toAscii()).toBe(art(["#####", "####.", "###..", "##...", "#...."]))
+})
+
+test("bitmap blit", () => {
+    let fb = new Framebuffer(10, 3)
+    // 10 x 2 bitmap, rows padded to 2 bytes.
+    fb.bitmap(0, 1, [0b10000001, 0b01000000, 0b11111111, 0b11000000], 10, 2)
+    expect(fb.toAscii()).toBe(art(["..........", "#......#.#", "##########"]))
+    fb.bitmap(0, 1, bytes([0, 0, 0, 0]), 10, 2, 1, 0)
+    expect(fb.count()).toBe(0)
+})
+
+test("text", () => {
+    let fb = new Framebuffer(12, 8)
+    fb.text("Hi")
+    expect(fb.toAscii()).toBe(art([
+        "#...#...#...",
+        "#...#.......",
+        "#...#..##...",
+        "#####...#...",
+        "#...#...#...",
+        "#...#...#...",
+        "#...#..###..",
+        "............"
+    ]))
+    expect(fb.cursorX).toBe(12)
+    expect(fb.textWidth("Hi")).toBe(11)
+
+    let big = new Framebuffer(12, 16)
+    big.setTextSize(2).text("!")
+    // "!" is column 2 = 0x5F: rows 0-4 and 6, doubled.
+    expect(big.getPixel(4, 0)).toBe(1)
+    expect(big.getPixel(5, 9)).toBe(1)
+    expect(big.getPixel(4, 10)).toBe(0)
+    expect(big.getPixel(5, 13)).toBe(1)
+    expect(big.count()).toBe(6 * 4)
+
+    let wrap = new Framebuffer(12, 16)
+    wrap.text("ab\nc")
+    expect(wrap.cursorY).toBe(8)
+    expect(wrap.cursorX).toBe(6)
+    wrap.clear().text("abc")        // third character wraps
+    expect(wrap.cursorY).toBe(8)
+    expect(wrap.cursorX).toBe(6)
+})
+
+test("invert, scroll, blit, rowByte", () => {
+    let fb = new Framebuffer(8, 8)
+    fb.pixel(0, 0)
+    fb.pixel(7, 7)
+    fb.scroll(2, 1)
+    expect(fb.getPixel(2, 1)).toBe(1)
+    expect(fb.count()).toBe(1)
+    fb.scroll(-2, -1)
+    expect(fb.buf[0]).toBe(1)
+    fb.invert()
+    expect(fb.count()).toBe(63)
+    fb.invert()
+    fb.hline(0, 3, 3)
+    expect(fb.rowByte(0, 3)).toBe(0b11100000)
+    let big = new Framebuffer(16, 16)
+    big.blit(fb, 8, 8)
+    expect(big.getPixel(8, 8)).toBe(1)
+    expect(big.getPixel(10, 11)).toBe(1)
+    expect(big.count()).toBe(4)
+})

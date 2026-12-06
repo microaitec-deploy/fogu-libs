@@ -1,0 +1,33 @@
+// Driver test: BMP180 on a simulated register map (bmp180.json) with the
+// calibration and the raw values of the datasheet's worked example (figure 4).
+// The map starts as another chip (identity 0x60) with an empty calibration;
+// two writes of the test to register 0x00, which the BMP180 does not have,
+// make the scenario put the right identity and then the calibration there.
+import mcu from "mcu"
+import bmp180 from "mcu/drivers/bmp180"
+
+const bus = mcu.i2c()
+print("other chip", bmp180.begin(bus), bmp180.read())
+bus.write(0x77, [0x00, 0x01])
+print("no calibration", bmp180.begin(bus), bmp180.read(), bmp180.compensate(27898, 23843, 0))
+bus.write(0x77, [0x00, 0x02])
+print("begin", bmp180.begin(bus))
+print("read", bmp180.read(), bmp180.temperature(), bmp180.pressure())
+// the same air at oversampling 3: three more bits of pressure (19 in all)
+print("oversampling", bmp180.oversampling(3), bmp180.read(), bmp180.temperature(), bmp180.pressure(), bmp180.oversampling(4), bmp180.oversampling(-1))
+print("reset", bmp180.reset())
+
+// the conversion alone, with the calibration of the example
+print("example", bmp180.compensate(27898, 23843, 0), bmp180.temperature(), bmp180.pressure())
+print("cold", bmp180.compensate(24347, 23843, 0), bmp180.temperature(), bmp180.pressure())
+// B7 of 0x80000000 or more, where the datasheet divides before doubling
+print("b7 high", bmp180.compensate(27898, 45000, 0), bmp180.temperature(), bmp180.pressure())
+// not a temperature, UP below B3, arguments out of range: false, and the values stay
+print("refused", bmp180.compensate(20000, 23843, 0), bmp180.compensate(27898, 0, 0), bmp180.compensate(-1, 23843, 0), bmp180.compensate(65536, 23843, 0), bmp180.compensate(27898, 65536, 0), bmp180.compensate(27898, 23843, 4), bmp180.temperature(), bmp180.pressure())
+// a calibration with a word 0xFFFF or 0x0000, or too short, is refused and unloads the old one
+let bad = [0x01, 0x98, 0xFF, 0xFF, 0xC7, 0xD1, 0x7F, 0xE5, 0x7F, 0xF5, 0x5A, 0x71, 0x18, 0x2E, 0x00, 0x04, 0x80, 0x00, 0xDD, 0xF9, 0x0B, 0x34]
+print("bad calibration", bmp180.loadCalibration(bad), bmp180.compensate(27898, 23843, 0), bmp180.loadCalibration([1, 2, 3]))
+bad[2] = 0xFF
+bad[3] = 0xB8
+print("good again", bmp180.loadCalibration(bad), bmp180.compensate(27898, 23843, 0), bmp180.pressure())
+print("done")

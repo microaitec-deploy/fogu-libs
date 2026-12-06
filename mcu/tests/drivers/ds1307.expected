@@ -1,0 +1,59 @@
+# registers 87 41 09 03 18 11 26: bit 7 of the seconds is CH (clock halted), the rest is
+# BCD 2026-11-18 09:41:07, a Wednesday; 2026-11-16 is day 20773 after 1970-01-01 (see
+# ds3231.expected), so this is day 20775: 20775 * 86400 + 9 * 3600 + 41 * 60 + 7 = 1794994867
+begin true lost power true
+read true 2026 11 18 9 41 7 weekday 3 unix 1794994867
+set true lost power false
+# 2024-02-29 was a Thursday; day 19782: 19782 * 86400 + 86398 = 1709251198
+read true 2024 2 29 23 59 58 weekday 4 unix 1709251198
+halt true lost power true
+bad set false false false false false false
+# 1 Hz, 32768 Hz and off are accepted, 1000 Hz is not
+square wave true true true false output true true
+# positions 0..2 written, 3 still EF, 4 and 5 never written (0)
+ram true 6 1 2 3 239 0 0
+# 20 bytes 100..119 at 36..55: position 52 holds 116, position 55 holds 119
+ram end true 4 116 119
+bad ram 0 0 0 0 false false false
+# 0x72: 12-hour form, PM, 12 -> 12; 0x52: 12 AM -> 0; 0x67: 7 PM -> 19, on 2099-12-31, a Thursday
+12h true 12 true 0 true 19 2099 4
+# 60 seconds; minute digit A; hour 24; hour 13 in 12-hour form; day 0; month 13;
+# April 31st; February 29th of 2023; five bytes only
+not a time false false false false false false false false false
+kept 2099 12 31 19
+# 2038-01-19 03:14:07 is 2^31 - 1 = 2147483647 s (day 24855: 24855 * 86400 + 11647);
+# one second later no longer fits and gives the same value; one second earlier 2147483646
+2038 true 2147483647 true 2147483647 true 2147483646
+# 2000-01-01 is day 10957 (a Saturday); 2000 is a leap year: 60 days to March 1st;
+# 2037-12-31 is day 24836; 2099-12-31 is a Thursday
+days 0 10957 11017 24836 6 4
+refused -1 -1 -1 0 0
+done
+[i2c] W 0x68: 00
+[i2c] R 0x68: 87
+[i2c] W 0x68: 00
+[i2c] R 0x68: 87
+[i2c] W 0x68: 00
+[i2c] R 0x68: 87 41 09 03 18 11 26
+[i2c] W 0x68: 00 58 59 23 04 29 02 24
+[i2c] W 0x68: 00
+[i2c] R 0x68: 58
+[i2c] W 0x68: 00
+[i2c] R 0x68: 58 59 23 04 29 02 24
+[i2c] W 0x68: 00
+[i2c] R 0x68: 58
+[i2c] W 0x68: 00 D8
+[i2c] W 0x68: 00
+[i2c] R 0x68: D8
+[i2c] W 0x68: 07 10
+[i2c] W 0x68: 07 13
+[i2c] W 0x68: 07 00
+[i2c] W 0x68: 07 80
+[i2c] W 0x68: 07 00
+[i2c] W 0x68: 08 01 02 03
+[i2c] W 0x68: 08
+[i2c] R 0x68: 01 02 03 EF 00 00
+[i2c] W 0x68: 2C 64 65 66 67 68 69 6A 6B 6C 6D 6E 6F 70 71 72 73
+[i2c] W 0x68: 3C 74 75 76 77
+[i2c] W 0x68: 3C
+[i2c] R 0x68: 74 75 76 77

@@ -1,0 +1,33 @@
+// 40 - MPU-6050 accelerometer / gyroscope: which way is up, and how fast it turns.
+// Wiring: VCC to 3.3 V, GND, SDA, SCL; AD0 open or to GND (0x68).
+import mcu from "mcu"
+import mpu6050 from "mcu/drivers/mpu6050"
+
+const bus = mcu.i2c({ freq: 400000 })
+if !mpu6050.begin(bus, 0x68) {
+    print("no MPU-6050 at 0x68")
+}
+mpu6050.range(4, 500)                         // +-4 g, +-500 degrees per second
+
+fn abs(v: int): int {
+    if v < 0 {
+        return -v
+    }
+    return v
+}
+
+loop {
+    if mpu6050.read() {
+        const x = mpu6050.ax()                // thousandths of g
+        const y = mpu6050.ay()
+        const z = mpu6050.az()
+        let up = "z"
+        if abs(x) > abs(y) && abs(x) > abs(z) {
+            up = "x"
+        } else if abs(y) > abs(z) {
+            up = "y"
+        }
+        print(`g: ${x} ${y} ${z} mg (axis ${up})  turn: ${mpu6050.gz() / 1000} deg/s  ${mpu6050.temperature() / 100} C`)
+    }
+    mcu.delay(200ms)
+}

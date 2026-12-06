@@ -1,0 +1,77 @@
+// robotics/sensors/aht20 — Aosong AHT20 (also AHT21 / AHT25) humidity and
+// temperature sensor, I2C address 0x38.
+//
+//   import { AHT20 } from "robotics/sensors/aht20"
+//   let s = new AHT20(bus)
+//   s.begin()?
+//   const m = s.read()?                     // { temperature, humidity }
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit } from "../core/bits.fg"
+import { crc8Sensirion } from "../math/crc.fg"
+
+export const CMD_INIT = 0xBE
+export const CMD_TRIGGER = 0xAC
+export const CMD_SOFT_RESET = 0xBA
+export const CMD_STATUS = 0x71
+export const STATUS_BUSY = 7
+export const STATUS_CALIBRATED = 3
+
+// Relative humidity in % from the 20-bit raw value.
+export fn convertHumidity(raw: int): float { return raw * 100.0 / 1048576.0 }
+
+// Temperature in C from the 20-bit raw value.
+export fn convertTemperature(raw: int): float { return raw * 200.0 / 1048576.0 - 50.0 }
+
+export struct AHT20 {
+    dev = nil
+    checkCrc = true
+
+    new(bus, addr: int = 0x38) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    status() {
+        const b = this.dev.writeRead([CMD_STATUS], 1)?
+        return b[0], nil
+    }
+
+    // Waits for power-up and sends the calibration command when needed.
+    begin() {
+        this.dev.delay(40)
+        let st = this.status()?
+        if !bit(st, STATUS_CALIBRATED) {
+            this.dev.write([CMD_INIT, 0x08, 0x00])?
+            this.dev.delay(10)
+            st = this.status()?
+            if !bit(st, STATUS_CALIBRATED) { return nil, error("aht20: calibration failed") }
+        }
+        return st, nil
+    }
+
+    reset() {
+        this.dev.write([CMD_SOFT_RESET])?
+        this.dev.delay(20)
+        return nil
+    }
+
+    // { temperature (C), humidity (% RH) }; takes about 80 ms.
+    read() {
+        this.dev.write([CMD_TRIGGER, 0x33, 0x00])?
+        this.dev.delay(80)
+        let b = this.dev.read(7)?
+        let tries = 0
+        while bit(b[0], STATUS_BUSY) {
+            tries += 1
+            if tries > 10 { return nil, error("aht20: measurement timed out") }
+            this.dev.delay(10)
+            b = this.dev.read(7)?
+        }
+        if this.checkCrc && crc8Sensirion(b.slice(0, 6)) != b[6] {
+            return nil, error("aht20: CRC mismatch")
+        }
+        const rawH = b[1] * 4096 + b[2] * 16 + b[3] / 16
+        const rawT = (b[3] % 16) * 65536 + b[4] * 256 + b[5]
+        return { temperature: convertTemperature(rawT), humidity: convertHumidity(rawH) }, nil
+    }
+}

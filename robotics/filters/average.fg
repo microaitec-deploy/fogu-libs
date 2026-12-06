@@ -1,0 +1,101 @@
+// robotics/filters/average — averaging filters: moving (boxcar) average over a
+// ring buffer, cumulative average and running statistics (RunningAverage,
+// movingAvg, Statistic libraries).
+//
+//   import { MovingAverage } from "robotics/filters/average"
+//   let avg = new MovingAverage(8)
+//   for raw in readings { smooth = avg.update(raw) }
+
+import math from "fogu:math"
+
+// Mean of the last `size` samples.
+export struct MovingAverage {
+    size = 8
+    buf = []
+    head = 0
+    count = 0
+    sum = 0.0
+
+    new(size: int = 8) {
+        if size < 1 { panic("MovingAverage: size must be at least 1") }
+        this.size = size
+        let buf: list<float> = []
+        for i in 0..size { buf.push(0.0) }
+        this.buf = buf
+    }
+
+    // Adds a sample and returns the current average.
+    update(x): float {
+        const v = float(x)
+        if this.count == this.size {
+            this.sum -= this.buf[this.head]
+        } else {
+            this.count += 1
+        }
+        this.buf[this.head] = v
+        this.sum += v
+        this.head = (this.head + 1) % this.size
+        // Rebuild the sum now and then so rounding errors cannot accumulate.
+        if this.head == 0 {
+            let s = 0.0
+            for i in 0..this.count { s += this.buf[i] }
+            this.sum = s
+        }
+        return this.sum / this.count
+    }
+
+    value(): float {
+        if this.count == 0 { return 0.0 }
+        return this.sum / this.count
+    }
+
+    isFull(): bool { return this.count == this.size }
+
+    reset() {
+        this.head = 0
+        this.count = 0
+        this.sum = 0.0
+    }
+}
+
+// Mean, variance and extremes of everything seen so far (Welford's method).
+export struct RunningStats {
+    count = 0
+    meanValue = 0.0
+    m2 = 0.0
+    minValue = 0.0
+    maxValue = 0.0
+
+    add(x) {
+        const v = float(x)
+        this.count += 1
+        if this.count == 1 {
+            this.minValue = v
+            this.maxValue = v
+        }
+        if v < this.minValue { this.minValue = v }
+        if v > this.maxValue { this.maxValue = v }
+        const d = v - this.meanValue
+        this.meanValue += d / this.count
+        this.m2 += d * (v - this.meanValue)
+        return this
+    }
+
+    mean(): float { return this.meanValue }
+
+    // Sample variance (n - 1 in the denominator).
+    variance(): float {
+        if this.count < 2 { return 0.0 }
+        return this.m2 / (this.count - 1)
+    }
+
+    stddev(): float { return math.sqrt(this.variance()) }
+    min(): float { return this.minValue }
+    max(): float { return this.maxValue }
+
+    reset() {
+        this.count = 0
+        this.meanValue = 0.0
+        this.m2 = 0.0
+    }
+}

@@ -1,0 +1,24 @@
+// 71 - The 28BYJ-48 geared stepper motor on its ULN2003 board.
+// Wiring (Uno): board IN1 -> D8, IN2 -> D9, IN3 -> D10, IN4 -> D11, board "-"
+// -> GND, board "+" -> 5 V. The motor takes about 0.2 A: the Uno's 5 V pin
+// manages one motor from USB, but a separate 5 V supply (grounds joined) is
+// better. The motor's plug only fits one way.
+// Other boards: only the pin names change — Pico "GP2".."GP5", STM32
+// "PA0".."PA3", ESP "GPIO4".."GPIO7".
+// not on: nucleo-f401re bluepill pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import uln2003 from "mcu/drivers/uln2003"
+
+// IN1..IN4 in that order; true = half steps: 4096 per turn of the shaft
+uln2003.begin(mcu.pin("D8"), mcu.pin("D9"), mcu.pin("D10"), mcu.pin("D11"), true)
+uln2003.speed(500)                  // half steps per second (the default): about 7 turns per minute
+
+loop {
+    uln2003.move(4096)              // one turn (about 8 s), blocks until done
+    print("turned to", uln2003.position())
+    uln2003.release()               // coils off while waiting: no current, no heat
+    mcu.delay(1s)
+    uln2003.move(-1024)             // a quarter turn back
+    uln2003.release()
+    mcu.delay(1s)
+}

@@ -1,0 +1,135 @@
+// mcu/drivers/mcp23017 — Microchip MCP23017 16-pin I/O expander over I2C.
+//
+//   import mcu from "mcu"
+//   import mcp23017 from "mcu/drivers/mcp23017"
+//
+//   const bus = mcu.i2c()
+//   if !mcp23017.begin(bus, 0x20) { print("no MCP23017") }    // 0x20..0x27 by A0..A2
+//   mcp23017.output(0)                    // pin 0 (GPA0) drives
+//   mcp23017.inputPullUp(8)               // pin 8 (GPB0) reads, with the 100 kΩ pull-up
+//   mcp23017.write(0, true)
+//   print(mcp23017.read(8))               // false while a button to GND is pressed
+//
+// Pins are numbered 0..15: 0..7 are GPA0..GPA7, 8..15 are GPB0..GPB7. All
+// pins are inputs after begin(). readPort() / writePort() move all 16 at
+// once (bit 0 = pin 0). The chip's interrupt outputs are not used.
+//
+// Microchip's current datasheet says that GPA7 and GPB7 (pins 7 and 15) of
+// the MCP23017 are outputs only: use the other 14 pins for inputs.
+//
+// begin() writes the direction, pull-up and output registers and leaves the
+// others (input polarity, interrupts) at their power-on values; a chip that
+// another program switched to IOCON.BANK = 1 needs a power cycle first.
+//
+// One expander at a time: its directions and output levels are kept in this
+// module's variables. For a second chip call begin() with its address — that
+// resets it to all inputs too, so set its pins up again.
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x20
+
+// registers with IOCON.BANK = 0 (the power-on layout): A and B alternate
+const REG_IODIRA = 0x00
+const REG_IOCON = 0x0A
+const REG_GPPUA = 0x0C
+const REG_GPIOA = 0x12
+const REG_OLATA = 0x14
+
+let bus: i2c = nil
+let addr: uint8 = 0x20
+// one bit per pin: 1 = input, 1 = pull-up, the output latch
+let dir: uint16 = 0xFFFF
+let pull: uint16 = 0
+let latch: uint16 = 0
+
+fn write16(reg: int, v: int): bool {
+    return bus.write(addr, [reg, v & 0xFF, (v >> 8) & 0xFF])
+}
+
+// Selects the expander on `i2cBus` at `address` and makes every pin an input
+// without pull-up. False when nothing answers there.
+export fn begin(i2cBus: i2c, address: int): bool {
+    bus = i2cBus
+    addr = address
+    dir = 0xFFFF
+    pull = 0
+    latch = 0
+    // IOCON = 0: registers in pairs (A, B), the address pointer moves on
+    if !bus.write(addr, [REG_IOCON, 0x00]) {
+        return false
+    }
+    return write16(REG_IODIRA, dir) && write16(REG_GPPUA, pull) && write16(REG_OLATA, latch)
+}
+
+fn valid(pin: int): bool {
+    return pin >= 0 && pin <= 15
+}
+
+// Makes `pin` a push-pull output (it drives the level last written, low at first).
+export fn output(pin: int): bool {
+    if !valid(pin) {
+        return false
+    }
+    dir = dir & ~(1 << pin)
+    return write16(REG_IODIRA, dir)
+}
+
+// Makes `pin` an input without pull-up.
+export fn input(pin: int): bool {
+    if !valid(pin) {
+        return false
+    }
+    dir = dir | (1 << pin)
+    pull = pull & ~(1 << pin)
+    return write16(REG_GPPUA, pull) && write16(REG_IODIRA, dir)
+}
+
+// Makes `pin` an input with the chip's 100 kΩ pull-up.
+export fn inputPullUp(pin: int): bool {
+    if !valid(pin) {
+        return false
+    }
+    dir = dir | (1 << pin)
+    pull = pull | (1 << pin)
+    return write16(REG_GPPUA, pull) && write16(REG_IODIRA, dir)
+}
+
+// Drives output `pin` high (true) or low.
+export fn write(pin: int, high: bool): bool {
+    if !valid(pin) {
+        return false
+    }
+    if high {
+        latch = latch | (1 << pin)
+    } else {
+        latch = latch & ~(1 << pin)
+    }
+    return write16(REG_OLATA, latch)
+}
+
+// The level of `pin`; false also when the chip does not answer (readPort()
+// tells the two apart).
+export fn read(pin: int): bool {
+    if !valid(pin) {
+        return false
+    }
+    const v = readPort()
+    return v >= 0 && (v & (1 << pin)) != 0
+}
+
+// The levels of all 16 pins (bit 0 = pin 0), or -1 when the chip does not answer.
+export fn readPort(): int {
+    const d = bus.writeRead(addr, [REG_GPIOA], 2)
+    if d.len() < 2 {
+        return -1
+    }
+    return d[0] | (d[1] << 8)
+}
+
+// Sets the output level of all 16 pins at once (bit 0 = pin 0); only the
+// pins that are outputs drive it.
+export fn writePort(value: int): bool {
+    latch = value & 0xFFFF
+    return write16(REG_OLATA, latch)
+}

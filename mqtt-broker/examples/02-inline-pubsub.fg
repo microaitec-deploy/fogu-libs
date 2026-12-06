@@ -1,0 +1,60 @@
+// 02 — Publish and subscribe from the program that hosts the broker (the
+// inline client: no socket, no MQTT encoding, straight into the broker).
+//
+//   fogu examples/02-inline-pubsub.fg
+import mqttd from "mqtt-broker"
+import time from "fogu:time"
+
+const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+
+// b.publish / b.subscribe use the default inline client ("$inline");
+// b.inline({ clientId }) makes named ones (the id shows up as msg.clientId).
+const app = b.inline({ clientId: "app" })
+
+// 1. next(timeout): wait for one message (other `fg` tasks keep running)
+const sub = app.subscribe("orders/+")?
+app.publish("orders/new", { id: 1, item: "coffee" })?     // maps/lists travel as JSON
+const m = sub.next(1s)
+print("next:", m.topic, m.payload, "→ item", m.json().item, "from", m.clientId)
+
+// 2. on(filter, fn): a callback in an `fg` task
+let seen = []
+app.on("alerts/#", fn(msg) { seen.push(`${msg.topic}=${msg.payload}`) })
+b.publish("alerts/disk", "92%")?
+b.publish("alerts/cpu", "high")?
+time.delay(50ms)                    // let the callback task run
+print("on:", seen)
+
+// 3. channel(): iterate with `for … in` (here in a task, then stop it)
+const done = chan()
+const ticks = app.subscribe("ticks")?
+fg fn() {
+    for msg in ticks.channel() {
+        print("channel:", msg.payload)
+        if msg.payload == "3" {
+            break
+        }
+    }
+    done <- true
+}()
+for i in 1..4 {
+    b.publish("ticks", str(i))?
+}
+<-done
+ticks.close()
+
+// 4. drain(): take whatever is queued now, without waiting — good for batches
+const batch = app.subscribe("metrics/#")?
+let items = []
+for i in 0..5 {
+    items.push([`metrics/m${i}`, str(i * 10)])
+}
+print("publishMany delivered:", app.publishMany(items)?)
+print("drain:", batch.drain().map((x) => x.payload))
+
+// publish() returns how many subscriptions got the message
+print("deliveries to nobody:", b.publish("nobody/listens", "x")?)
+print("topic match:", mqttd.matches("sensors/+/temp", "sensors/k1/temp"), mqttd.matches("sensors/#", "other/x"))
+b.close()
+const [_x, err] = sub.next(10ms)
+print("after close:", err.message)

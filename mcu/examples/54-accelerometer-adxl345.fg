@@ -1,0 +1,32 @@
+// 54 - ADXL345 accelerometer: the three axes in mg, and which side is up.
+// Wiring: VCC to 3.3 V (the bare chip takes at most 3.6 V; modules with a regulator
+// also take 5 V), GND, SDA, SCL; CS to VCC (it selects I2C) and SDO to GND
+// (address 0x53; SDO high gives 0x1D) where the module does not do that itself.
+import mcu from "mcu"
+import adxl345 from "mcu/drivers/adxl345"
+
+const bus = mcu.i2c()
+if !adxl345.begin(bus, 0x53) {
+    print("no ADXL345 at 0x53: check the wiring")
+}
+adxl345.range(4)                              // up to ±4 g; one step stays 3.9 mg
+
+loop {
+    if adxl345.read() {
+        const x = adxl345.x()                 // 1000 = 1 g, the pull of the earth
+        const y = adxl345.y()
+        const z = adxl345.z()
+        let side = "tilted"
+        if z > 800 {
+            side = "flat, top up"
+        } else if z < -800 {
+            side = "flat, top down"
+        } else if x > 800 || x < -800 || y > 800 || y < -800 {
+            side = "on an edge"
+        }
+        print(x, y, z, "mg ", side)
+    } else {
+        print("read failed")
+    }
+    mcu.delay(500ms)
+}

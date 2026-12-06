@@ -1,0 +1,394 @@
+// mcu/drivers/nrf24l01 — Nordic nRF24L01+ 2.4 GHz radio over SPI: packets of
+// a fixed size between two radios, acknowledged and retransmitted by the
+// chips themselves (Enhanced ShockBurst), one address to send to and one to
+// receive on.
+//
+//   import mcu from "mcu"
+//   import nrf24l01 from "mcu/drivers/nrf24l01"
+//
+//   const dev = mcu.spi({ cs: "D10", freq: 4000000 })           // CSN
+//   if !nrf24l01.begin(dev, mcu.pin("D9"), 8) { print("no nRF24L01+") }   // CE, 8-byte packets
+//   nrf24l01.setTxAddress([0x31, 0x4E, 0x6F, 0x64, 0x65])       // where send() goes
+//   nrf24l01.setRxAddress([0x32, 0x4E, 0x6F, 0x64, 0x65])       // what listen() receives
+//   if !nrf24l01.send([1, 2, 3]) { print("not acknowledged") }
+//   nrf24l01.listen()
+//   if nrf24l01.available() {
+//       const d = nrf24l01.receive()                             // 8 bytes
+//       print(d[0], d[1], d[2])
+//   }
+//
+// SPI: mode 0, MSB first (the defaults of mcu.spi), at most 10 MHz (less on
+// long wires), and the handle must have a chip select (the chip's CSN). CE
+// is a plain pin given to begin(). The IRQ pin is not used. The chip is a
+// 3.3 V part (its inputs accept 5 V signals, its supply does not) and needs
+// a steady supply: a 10 µF capacitor at the module is the usual cure for a
+// radio that answers over SPI but never gets an acknowledgement.
+//
+// What begin() sets, the same on both radios: channel 76 (2476 MHz), 1 Mbit/s,
+// 0 dBm, 2-byte CRC, 5-byte addresses, auto-acknowledge with up to 15
+// retransmissions 1500 µs apart, packets of the size given to begin()
+// (1..32 bytes; send() pads a shorter one with zeros). The values were chosen
+// to be those the Arduino RF24 library starts with; talking to a radio run
+// by that library has not been tested.
+//
+// The chip takes register writes only in standby, so the settings
+// (setTxAddress, setRxAddress, channel, dataRate, power) return false while
+// listening: call them before listen(), or after stopListening().
+//
+// send() takes up to about 50 ms when nobody acknowledges (16 attempts).
+// While listening the chip holds up to three packets; more are lost (the
+// sender sees them as not acknowledged).
+//
+// Errors: begin() and the settings read back what they wrote, so a chip that
+// is absent or not powered (the data line reads all ones or all zeros) makes
+// them false; send() then fails with FAIL_NO_CHIP and available() is false.
+//
+// Not handled: dynamic payload sizes, payloads in acknowledgements, more
+// than one receiving address, the IRQ pin, the received power detector.
+// Written from the nRF24L01+ product specification; the older nRF24L01 has
+// no 250 kbit/s rate.
+
+import mcu from "mcu"
+
+export const REG_CONFIG = 0x00
+export const REG_EN_AA = 0x01
+export const REG_EN_RXADDR = 0x02
+export const REG_SETUP_AW = 0x03
+export const REG_SETUP_RETR = 0x04
+export const REG_RF_CH = 0x05
+export const REG_RF_SETUP = 0x06
+export const REG_STATUS = 0x07
+export const REG_OBSERVE_TX = 0x08
+export const REG_RX_ADDR_P0 = 0x0A
+export const REG_RX_ADDR_P1 = 0x0B
+export const REG_TX_ADDR = 0x10
+export const REG_RX_PW_P0 = 0x11
+export const REG_RX_PW_P1 = 0x12
+export const REG_FIFO_STATUS = 0x17
+export const REG_DYNPD = 0x1C
+export const REG_FEATURE = 0x1D
+
+// STATUS bits
+export const RX_DR = 0x40
+export const TX_DS = 0x20
+export const MAX_RT = 0x10
+
+// failure(): why the last send() returned false
+export const FAIL_NONE = 0
+export const FAIL_NO_ACK = 1      // sent 16 times, never acknowledged (MAX_RT)
+export const FAIL_NO_CHIP = 2     // the chip reported neither result, or does not answer
+export const FAIL_LENGTH = 3      // the data is empty or longer than the packet size
+
+const CMD_W_REGISTER = 0x20
+const CMD_R_RX_PAYLOAD = 0x61
+const CMD_W_TX_PAYLOAD = 0xA0
+const CMD_FLUSH_TX = 0xE1
+const CMD_FLUSH_RX = 0xE2
+const CMD_NOP = 0xFF
+
+// CONFIG: EN_CRC | CRCO (2 bytes), then PWR_UP, then PRIM_RX
+const CONFIG_DOWN = 0x0C
+const CONFIG_TX = 0x0E
+const CONFIG_RX = 0x0F
+
+const SEND_TIMEOUT_MS = 100
+
+let dev: spi = nil
+let ce: pin = nil
+let size: uint8 = 32
+let rfSetup: uint8 = 0x07
+let listening = false
+let asleep = false              // powerDown() and no powerUp() since
+let outFailure: uint8 = 0
+let outRetries: uint8 = 0
+
+fn writeReg(reg: int, value: int) {
+    dev.write([CMD_W_REGISTER | reg, value])
+}
+
+fn command(c: int) {
+    dev.write([c])
+}
+
+// The value of a one-byte register (R_REGISTER, 0x00..0x1D).
+export fn readRegister(reg: int): int {
+    const d = dev.transfer([reg & 0x1F, CMD_NOP])
+    if d.len() < 2 {
+        return 0xFF
+    }
+    return d[1]
+}
+
+// The STATUS byte, which the chip sends while it takes any command: RX_DR,
+// TX_DS, MAX_RT, bits 3..1 the pipe of the next received packet (7: none),
+// bit 0 the transmit queue is full. Bit 7 is always 0 on a chip that answers.
+export fn status(): int {
+    return dev.transferByte(CMD_NOP)
+}
+
+fn writeAddress(reg: int, a: bytes): bool {
+    if a.len() != 5 || listening {
+        return false
+    }
+    let frame = [CMD_W_REGISTER | reg]
+    for x in a {
+        frame.push(x)
+    }
+    dev.write(frame)
+    return dev.writeRead([reg], 5, CMD_NOP) == a
+}
+
+// The address send() transmits to: 5 bytes, sent to the chip in this order
+// (the first is the least significant). It is also written to receive
+// address 0, where the chip expects the acknowledgement. False when `a` is
+// not 5 bytes, while listening, or when the chip does not read back what
+// was written.
+export fn setTxAddress(a: bytes): bool {
+    if !writeAddress(REG_TX_ADDR, a) {
+        return false
+    }
+    return writeAddress(REG_RX_ADDR_P0, a)
+}
+
+// The address listen() receives on (receive address 1): 5 bytes, as for
+// setTxAddress(). False when `a` is not 5 bytes, while listening, or when
+// the chip does not read it back.
+export fn setRxAddress(a: bytes): bool {
+    return writeAddress(REG_RX_ADDR_P1, a)
+}
+
+// The radio channel, 0..125: 2400 + `n` MHz. Both radios need the same.
+// False when out of range, while listening, or when the chip does not read
+// it back.
+export fn channel(n: int): bool {
+    if n < 0 || n > 125 || listening {
+        return false
+    }
+    writeReg(REG_RF_CH, n)
+    return readRegister(REG_RF_CH) == n
+}
+
+fn applyRfSetup(): bool {
+    writeReg(REG_RF_SETUP, rfSetup)
+    // bit 0 is a don't-care bit on the nRF24L01+: not compared
+    return (readRegister(REG_RF_SETUP) & 0x2E) == (rfSetup & 0x2E)
+}
+
+// The air data rate in kbit/s: 250, 1000 or 2000. Both radios need the same.
+// False for another value, while listening, or when the chip does not read
+// it back.
+export fn dataRate(kbps: int): bool {
+    if listening {
+        return false
+    }
+    if kbps == 250 {
+        rfSetup = (rfSetup & ~0x28) | 0x20
+    } else if kbps == 1000 {
+        rfSetup = rfSetup & ~0x28
+    } else if kbps == 2000 {
+        rfSetup = (rfSetup & ~0x28) | 0x08
+    } else {
+        return false
+    }
+    return applyRfSetup()
+}
+
+// The transmit power in dBm: -18, -12, -6 or 0. False for another value,
+// while listening, or when the chip does not read it back.
+export fn power(dbm: int): bool {
+    if listening || (dbm != -18 && dbm != -12 && dbm != -6 && dbm != 0) {
+        return false
+    }
+    // RF_PWR, bits 2..1: 00 = -18 dBm … 11 = 0 dBm
+    rfSetup = (rfSetup & ~0x06) | (((dbm + 18) / 6) << 1)
+    return applyRfSetup()
+}
+
+// Stops listening: CE low, the chip in standby as a transmitter.
+export fn stopListening() {
+    ce.low()
+    writeReg(REG_CONFIG, CONFIG_TX)
+    writeReg(REG_EN_RXADDR, 0x03)
+    listening = false
+    wake()
+}
+
+// Starts receiving on the address of setRxAddress(): packets are kept (up to
+// three) until receive() takes them. Receive address 0, which is the
+// transmit address, is switched off meanwhile. send() may be called while
+// listening: it stops, sends and listens again.
+export fn listen() {
+    ce.low()
+    writeReg(REG_EN_RXADDR, 0x02)
+    writeReg(REG_CONFIG, CONFIG_RX)
+    wake()
+    writeReg(REG_STATUS, RX_DR | TX_DS | MAX_RT)
+    ce.high()
+    mcu.delayUs(130)                // standby to receive: 130 µs
+    listening = true
+}
+
+// Whether a received packet is waiting. False when the chip does not answer.
+export fn available(): bool {
+    const f = readRegister(REG_FIFO_STATUS)
+    // bit 0 = RX_EMPTY. Bits 7, 3 and 2 are always 0 on a chip that answers,
+    // and bit 4 (TX_EMPTY) is 1 here because send() leaves nothing in the
+    // transmit queue: a data line stuck low (0x00) or high (0xFF) fails that.
+    return (f & 0x9D) == 0x10
+}
+
+// The oldest received packet (as many bytes as the packet size), or no
+// bytes when none is waiting.
+export fn receive(): bytes {
+    if !available() {
+        return mcu.bytes(0)
+    }
+    const d = dev.writeRead([CMD_R_RX_PAYLOAD], size, CMD_NOP)
+    // read the payload, then clear RX_DR: the order the specification gives
+    writeReg(REG_STATUS, RX_DR)
+    return d
+}
+
+// Sends `data` (1 byte up to the packet size; a shorter one is padded with
+// zeros) to the address of setTxAddress() and waits for the result. True
+// when the other radio acknowledged it. False otherwise, with failure()
+// saying why; the packet is then dropped. retries() tells how many
+// retransmissions it took.
+export fn send(data: bytes): bool {
+    outRetries = 0
+    if data.len() < 1 || data.len() > size {
+        outFailure = FAIL_LENGTH
+        return false
+    }
+    const wasListening = listening
+    if listening {
+        stopListening()
+    }
+    let packet = mcu.bytes(0)
+    for x in data {
+        packet.push(x)
+    }
+    while packet.len() < size {
+        packet.push(0)
+    }
+    writeReg(REG_STATUS, RX_DR | TX_DS | MAX_RT)
+    dev.select()
+    dev.transferByte(CMD_W_TX_PAYLOAD)
+    dev.write(packet)
+    dev.deselect()
+    ce.high()
+    mcu.delayUs(15)                 // a CE pulse of at least 10 µs starts the transmission
+    ce.low()
+
+    const t0 = mcu.millis()
+    let st = 0
+    outFailure = FAIL_NO_CHIP
+    loop {
+        st = status()
+        if (st & 0x80) != 0 {
+            break                   // not a status byte: nothing answers
+        }
+        if (st & TX_DS) != 0 {
+            outFailure = FAIL_NONE
+            break
+        }
+        if (st & MAX_RT) != 0 {
+            outFailure = FAIL_NO_ACK
+            break
+        }
+        if mcu.elapsed(t0) > SEND_TIMEOUT_MS {
+            break
+        }
+    }
+    if outFailure != FAIL_NO_CHIP {
+        outRetries = readRegister(REG_OBSERVE_TX) & 0x0F
+    }
+    writeReg(REG_STATUS, TX_DS | MAX_RT)
+    if outFailure != FAIL_NONE {
+        command(CMD_FLUSH_TX)
+    }
+    if wasListening {
+        listen()
+    }
+    return outFailure == FAIL_NONE
+}
+
+// Why the last send() failed: FAIL_NONE, FAIL_NO_ACK, FAIL_NO_CHIP or FAIL_LENGTH.
+export fn failure(): int {
+    return outFailure
+}
+
+// How many times the last send() was retransmitted (0..15).
+export fn retries(): int {
+    return outRetries
+}
+
+// Power-down mode (900 nA): the registers keep their values. powerUp()
+// before the next send() or listen() — a send() in power-down fails with
+// FAIL_NO_CHIP after 100 ms, since the chip reports no result.
+export fn powerDown() {
+    ce.low()
+    writeReg(REG_CONFIG, CONFIG_DOWN)
+    listening = false
+    asleep = true
+}
+
+// After a CONFIG write that set PWR_UP: the crystal's start-up when the chip
+// was powered down (Tpd2stby, 1.5 ms; 5 ms as in powerUp()).
+fn wake() {
+    if asleep {
+        mcu.delay(5ms)
+        asleep = false
+    }
+}
+
+// Back from power-down: standby, after the 5 ms the crystal may need to
+// start (1.5 ms with the usual crystals, up to 4.5 ms).
+export fn powerUp() {
+    writeReg(REG_CONFIG, CONFIG_TX)
+    mcu.delay(5ms)
+    asleep = false
+}
+
+// The packet size begin() was given.
+export fn payloadSize(): int {
+    return size
+}
+
+// Takes the radio on `spiDev` with its CE pin `cePin` (made an output here)
+// and sets it up as described at the top, with packets of `payload` bytes
+// (1..32), in standby. Takes about 105 ms (the chip's power-on reset and the
+// crystal start). False when `payload` is out of range or the chip does not
+// read back what was written (not connected, or not powered).
+export fn begin(spiDev: spi, cePin: pin, payload: int): bool {
+    if payload < 1 || payload > 32 {
+        return false
+    }
+    dev = spiDev
+    ce = cePin
+    size = payload
+    ce.output()
+    ce.low()
+    listening = false
+    mcu.delay(100ms)                // power-on reset
+    writeReg(REG_CONFIG, CONFIG_DOWN)
+    writeReg(REG_EN_AA, 0x3F)
+    writeReg(REG_EN_RXADDR, 0x03)
+    writeReg(REG_SETUP_AW, 0x03)    // 5-byte addresses
+    writeReg(REG_SETUP_RETR, 0x5F)  // 1500 µs between attempts, 15 retransmissions
+    writeReg(REG_RF_CH, 76)
+    rfSetup = 0x07                  // 1 Mbit/s, 0 dBm (bit 0: LNA gain on the older nRF24L01)
+    writeReg(REG_RF_SETUP, rfSetup)
+    writeReg(REG_DYNPD, 0)
+    writeReg(REG_FEATURE, 0)
+    writeReg(REG_RX_PW_P0, size)
+    writeReg(REG_RX_PW_P1, size)
+    command(CMD_FLUSH_RX)
+    command(CMD_FLUSH_TX)
+    writeReg(REG_STATUS, RX_DR | TX_DS | MAX_RT)
+    if readRegister(REG_CONFIG) != CONFIG_DOWN || readRegister(REG_SETUP_RETR) != 0x5F || readRegister(REG_RF_CH) != 76 {
+        return false
+    }
+    powerUp()
+    return true
+}

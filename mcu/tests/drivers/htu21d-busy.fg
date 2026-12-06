@@ -1,0 +1,16 @@
+// Driver test: HTU21D on a simulated sensor that does not acknowledge its
+// address for 60 ms after a command, as the chip does while it measures
+// (htu21d-busy.json), and whose humidity comes with a wrong CRC.
+// "busy_ms" exists only in the host simulator.
+// boards: host
+import mcu from "mcu"
+import htu21d from "mcu/drivers/htu21d"
+
+const bus = mcu.i2c()
+print("begin", htu21d.begin(bus))
+mcu.delay(100ms)
+print("temperature", htu21d.measureTemperature(), htu21d.temperature())
+print("humidity", htu21d.measureHumidity(), htu21d.humidity())
+mcu.delay(100ms)
+print("read", htu21d.read(), htu21d.temperature(), htu21d.humidity())
+print("done")

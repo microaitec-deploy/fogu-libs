@@ -1,0 +1,21 @@
+// 18. Print the board's MAC addresses (ESP32-C3, ESP32, ESP32-2432S028): the
+// station address is the one ESP-NOW peers use (example 16) and the one the
+// bootloader reports (fogu mcu detect); the access point address is the next
+// one. Printed at start and again on each BOOT press.
+//
+//   fogu mcu run examples/18-mac-address.fg --board esp32c3-supermini --port COM7
+
+import mcu from "mcu"
+
+fn show() {
+    print(`station / ESP-NOW: ${mcu.wifi.mac().toLowerCase()}`)
+    print(`access point:      ${mcu.wifi.apMac().toLowerCase()}`)
+}
+
+show()
+mcu.button().onPress(show)
+print("press BOOT to print them again")
+
+loop {
+    mcu.delay(1s)
+}

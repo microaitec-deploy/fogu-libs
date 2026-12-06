@@ -1,0 +1,58 @@
+import { test, expect } from "fogu:test"
+import { Kalman1D, SimpleKalman, KalmanAngle } from "../filters/kalman.fg"
+import { Complementary, accelAngles, alphaFor } from "../filters/complementary.fg"
+
+// Expected sequences come from an independent Python implementation.
+test("scalar Kalman filter", () => {
+    let k = new Kalman1D(0.01, 1.0)
+    expect(k.update(5.0)).toBeCloseTo(2.512437810945274, 1.0e-12)
+    expect(k.p).toBeCloseTo(0.5024875621890547, 1.0e-12)
+    expect(k.update(5.2)).toBeCloseTo(3.423084766948456, 1.0e-12)
+    expect(k.update(4.9)).toBeCloseTo(3.8050458701053826, 1.0e-12)
+    expect(k.p).toBeCloseTo(0.25862087045289217, 1.0e-12)
+    // A constant signal is tracked.
+    for i in 0..500 { k.update(7.0) }
+    expect(k.value()).toBeCloseTo(7.0, 1.0e-3)
+})
+
+test("SimpleKalmanFilter arithmetic", () => {
+    let k = new SimpleKalman(2.0, 2.0, 0.01)
+    expect(k.update(10.0)).toBeCloseTo(5.0, 1.0e-12)
+    expect(k.errEstimate).toBeCloseTo(1.05, 1.0e-12)
+    expect(k.update(10.0)).toBeCloseTo(6.721311475409836, 1.0e-12)
+    expect(k.update(12.0)).toBeCloseTo(8.098152075128748, 1.0e-12)
+    expect(k.errEstimate).toBeCloseTo(0.5354285089962803, 1.0e-12)
+})
+
+test("angle Kalman filter (TKJ)", () => {
+    let k = new KalmanAngle()
+    expect(k.update(10.0, 2.0, 0.01)).toBeCloseTo(0.02332555814728424, 1.0e-12)
+    expect(k.update(10.5, 1.5, 0.01)).toBeCloseTo(0.04529524554061992, 1.0e-12)
+    expect(k.bias).toBeCloseTo(-0.00010454704754459383, 1.0e-12)
+    expect(k.update(11.0, -0.5, 0.01)).toBeCloseTo(0.05124444065608406, 1.0e-12)
+    expect(k.bias).toBeCloseTo(-0.00043293676151929736, 1.0e-12)
+})
+
+test("angle Kalman filter learns the gyro bias", () => {
+    let k = new KalmanAngle()
+    k.setAngle(30.0)
+    // Sensor at rest at 30 degrees, gyro reading a constant 5 deg/s offset.
+    for i in 0..20000 { k.update(30.0, 5.0, 0.01) }
+    expect(k.angle).toBeCloseTo(30.0, 0.05)
+    expect(k.bias).toBeCloseTo(5.0, 0.05)
+})
+
+test("complementary filter", () => {
+    const flat = accelAngles(0.0, 0.0, 1.0)
+    expect(flat[0]).toBeCloseTo(0.0)
+    expect(flat[1]).toBeCloseTo(0.0)
+    expect(accelAngles(0.0, 1.0, 1.0)[0]).toBeCloseTo(45.0)
+    expect(accelAngles(-1.0, 0.0, 1.0)[1]).toBeCloseTo(45.0)
+    expect(alphaFor(0.49, 0.01)).toBeCloseTo(0.98)
+    let f = new Complementary(0.98)
+    expect(f.update(10.0, 0.0, 0.01)).toBeCloseTo(10.0)
+    // 0.98 * (10 + 100 * 0.01) + 0.02 * 12 = 11.02
+    expect(f.update(12.0, 100.0, 0.01)).toBeCloseTo(11.02)
+    for i in 0..2000 { f.update(20.0, 0.0, 0.01) }
+    expect(f.value()).toBeCloseTo(20.0, 1.0e-6)
+})

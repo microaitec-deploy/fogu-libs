@@ -1,0 +1,27 @@
+// 04 — get the images embedded in a document, next to its Markdown.
+//
+//   fogu examples/04-extract-images.fg
+//
+// In the Markdown an image is only its alt text; `extract` returns the image
+// bytes too, or writes them into a folder with `assetsDir`.
+import anydoc from "anydoc"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+// in memory: each asset carries its bytes in `data`
+const doc = anydoc.extract("examples/data/report.docx")?
+print("format:", doc.format)
+for a in doc.assets {
+    print(`asset ${a.id}: ${a.mediaType}, ${a.size} bytes, from ${a.origin}, png? ${a.data.slice(1, 4).text() == "PNG"}`)
+}
+
+// on disk: written as <dir>/<stem>-<id>.<ext>, `path` instead of `data`
+const dir = path.join(fs.tempDir(), "anydoc-04")
+const saved = anydoc.extract("examples/data/report.docx", { assetsDir: dir })?
+for a in saved.assets {
+    print("written:", path.basename(a.path), fs.isFile(a.path))
+}
+fs.removeAll(dir)?
+
+// Markdown only, skip the assets
+print(len(anydoc.extract("examples/data/report.docx", { assets: false })?.assets), "assets")

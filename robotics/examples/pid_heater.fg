@@ -1,0 +1,51 @@
+// PID temperature control of a simulated heater: relay auto-tuning first,
+// then closed-loop control with the tunings it found.
+//
+//   fogu examples/pid_heater.fg
+
+import { Pid } from "../control/pid.fg"
+import { RelayAutotune } from "../control/autotune.fg"
+import { roundTo } from "../math/util.fg"
+
+// The plant: a heater with two thermal lags (element, then the block whose
+// temperature is measured) and losses to a 20 C room.
+struct Heater {
+    element = 20.0
+    temp = 20.0
+
+    // `power` 0..100 %, `dt` seconds.
+    step(power: float, dt: float): float {
+        this.element += (20.0 + power * 2.0 - this.element) / 8.0 * dt
+        this.temp += (this.element - this.temp) / 30.0 * dt
+        return this.temp
+    }
+}
+
+const SETPOINT = 90.0
+let heater = new Heater()
+
+// 1. Relay auto-tune around the setpoint: output 50 % ± 50 %.
+let tune = new RelayAutotune(SETPOINT, 50.0, 50.0, 0.2, 4)
+let t = 0
+while !tune.done && t < 3600000 {
+    heater.step(tune.update(heater.temp, t), 0.1)
+    t += 100
+}
+const k = tune.tunings("noOvershoot")
+print(`autotune: Ku ${roundTo(tune.ku, 2)}  Tu ${roundTo(tune.tu, 1)} s  ->  kp ${roundTo(k.kp, 2)}  ki ${roundTo(k.ki, 3)}  kd ${roundTo(k.kd, 1)}`)
+
+// 2. Control from cold with those tunings.
+let cold = new Heater()
+let pid = new Pid(k.kp, k.ki, k.kd)
+pid.setSampleTime(1000)
+pid.setOutputLimits(0.0, 100.0)
+pid.setpoint = SETPOINT
+let peak = 0.0
+for i in 0..6000 {
+    const now = i * 100
+    pid.compute(cold.temp, now)
+    cold.step(pid.output, 0.1)
+    if cold.temp > peak { peak = cold.temp }
+    if i % 600 == 0 { print(`t ${now / 1000} s   temp ${roundTo(cold.temp, 1)} C   heater ${roundTo(pid.output, 0)} %`) }
+}
+print(`after 10 min: ${roundTo(cold.temp, 2)} C (peak ${roundTo(peak, 1)} C)`)

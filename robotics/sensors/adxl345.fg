@@ -1,0 +1,91 @@
+// robotics/sensors/adxl345 — Analog Devices ADXL345 3-axis accelerometer
+// (I2C 0x53, or 0x1D with ALT ADDRESS high). Runs in full-resolution mode:
+// 3.9 mg/LSB on every range.
+//
+//   import { ADXL345 } from "robotics/sensors/adxl345"
+//   let acc = new ADXL345(bus)
+//   acc.begin(4)?                           // ±4 g
+//   const a = acc.read()?                   // { x, y, z } in g
+
+import { I2CDevice } from "../core/bus.fg"
+import { toUnsigned } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const REG_DEVID = 0x00
+export const REG_OFSX = 0x1E
+export const REG_BW_RATE = 0x2C
+export const REG_POWER_CTL = 0x2D
+export const REG_INT_SOURCE = 0x30
+export const REG_DATA_FORMAT = 0x31
+export const REG_DATAX0 = 0x32
+
+export const G_PER_LSB = 0.0039          // full resolution scale factor
+const RANGES = [2, 4, 8, 16]
+// Output data rates in Hz and their BW_RATE codes.
+const RATES = [[3200, 0x0F], [1600, 0x0E], [800, 0x0D], [400, 0x0C], [200, 0x0B], [100, 0x0A], [50, 0x09], [25, 0x08]]
+
+export struct ADXL345 {
+    dev = nil
+
+    new(bus, addr: int = 0x53) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Checks DEVID (0xE5), selects the range and starts measuring at 100 Hz.
+    begin(range: int = 2) {
+        const id = this.dev.readU8(REG_DEVID)?
+        if id != 0xE5 { return nil, error("adxl345: unexpected DEVID 0x" + bytes([id]).hex()) }
+        this.setRange(range)?
+        this.setDataRate(100)?
+        this.dev.writeU8(REG_POWER_CTL, 0x08)?         // Measure
+        return id, nil
+    }
+
+    // ±2, ±4, ±8 or ±16 g (FULL_RES stays set).
+    setRange(g: int) {
+        const i = RANGES.index_of(g)
+        if i < 0 { return nil, error("adxl345: range must be 2, 4, 8 or 16 g") }
+        return this.dev.writeU8(REG_DATA_FORMAT, 0x08 + i)
+    }
+
+    // 25, 50, 100, 200, 400, 800, 1600 or 3200 Hz.
+    setDataRate(hz: int) {
+        for r in RATES {
+            if r[0] == hz { return this.dev.writeU8(REG_BW_RATE, r[1]) }
+        }
+        return nil, error("adxl345: unsupported data rate " + str(hz) + " Hz")
+    }
+
+    // Standby (true) or measurement mode (false).
+    standby(on: bool) {
+        if on { return this.dev.writeU8(REG_POWER_CTL, 0x00) }
+        return this.dev.writeU8(REG_POWER_CTL, 0x08)
+    }
+
+    // Offset registers, in g (15.6 mg per LSB, added by the chip to every sample).
+    setOffsets(x, y, z) {
+        let out = []
+        for v in [x, y, z] {
+            let n = round(v / 0.0156)
+            if n > 127 { n = 127 }
+            if n < -128 { n = -128 }
+            out.push(toUnsigned(n, 8))
+        }
+        return this.dev.writeReg(REG_OFSX, out)
+    }
+
+    // { x, y, z } raw counts.
+    readRaw() {
+        const b = this.dev.readReg(REG_DATAX0, 6)?
+        return { x: b.readI16(0), y: b.readI16(2), z: b.readI16(4) }, nil
+    }
+
+    // { x, y, z } in g.
+    read() {
+        const r = this.readRaw()?
+        return { x: r.x * G_PER_LSB, y: r.y * G_PER_LSB, z: r.z * G_PER_LSB }, nil
+    }
+
+    // INT_SOURCE (reading it clears the latched interrupts).
+    interrupts() { return this.dev.readU8(REG_INT_SOURCE) }
+}

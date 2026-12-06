@@ -1,0 +1,6 @@
+{
+  "gpio": [
+    { "kind": "tm1637", "clk": "PB0", "dio": "PB1" }
+  ],
+  "log": true
+}

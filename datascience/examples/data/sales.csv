@@ -1,0 +1,17 @@
+date,region,product,units,price
+2026-01-05,North,coffee,12,4.50
+2026-01-05,South,tea,8,3.20
+2026-01-12,North,tea,5,3.20
+2026-01-12,East,coffee,20,4.50
+2026-01-19,South,coffee,15,4.50
+2026-01-19,West,cake,4,12.00
+2026-01-26,East,tea,9,3.20
+2026-01-26,North,cake,6,12.00
+2026-02-02,West,coffee,11,4.50
+2026-02-02,South,cake,3,12.00
+2026-02-09,East,coffee,18,4.50
+2026-02-09,North,coffee,14,4.50
+2026-02-16,West,tea,7,3.20
+2026-02-16,South,tea,10,3.20
+2026-02-23,East,cake,5,12.00
+2026-02-23,North,tea,,3.20

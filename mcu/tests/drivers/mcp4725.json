@@ -1,0 +1,8 @@
+{
+  "i2c": [
+    { "addr": "0x62", "kind": "mcp4725", "eeprom": "0xABC", "write_ms": 25, "dump": true },
+    { "addr": "0x61", "kind": "mcp4725", "eeprom": "0xFFF", "eeprom_pd": 3 },
+    { "addr": "0x63", "kind": "mcp4725", "write_ms": 1000 }
+  ],
+  "log": true
+}

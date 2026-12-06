@@ -1,0 +1,12 @@
+{
+  "name": "face",
+  "version": "0.1.0",
+  "description": "Face detection (SeetaFace) and recognition (SFace) for Fogu (native core through fogu:ffi)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path native/Cargo.toml",
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

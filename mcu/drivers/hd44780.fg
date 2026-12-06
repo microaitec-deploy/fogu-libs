@@ -1,0 +1,223 @@
+// mcu/drivers/hd44780 — HD44780 character displays (16 × 2, 20 × 4…) wired
+// straight to six plain pins: RS, E and D4..D7 (4-bit bus, what the Arduino
+// LiquidCrystal library does with `LiquidCrystal lcd(rs, en, d4, d5, d6, d7)`).
+// For a display with a PCF8574 "I2C backpack" see mcu/drivers/lcd.
+//
+//   import mcu from "mcu"
+//   import hd44780 from "mcu/drivers/hd44780"
+//
+//   hd44780.begin(mcu.pin("D12"), mcu.pin("D11"), mcu.pin("D5"), mcu.pin("D4"), mcu.pin("D3"), mcu.pin("D2"), 16, 2)
+//   hd44780.text(0, 0, "Hello")
+//   hd44780.text(0, 1, "Fogu")
+//
+// Wiring: R/W to GND (the driver only writes), D0..D3 left open, V0 to the
+// middle of a 10 kΩ trimmer between 5 V and GND (turn it until the
+// characters show), the backlight's A through a resistor (or the module's
+// own) to 5 V and K to GND. The display takes 5 V; a 3.3 V board can drive
+// it directly, as the HD44780U at 5 V takes 2.2 V as a high on RS, E and the
+// data pins, and with R/W on GND the display never drives them back.
+//
+// Timing (HD44780U datasheet, fosc 270 kHz; the chips run at 190 to 350
+// kHz, so the waits here are about 1.4 times the datasheet's): E is high for
+// at least 1 µs (450 ns asked), every instruction or character is followed
+// by 60 µs (37 µs asked), clear and home by 3 ms (1.52 ms asked). Waiting
+// instead of reading the busy flag is why R/W can stay on GND.
+//
+// Errors: with R/W on GND nothing comes back from the display, so a display
+// that is not there, or a wire that is off, cannot be noticed: the functions
+// return false only for what they refuse themselves (a size the chip's memory
+// does not hold, a position off the display, a character slot above 7).
+//
+// One display at a time (begin() selects it).
+
+import mcu from "mcu"
+
+let rsPin: pin = nil
+let ePin: pin = nil
+let d4Pin: pin = nil
+let d5Pin: pin = nil
+let d6Pin: pin = nil
+let d7Pin: pin = nil
+let ready = false
+let cols: uint8 = 16
+let lines: uint8 = 2
+// display on/off control: display on, cursor off, blink off
+let control: uint8 = 0x0C
+
+// The upper four bits of `v` to D4..D7 with an E pulse; the chip takes them
+// when E falls. RS and the data are set before E rises.
+fn nibble(v: int, rs: bool) {
+    rsPin.write(rs)
+    d4Pin.write((v & 0x10) != 0)
+    d5Pin.write((v & 0x20) != 0)
+    d6Pin.write((v & 0x40) != 0)
+    d7Pin.write((v & 0x80) != 0)
+    ePin.high()
+    mcu.delayUs(1)
+    ePin.low()
+    // the E cycle: at least 1 µs from one rise to the next
+    mcu.delayUs(1)
+}
+
+// A whole byte, upper half first, then the time the chip needs for it.
+fn send(v: int, rs: bool): bool {
+    if !ready {
+        return false
+    }
+    nibble(v, rs)
+    nibble(v << 4, rs)
+    mcu.delayUs(60)
+    return true
+}
+
+fn command(v: int): bool {
+    return send(v, false)
+}
+
+// Takes the display on these pins (made outputs here, E low), with `columns`
+// × `rows` characters (16 × 2, 20 × 4, 16 × 4, 8 × 2…), initializes it in
+// 4-bit mode (datasheet figure 24), clears it and switches it on. Takes about
+// 60 ms. False for a size the chip's memory does not hold: 1..4 rows, up to
+// 40 columns with 1 or 2 rows and up to 20 with 3 or 4 (nothing is sent then).
+export fn begin(rs: pin, e: pin, d4: pin, d5: pin, d6: pin, d7: pin, columns: int, rows: int): bool {
+    if rows < 1 || rows > 4 || columns < 1 || columns > 40 || (rows > 2 && columns > 20) {
+        return false
+    }
+    rsPin = rs
+    ePin = e
+    d4Pin = d4
+    d5Pin = d5
+    d6Pin = d6
+    d7Pin = d7
+    ePin.low()
+    ePin.output()
+    rsPin.low()
+    rsPin.output()
+    d4Pin.output()
+    d5Pin.output()
+    d6Pin.output()
+    d7Pin.output()
+    ready = true
+    cols = columns
+    lines = rows
+    control = 0x0C
+    // more than 40 ms after power-up; then "8-bit mode" three times, whatever state it
+    // was in: more than 4.1 ms after the first, more than 100 µs after the second
+    mcu.delay(50ms)
+    nibble(0x30, false)
+    mcu.delay(5ms)
+    nibble(0x30, false)
+    mcu.delayUs(200)
+    nibble(0x30, false)
+    mcu.delayUs(60)
+    // then 4-bit mode (one nibble: the chip is still in 8-bit mode)
+    nibble(0x20, false)
+    mcu.delayUs(60)
+    // function set: 4 bits, 5 × 8 dots, "2 lines" (also for 4 rows; "1 line" for a
+    // display of one row); display off; clear; left to right; display on
+    let functionSet = 0x28
+    if rows == 1 {
+        functionSet = 0x20
+    }
+    command(functionSet)
+    command(0x08)
+    clear()
+    command(0x06)
+    return command(control)
+}
+
+// Erases the display and moves to its first position (3 ms).
+export fn clear(): bool {
+    if !command(0x01) {
+        return false
+    }
+    mcu.delay(3ms)
+    return true
+}
+
+// Moves to the first position and undoes a shift (3 ms).
+export fn home(): bool {
+    if !command(0x02) {
+        return false
+    }
+    mcu.delay(3ms)
+    return true
+}
+
+// Moves the write position to column `col` (0-based) of row `row`.
+export fn cursor(col: int, row: int): bool {
+    if !ready || col < 0 || col >= cols || row < 0 || row >= lines {
+        return false
+    }
+    // rows 2 and 3 of a 4-line display continue rows 0 and 1 in the display's memory
+    let at = col
+    if row == 1 || row == 3 {
+        at += 0x40
+    }
+    if row >= 2 {
+        at += cols
+    }
+    return command(0x80 | at)
+}
+
+// Writes `s` at the write position, which moves on.
+export fn write(s: str): bool {
+    if !ready {
+        return false
+    }
+    for c in s.bytes() {
+        send(c, true)
+    }
+    return true
+}
+
+// Writes `s` from column `col` of row `row`; what does not fit on the row is cut off.
+export fn text(col: int, row: int, s: str): bool {
+    if !cursor(col, row) {
+        return false
+    }
+    let left = cols - col
+    for c in s.bytes() {
+        if left <= 0 {
+            break
+        }
+        send(c, true)
+        left -= 1
+    }
+    return true
+}
+
+// Shows or hides the text (it is kept), the underline cursor and the blinking block.
+export fn show(text: bool, underline: bool, blink: bool): bool {
+    control = 0x08
+    if text {
+        control = control | 0x04
+    }
+    if underline {
+        control = control | 0x02
+    }
+    if blink {
+        control = control | 0x01
+    }
+    return command(control)
+}
+
+// Defines the character with code `slot` (0..7) from 8 rows of 5 bits (bit 4
+// is the left pixel): hd44780.createChar(0, [0x04, 0x0E, 0x0E, 0x0E, 0x1F, 0x00, 0x04, 0x00]).
+// Show it with hd44780.writeCode(0). The write position must be set again afterwards.
+export fn createChar(slot: int, rows: bytes): bool {
+    if !ready || slot < 0 || slot > 7 || rows.len() != 8 {
+        return false
+    }
+    command(0x40 | (slot << 3))
+    for r in rows {
+        send(r & 0x1F, true)
+    }
+    return true
+}
+
+// Writes the character with code `code` (0..255) at the write position:
+// the eight of createChar (0..7), or one of the display's own table (0xDF is °).
+export fn writeCode(code: int): bool {
+    return send(code & 0xFF, true)
+}

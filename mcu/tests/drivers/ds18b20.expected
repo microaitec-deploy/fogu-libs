@@ -1,0 +1,126 @@
+# The CRC-8 of 1-Wire (x^8 + x^5 + x^4 + 1): Maxim's example ROM code 02 1C B8 01 00 00 00 has the
+# CRC A2 (162); a block followed by its CRC gives 0.
+crc 162 0
+# The datasheet's temperature table, raw / 16 C in hundredths (raw * 25 / 4, rounded to the nearest):
+# 0x07D0 = 2000 -> +125 C; 0x0550 = 1360 -> +85 C; 0x0191 = 401 -> +25.0625 -> 2506;
+# 0x00A2 = 162 -> +10.125 -> 1012.5 -> 1013; 0x0008 -> +0.5; 0
+convert 12500 8500 2506 1013 50 0
+# 0xFFF8 = -8 -> -0.5; 0xFF5E = -162 -> -10.125 -> -1013; 0xFE6F = -401 -> -25.0625 -> -2506; 0xFC90 = -880 -> -55
+convert -50 -1013 -2506 -5500
+# The waits of a slot from (release, read, extra time of a wait), each in us per 8 calls.
+# An ATmega328P-like chip, 6 us / 2.5 us / 8 us: the release alone keeps the line low long enough
+# (no first wait); 6 + 2.5 = 8.5 us to the sample, and a second wait (1 us + 8 us) would pass
+# 10 us: none. The sample is expected (68 + 4) / 8 = 9 us after the edge.
+plan slow chip true 0 0 9
+# An RP2040-like chip, 0.25 / 0.125 / 0.25 us: a 2 us wait before the release (0.375 + 2.25 us so
+# far), then 80 - 21 - 2 = 57 eighths are left: a 7 us wait; the sample at 79 / 8 -> 10 us
+plan fast chip true 2 7 10
+# fast pins but waits that cost 5 us extra: 0.5 + 2 + 5 = 7.5 us with the first wait alone -> 8
+plan slow waits true 2 0 8
+# 10 + 5 = 15 us without any wait, and 0.5 + 2 + 12.5 = 15 us: later than 14 us, refused; negative figures too
+plan too slow false 15 false 15 false
+# family code 0x28 = 40; 12 bits and 750 ms from the configuration byte 0x7F
+begin true 0 40 12 750
+# On the simulator a pin call takes 2 us and a wait exactly what it asks for: (16, 16, 0) ->
+# no first wait (the release takes 2 us), 80 - 32 = 48 eighths left: a 6 us wait, the sample at 10 us
+timing 0 6 10
+# ROM code of the simulated sensor: 28 4A 11 5C 07 00 00 and its CRC A5 (165)
+rom 40 74 165 -1 -1
+# before any conversion the scratchpad holds 0x0550 = 1360: +85 C
+power-on value true 8500 1360
+# first conversion: 0x0191 = 401 -> 25.0625 C
+read true 2506 401 0
+# reset 986 us, two command bytes about 1.2 ms, the 750 ms wait, then reset, two bytes and
+# 72 read slots of 69 us (5 ms): about 759.2 ms
+read took 759 ms true
+# second conversion (0xFF5E): the sensor answers read slots with 0 until its 750 ms are over
+start true false
+after 700 ms false
+after 750 ms true true -1013 -162
+# third conversion (0x07D0) started; a fetch at once still gives the previous temperature
+start true true -1013
+after 750 ms true 12500
+# fourth conversion: 0xFC90 = -880 -> -55 C
+read true -5500 -880
+# 2 us more low and a 7 us wait: (16 + 16 + 16 + 56) / 8 = 13 us after the edge, still in time
+set timing true 13 true 0
+# a 10 us wait: 16 us after the edge, the sensor has released the line: all ones, NO_DATA (5)
+set timing true 16 false 5
+# out of 0..12: refused; back to (0, 6): reads again
+set timing false false false true true
+# 9 bits: configuration 0x1F, conversion 93.75 ms -> 94
+9 bits true 9 94
+# fifth conversion, 0x0191 at 9 bits: the simulated sensor sets the 3 undefined low bits
+# (0x0197), the driver clears them: 0x0190 = 400 -> 25.00 C
+read true 2500 400
+# 2.1 ms + 94 ms + 7.1 ms
+read took 103 ms true
+# sixth, 0xFF5E: 0xFF5F from the sensor, 0xFF58 = -168 -> -10.5 C
+read true -1050 -168
+10 bits true 10 188
+11 bits true 11 375
+12 bits true 12 750
+arguments false false 12
+# seventh conversion: 0x07D1 = 2001 = 125.0625 C: RANGE (7), the last good value stays
+out of range false 7 -1050
+# PB1, trace below
+begin true 0
+# 0x00A2 = 162 -> 10.125 C -> 1013; the first scratchpad read had a wrong CRC, the second was right
+second try true 1013 0
+# two reads with a wrong CRC: CRC (4), the last good value stays
+twice wrong false 4 1013
+again true 1013 0
+# a device that answers the reset but sends nothing: the ROM code reads as all ones, NO_DATA (5)
+answers the reset only false 5
+# nothing on the pin: NO_DEVICE (1) from every call
+no sensor false 1 false 1 false false false 1
+no sensor took under 10 ms true
+# the line shorted to ground: BUS_LOW (2), without sending a reset pulse
+line stuck low false 2 false 2
+# family code 0x10 = 16 (a DS18S20, another temperature format): WRONG_FAMILY (6)
+a DS18S20 false 6 16
+done
+# The log of the sensor on PB1 (the only one with "trace"; none of the five devices reported a
+# slot outside the datasheet's limits, which they would log here).
+# begin(): the ROM code, then the scratchpad (power-on: 0x0550; its CRC 1C computed separately)
+[1wire] reset (502 us)
+[1wire] ROM command 33
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad 50 05 4B 46 7F FF 0C 10 1C
+# read(): convert, wait, read the scratchpad - twice, because the first arrived with a flipped bit
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command 44
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad A2 00 4B 46 7F FF 0C 10 74
+[1wire] (one bit flipped on the way)
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad A2 00 4B 46 7F FF 0C 10 74
+# read(): both tries disturbed
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command 44
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad A2 00 4B 46 7F FF 0C 10 74
+[1wire] (one bit flipped on the way)
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad A2 00 4B 46 7F FF 0C 10 74
+[1wire] (one bit flipped on the way)
+# read(): fine
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command 44
+[1wire] reset (502 us)
+[1wire] ROM command CC
+[1wire] command BE
+[1wire] scratchpad A2 00 4B 46 7F FF 0C 10 74

@@ -1,0 +1,134 @@
+// robotics/sensors/ccs811 — ams CCS811 digital gas sensor (eCO2 and TVOC),
+// I2C address 0x5A (ADDR low) or 0x5B.
+//
+// The chip boots into a loader: `begin()` verifies the hardware id, checks
+// that a valid application is present and starts it, then selects the
+// measurement mode. Readings need a 20 minute warm-up and a 48 h burn-in to
+// be meaningful (datasheet).
+//
+//   import { CCS811 } from "robotics/sensors/ccs811"
+//   let s = new CCS811(bus)
+//   s.begin()?                              // drive mode 1: one sample per second
+//   s.setEnvironment(48.5, 23.5)?           // optional compensation (% RH, C)
+//   if s.dataReady()? { print(s.read()?) }  // { eco2, tvoc, status, errorId, current, voltage }
+
+import { I2CDevice } from "../core/bus.fg"
+import { bit, hex } from "../core/bits.fg"
+import { round } from "../math/util.fg"
+
+export const REG_STATUS = 0x00
+export const REG_MEAS_MODE = 0x01
+export const REG_ALG_RESULT = 0x02
+export const REG_RAW_DATA = 0x03
+export const REG_ENV_DATA = 0x05
+export const REG_BASELINE = 0x11
+export const REG_HW_ID = 0x20
+export const REG_HW_VERSION = 0x21
+export const REG_ERROR_ID = 0xE0
+export const REG_APP_START = 0xF4
+export const REG_SW_RESET = 0xFF
+
+export const MODE_IDLE = 0
+export const MODE_1S = 1
+export const MODE_10S = 2
+export const MODE_60S = 3
+export const MODE_250MS = 4
+
+const ERRORS = [
+    "WRITE_REG_INVALID", "READ_REG_INVALID", "MEASMODE_INVALID", "MAX_RESISTANCE", "HEATER_FAULT",
+    "HEATER_SUPPLY"
+]
+
+// Names of the bits set in the ERROR_ID register.
+export fn errorNames(errorId: int): list {
+    let out = []
+    for i in 0..6 {
+        if bit(errorId, i) { out.push(ERRORS[i]) }
+    }
+    return out
+}
+
+// The 4 bytes of ENV_DATA: humidity in 1/512 % RH, temperature in 1/512 C offset by 25 C.
+export fn encodeEnvironment(humidity, tempC): list {
+    const h = round(float(humidity) * 512.0)
+    const t = round((float(tempC) + 25.0) * 512.0)
+    return [h / 256, h % 256, t / 256, t % 256]
+}
+
+export struct CCS811 {
+    dev = nil
+    mode = 1
+
+    new(bus, addr: int = 0x5A) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    status() { return this.dev.readU8(REG_STATUS) }
+
+    begin(mode: int = 1) {
+        const id = this.dev.readU8(REG_HW_ID)?
+        if id != 0x81 { return nil, error("ccs811: unexpected hardware id 0x" + hex(id)) }
+        let st = this.status()?
+        if !bit(st, 4) { return nil, error("ccs811: no valid application firmware") }
+        if !bit(st, 7) {
+            this.dev.write([REG_APP_START])?
+            this.dev.delay(2)
+            st = this.status()?
+        }
+        if !bit(st, 7) { return nil, error("ccs811: application did not start") }
+        this.checkError(st)?
+        this.setMode(mode)?
+        return id, nil
+    }
+
+    // Turns a set ERROR bit of `status` into an error value.
+    checkError(status: int) {
+        if !bit(status, 0) { return nil }
+        const id = this.dev.readU8(REG_ERROR_ID)?
+        return nil, error("ccs811: " + errorNames(id).join(", "))
+    }
+
+    // Drive mode MODE_IDLE .. MODE_250MS; optional nINT on data ready / thresholds.
+    setMode(mode: int, interrupt: bool = false, threshold: bool = false) {
+        this.mode = mode
+        let v = mode * 16
+        if interrupt { v += 8 }
+        if threshold { v += 4 }
+        return this.dev.writeU8(REG_MEAS_MODE, v)
+    }
+
+    dataReady() {
+        const st = this.status()?
+        return bit(st, 3), nil
+    }
+
+    // { eco2 (ppm), tvoc (ppb), status, errorId, current (uA), voltage (V) }.
+    read() {
+        const d = this.dev.readReg(REG_ALG_RESULT, 8)?
+        this.checkError(d[4])?
+        return {
+            eco2: d[0] * 256 + d[1],
+            tvoc: d[2] * 256 + d[3],
+            status: d[4],
+            errorId: d[5],
+            current: d[6] / 4,
+            voltage: ((d[6] % 4) * 256 + d[7]) * 1.65 / 1023.0
+        }, nil
+    }
+
+    // Compensation with the ambient humidity (% RH) and temperature (C).
+    setEnvironment(humidity, tempC) {
+        return this.dev.writeReg(REG_ENV_DATA, encodeEnvironment(humidity, tempC))
+    }
+
+    // The baseline word: save it after a clean-air run, restore with `setBaseline`.
+    baseline() { return this.dev.readU16BE(REG_BASELINE) }
+    setBaseline(value: int) { return this.dev.writeU16BE(REG_BASELINE, value) }
+
+    // Software reset back to the boot loader (call `begin` again afterwards).
+    reset() {
+        this.dev.writeReg(REG_SW_RESET, [0x11, 0xE5, 0x72, 0x8A])?
+        this.dev.delay(2)
+        return nil
+    }
+}

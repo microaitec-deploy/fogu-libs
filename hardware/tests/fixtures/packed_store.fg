@@ -1,0 +1,41 @@
+// Run by tests/packed.test.fg: stores one value into a returned list.
+//   fogu packed_store.fg <result> <value>
+// Prints "before", then the list after the store; a store the list's type
+// refuses stops the program with a type error instead (there is no way to
+// catch one in the same program).
+import modbus from "../../modbus.fg"
+
+const srv = modbus.server("127.0.0.1:0")?
+const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+plc.writeRegisters(0, [1, 2])?
+plc.writeCoil(0, true)?
+const changes = srv.changes()
+const xs = match Fogu.args[0] {
+    "readHolding" => plc.readHolding(0, 2)?
+    "readInputs" => plc.readInputs(0, 2)?
+    "getHolding" => srv.getHolding(0, 2)
+    "getInputs" => srv.getInputs(0, 2)
+    "readCoils" => plc.readCoils(0, 2)?
+    "readDiscrete" => plc.readDiscrete(0, 2)?
+    "getCoils" => srv.getCoils(0, 2)
+    "getDiscrete" => srv.getDiscrete(0, 2)
+    "changesRegs" => changes[0].values
+    "changesCoils" => changes[1].values
+    "fromFloat" => modbus.fromFloat(1.0)
+    "fromFloatSwap" => modbus.fromFloat(1.0, { swap: true })
+    "fromInt32" => modbus.fromInt32(1)
+    _ => []
+}
+const v = match Fogu.args[1] {
+    "70000" => 70000
+    "-2" => -2
+    "1.5" => 1.5
+    "nil" => nil
+    "str" => "on"
+    "1" => 1
+    "65535" => 65535
+    _ => false
+}
+print("before")
+xs.push(v)
+print(xs)

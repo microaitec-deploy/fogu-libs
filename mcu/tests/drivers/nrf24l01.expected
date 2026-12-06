@@ -1,0 +1,292 @@
+# Written by hand from the nRF24L01+ product specification: the commands of
+# its table 20 (R_REGISTER = the register, W_REGISTER = 0x20 | register,
+# R_RX_PAYLOAD 0x61, W_TX_PAYLOAD 0xA0, FLUSH_TX 0xE1, FLUSH_RX 0xE2, NOP
+# 0xFF) and the register map of its table 28.
+in reset 0
+bad size false false
+begin true 8
+# CONFIG 0x0E = EN_CRC | CRCO | PWR_UP = 14; EN_AA 0x3F = 63; EN_RXADDR 3;
+# SETUP_AW 3 (5 bytes); SETUP_RETR 0x5F = 95; RF_CH 76; RF_SETUP 0x07 was
+# written and its obsolete bit 0 does not come back: 0x06 (1 Mbit/s, 0 dBm);
+# RX_PW_P0 and RX_PW_P1 8; FIFO_STATUS 0x11 = TX_EMPTY | RX_EMPTY = 17;
+# STATUS 0x0E = no flag, RX_P_NO 111 (nothing received) = 14
+registers 14 63 3 3 95 76 6 8 8 17 14
+addresses true true false false
+send true 0 0
+send true 0 3
+# failure 1 = FAIL_NO_ACK after 15 retransmissions; then STATUS 0x0E again
+# (MAX_RT cleared) and FIFO_STATUS 0x11 (the transmit queue emptied)
+send false 1 15 14 17
+send true 0 0
+# failure 3 = FAIL_LENGTH
+length false 3 false 3
+limits false false false false false
+channel true 90
+# RF_SETUP: 250 kbit/s = RF_DR_LOW (bit 5): 0x26 = 38; 2 Mbit/s = RF_DR_HIGH
+# (bit 3): 0x0E = 14; -18 dBm = RF_PWR 00: 0x08; -6 dBm = RF_PWR 10: 0x0C = 12
+rate true 38 true 14
+power true 8 true 12
+other channel false 1 15
+back true true true 6 true 0
+# STATUS 0x42 = RX_DR | pipe 1 << 1 = 66
+available true 66
+receive 8 1 8 false 0 14
+# FIFO_STATUS 0x12 = TX_EMPTY | RX_FULL = 18
+three 66 18 true
+# 0x11 0x22 0x33, in the order they came
+queue 17 34 51 0
+while listening false false false false false
+send true 0 0
+# 0x55 = 85
+after send 8 85
+stopped false
+# CONFIG 0x0C = 12 (PWR_UP 0); failure 2 = FAIL_NO_CHIP: no result within 100 ms
+power-down 12 false 2 17
+power-up true 0
+listen after power-down true 15
+absent false false false false 0 false 2
+stuck low false false false 2
+done
+# No chip on PC0, every byte reads 0xFF. begin(): CONFIG 0x0C (power-down,
+# 2-byte CRC), EN_AA 0x3F, EN_RXADDR 0x03, SETUP_AW 0x03, SETUP_RETR 0x5F,
+# RF_CH 76 = 0x4C, RF_SETUP 0x07, DYNPD 0, FEATURE 0, RX_PW_P0 and RX_PW_P1 8,
+# FLUSH_RX, FLUSH_TX, the three flags of STATUS cleared (0x70); CONFIG reads
+# back 0xFF, not 0x0C: false
+[spi] PC0: 20 0C -> FF FF
+[spi] PC0: 21 3F -> FF FF
+[spi] PC0: 22 03 -> FF FF
+[spi] PC0: 23 03 -> FF FF
+[spi] PC0: 24 5F -> FF FF
+[spi] PC0: 25 4C -> FF FF
+[spi] PC0: 26 07 -> FF FF
+[spi] PC0: 3C 00 -> FF FF
+[spi] PC0: 3D 00 -> FF FF
+[spi] PC0: 31 08 -> FF FF
+[spi] PC0: 32 08 -> FF FF
+[spi] PC0: E2 -> FF
+[spi] PC0: E1 -> FF
+[spi] PC0: 27 70 -> FF FF
+[spi] PC0: 00 FF -> FF FF
+# setTxAddress: TX_ADDR (0x10) written, read back wrong
+[spi] PC0: 30 31 4E 6F 64 65 -> FF FF FF FF FF FF
+[spi] PC0: 10 FF FF FF FF FF -> FF FF FF FF FF FF
+# channel; available() (FIFO_STATUS 0x17); receive() asks the same
+[spi] PC0: 25 4C -> FF FF
+[spi] PC0: 05 FF -> FF FF
+[spi] PC0: 17 FF -> FF FF
+[spi] PC0: 17 FF -> FF FF
+# send([1]): flags cleared, the padded packet, one status poll: 0xFF is not
+# a STATUS byte (bit 7), so it stops; flags cleared, FLUSH_TX
+[spi] PC0: 27 70 -> FF FF
+[spi] PC0: A0 01 00 00 00 00 00 00 00 -> FF FF FF FF FF FF FF FF FF
+[spi] PC0: FF -> FF
+[spi] PC0: 27 30 -> FF FF
+[spi] PC0: E1 -> FF
+# The simulated radio on PB2: every chip-select period (repeated status
+# polls with the same answer are left out) and what happened on the air.
+[nrf24] command 0 ms after power-on: the chip is still in reset (100 ms)
+# begin(), 100 ms later: the first byte back is STATUS (0x0E)
+[nrf24] 20 0C -> 0E 00
+[nrf24] 21 3F -> 0E 00
+[nrf24] 22 03 -> 0E 00
+[nrf24] 23 03 -> 0E 00
+[nrf24] 24 5F -> 0E 00
+[nrf24] 25 4C -> 0E 00
+[nrf24] 26 07 -> 0E 00
+[nrf24] 3C 00 -> 0E 00
+[nrf24] 3D 00 -> 0E 00
+[nrf24] 31 08 -> 0E 00
+[nrf24] 32 08 -> 0E 00
+[nrf24] E2 -> 0E
+[nrf24] E1 -> 0E
+[nrf24] 27 70 -> 0E 00
+[nrf24] 00 FF -> 0E 0C
+[nrf24] 04 FF -> 0E 5F
+[nrf24] 05 FF -> 0E 4C
+# power up: CONFIG 0x0E
+[nrf24] 20 0E -> 0E 00
+# the registers the test prints
+[nrf24] 00 FF -> 0E 0E
+[nrf24] 01 FF -> 0E 3F
+[nrf24] 02 FF -> 0E 03
+[nrf24] 03 FF -> 0E 03
+[nrf24] 04 FF -> 0E 5F
+[nrf24] 05 FF -> 0E 4C
+[nrf24] 06 FF -> 0E 06
+[nrf24] 11 FF -> 0E 08
+[nrf24] 12 FF -> 0E 08
+[nrf24] 17 FF -> 0E 11
+[nrf24] FF -> 0E
+# TX_ADDR (0x10) and RX_ADDR_P0 (0x0A), each written and read back; RX_ADDR_P1 (0x0B)
+[nrf24] 30 31 4E 6F 64 65 -> 0E 00 00 00 00 00
+[nrf24] 10 FF FF FF FF FF -> 0E 31 4E 6F 64 65
+[nrf24] 2A 31 4E 6F 64 65 -> 0E 00 00 00 00 00
+[nrf24] 0A FF FF FF FF FF -> 0E 31 4E 6F 64 65
+[nrf24] 2B 32 4E 6F 64 65 -> 0E 00 00 00 00 00
+[nrf24] 0B FF FF FF FF FF -> 0E 32 4E 6F 64 65
+# send([1, 2, 3]): flags cleared, the packet padded to 8 bytes, CE pulse,
+# STATUS polled until TX_DS (0x2E), OBSERVE_TX (0x08): 0 retransmissions,
+# TX_DS and MAX_RT cleared (0x30)
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 01 02 03 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 01 02 03 00 00 00 00 00 - acknowledged after 0 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 00
+[nrf24] 27 30 -> 2E 00
+# the second packet: three attempts lost, ARC_CNT 3
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 10 11 12 13 14 15 16 17 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 10 11 12 13 14 15 16 17 - acknowledged after 3 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 03
+[nrf24] 27 30 -> 2E 00
+# the third: MAX_RT (0x1E); OBSERVE_TX 0x1F = 1 packet lost, 15
+# retransmissions; the flag cleared, then FLUSH_TX; the test's STATUS and
+# FIFO_STATUS
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 AA BB 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: AA BB 00 00 00 00 00 00 - not acknowledged, 15 retransmissions
+[nrf24] FF -> 1E
+[nrf24] 08 FF -> 1E 1F
+[nrf24] 27 30 -> 1E 00
+[nrf24] E1 -> 0E
+[nrf24] FF -> 0E
+[nrf24] 17 FF -> 0E 11
+# the fourth is the new packet, not the one that failed; OBSERVE_TX 0x10
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 04 05 06 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 04 05 06 00 00 00 00 00 - acknowledged after 0 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 10
+[nrf24] 27 30 -> 2E 00
+# channel 90 = 0x5A, read back by the driver and by the test
+[nrf24] 25 5A -> 0E 00
+[nrf24] 05 FF -> 0E 5A
+[nrf24] 05 FF -> 0E 5A
+# RF_SETUP: 0x27 (250 kbit/s), 0x0F (2 Mbit/s), 0x09 (-18 dBm), 0x0D (-6 dBm)
+[nrf24] 26 27 -> 0E 00
+[nrf24] 06 FF -> 0E 26
+[nrf24] 06 FF -> 0E 26
+[nrf24] 26 0F -> 0E 00
+[nrf24] 06 FF -> 0E 0E
+[nrf24] 06 FF -> 0E 0E
+[nrf24] 26 09 -> 0E 00
+[nrf24] 06 FF -> 0E 08
+[nrf24] 06 FF -> 0E 08
+[nrf24] 26 0D -> 0E 00
+[nrf24] 06 FF -> 0E 0C
+[nrf24] 06 FF -> 0E 0C
+# on channel 90 at 2 Mbit/s nobody acknowledges (the write to RF_CH had reset the lost-packet count: 0x1F again)
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 01 00 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 90 at 2000 kbit/s: 01 00 00 00 00 00 00 00 - not acknowledged, 15 retransmissions
+[nrf24] FF -> 1E
+[nrf24] 08 FF -> 1E 1F
+[nrf24] 27 30 -> 1E 00
+[nrf24] E1 -> 0E
+# back: channel 76, 1 Mbit/s (0x05), 0 dBm (0x07)
+[nrf24] 25 4C -> 0E 00
+[nrf24] 05 FF -> 0E 4C
+[nrf24] 26 05 -> 0E 00
+[nrf24] 06 FF -> 0E 04
+[nrf24] 26 07 -> 0E 00
+[nrf24] 06 FF -> 0E 06
+[nrf24] 06 FF -> 0E 06
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 02 00 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 02 00 00 00 00 00 00 00 - acknowledged after 0 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 00
+[nrf24] 27 30 -> 2E 00
+[nrf24] packet to 324E6F6465: 09 09 09 09 09 09 09 09 - lost, the chip is not receiving
+# listen(): only pipe 1 enabled (EN_RXADDR 0x02), CONFIG 0x0F (PRIM_RX), flags cleared, CE high
+[nrf24] 22 02 -> 0E 00
+[nrf24] 20 0F -> 0E 00
+[nrf24] 27 70 -> 0E 00
+[nrf24] packet to 324E6F6465: 01 02 03 04 05 06 07 08 - received on pipe 1
+[nrf24] packet to 334E6F6465: 01 02 03 04 05 06 07 08 - lost, no enabled pipe has that address
+[nrf24] packet to 324E6F6465: 01 02 03 04 - lost, pipe 1 takes 8 bytes
+[nrf24] packet to 314E6F6465: 01 02 03 04 05 06 07 08 - lost, no enabled pipe has that address
+[nrf24] packet to 324E6F6465: 01 02 03 04 05 06 07 08 - lost, another channel or data rate
+# available(): FIFO_STATUS 0x10; STATUS 0x42
+[nrf24] 17 FF -> 42 10
+[nrf24] FF -> 42
+# receive(): FIFO_STATUS, R_RX_PAYLOAD, RX_DR cleared (0x40); then empty
+[nrf24] 17 FF -> 42 10
+[nrf24] 61 FF FF FF FF FF FF FF FF -> 42 01 02 03 04 05 06 07 08
+[nrf24] 27 40 -> 4E 00
+[nrf24] 17 FF -> 0E 11
+[nrf24] 17 FF -> 0E 11
+[nrf24] FF -> 0E
+[nrf24] packet to 324E6F6465: 11 11 11 11 11 11 11 11 - received on pipe 1
+[nrf24] packet to 324E6F6465: 22 22 22 22 22 22 22 22 - received on pipe 1
+[nrf24] packet to 324E6F6465: 33 33 33 33 33 33 33 33 - received on pipe 1
+[nrf24] packet to 324E6F6465: 44 44 44 44 44 44 44 44 - lost, the RX FIFO is full
+[nrf24] FF -> 42
+[nrf24] 17 FF -> 42 12
+[nrf24] 17 FF -> 42 12
+# three packets out, the oldest first; RX_DR is cleared after the first
+[nrf24] 17 FF -> 42 12
+[nrf24] 61 FF FF FF FF FF FF FF FF -> 42 11 11 11 11 11 11 11 11
+[nrf24] 27 40 -> 42 00
+[nrf24] 17 FF -> 02 10
+[nrf24] 61 FF FF FF FF FF FF FF FF -> 02 22 22 22 22 22 22 22 22
+[nrf24] 27 40 -> 02 00
+[nrf24] 17 FF -> 02 10
+[nrf24] 61 FF FF FF FF FF FF FF FF -> 02 33 33 33 33 33 33 33 33
+[nrf24] 27 40 -> 0E 00
+[nrf24] 17 FF -> 0E 11
+# send() while listening: CE low, CONFIG 0x0E, both pipes; the packet; listen() again
+[nrf24] 20 0E -> 0E 00
+[nrf24] 22 03 -> 0E 00
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 07 00 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 07 00 00 00 00 00 00 00 - acknowledged after 0 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 00
+[nrf24] 27 30 -> 2E 00
+[nrf24] 22 02 -> 0E 00
+[nrf24] 20 0F -> 0E 00
+[nrf24] 27 70 -> 0E 00
+[nrf24] packet to 324E6F6465: 55 55 55 55 55 55 55 55 - received on pipe 1
+[nrf24] 17 FF -> 42 10
+[nrf24] 61 FF FF FF FF FF FF FF FF -> 42 55 55 55 55 55 55 55 55
+[nrf24] 27 40 -> 4E 00
+# stopListening()
+[nrf24] 20 0E -> 0E 00
+[nrf24] 22 03 -> 0E 00
+[nrf24] packet to 324E6F6465: 66 66 66 66 66 66 66 66 - lost, the chip is not receiving
+[nrf24] 17 FF -> 0E 11
+# powerDown(): CONFIG 0x0C; a send(): STATUS never changes, then the flags and FLUSH_TX
+[nrf24] 20 0C -> 0E 00
+[nrf24] 00 FF -> 0E 0C
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 01 00 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] 27 30 -> 0E 00
+[nrf24] E1 -> 0E
+[nrf24] 17 FF -> 0E 11
+# powerUp(), and a packet goes out again
+[nrf24] 20 0E -> 0E 00
+[nrf24] 27 70 -> 0E 00
+[nrf24] A0 08 00 00 00 00 00 00 00 -> 0E 00 00 00 00 00 00 00 00
+[nrf24] FF -> 0E
+[nrf24] sent to 31 4E 6F 64 65 on channel 76 at 1000 kbit/s: 08 00 00 00 00 00 00 00 - acknowledged after 0 retransmissions
+[nrf24] FF -> 2E
+[nrf24] 08 FF -> 2E 00
+[nrf24] 27 30 -> 2E 00
+# powerDown(), then listen(): CONFIG 0x0F after the 5 ms wake-up, then stopListening()
+[nrf24] 20 0C -> 0E 00
+[nrf24] 22 02 -> 0E 00
+[nrf24] 20 0F -> 0E 00
+[nrf24] 27 70 -> 0E 00
+[nrf24] 00 FF -> 0E 0F
+[nrf24] 20 0E -> 0E 00
+[nrf24] 22 03 -> 0E 00

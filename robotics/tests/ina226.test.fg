@@ -1,0 +1,70 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { Reg16Device } from "./_reg16.fg"
+import { INA226 } from "../sensors/ina226.fg"
+
+fn chip(bus) {
+    const c = bus.attach(0x40, new Reg16Device())
+    c.set(0xFE, 0x5449)
+    c.set(0xFF, 0x2260)
+    return c
+}
+
+test("begin and configuration word", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let ina = new INA226(bus)
+    expect(ina.begin()?).toBe(0x5449)
+    expect(c.writes).toEqual([[0x00, 0x8000]])
+    expect(ina.configure()?).toBe(0x4127)                    // the reset value
+    expect(ina.configure(16, 1100, 8244, 7)?).toBe(0x453F)
+    expect(ina.configure(1024, 140, 140, 3)?).toBe(0x4E03)
+    const [_, e1] = ina.configure(3)
+    const [_2, e2] = ina.configure(1, 1000)
+    expect(e1).toBeError()
+    expect(e2).toBeError()
+    c.set(0xFE, 0x1234)
+    const [_3, e3] = ina.begin()
+    expect(e3.message).toBe("ina226: unexpected manufacturer id 0x1234")
+    return nil
+})
+
+test("calibration register maths", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let ina = new INA226(bus)
+    // 2 mohm, 20 A: LSB = 20 / 32768, Cal = trunc(0.00512 / (LSB * 0.002)) = 4194
+    expect(ina.calibrate(0.002, 20.0)?).toBe(4194)
+    expect(c.get(0x05)).toBe(4194)
+    expect(ina.currentLsb).toBeCloseTo(0.0006103958035288508, 1.0e-12)
+    expect(ina.calibrateLsb(0.002, 0.001)?).toBe(2560)
+    expect(ina.currentLsb).toBeCloseTo(0.001, 1.0e-12)
+    return nil
+})
+
+test("voltage, current, power, flags", (): error => {
+    let bus = new MockI2C()
+    const c = chip(bus)
+    let ina = new INA226(bus)
+    ina.calibrateLsb(0.002, 0.001)?
+    c.set(0x01, 4000)            // 4000 * 2.5 uV = 10 mV
+    c.set(0x02, 9600)            // 9600 * 1.25 mV = 12 V
+    c.set(0x04, 5000)            // 5 A
+    c.set(0x03, 2400)            // 2400 * 25 mW = 60 W
+    const m = ina.read()?
+    expect(m.busV).toBeCloseTo(12.0, 1.0e-9)
+    expect(m.shuntV).toBeCloseTo(0.01, 1.0e-9)
+    expect(m.current).toBeCloseTo(5.0, 1.0e-9)
+    expect(m.power).toBeCloseTo(60.0, 1.0e-9)
+    c.set(0x04, -5000)
+    c.set(0x01, -4000)
+    expect(ina.current()?).toBeCloseTo(-5.0, 1.0e-9)
+    expect(ina.shuntVoltage()?).toBeCloseTo(-0.01, 1.0e-9)
+    expect(ina.conversionReady()?).toBe(false)
+    c.set(0x06, 0x0008)
+    expect(ina.conversionReady()?).toBe(true)
+    ina.alertBusOver(14.0)?
+    expect(c.get(0x07)).toBe(11200)
+    expect(c.get(0x06)).toBe(0x2000)
+    return nil
+})

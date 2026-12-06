@@ -1,0 +1,46 @@
+// hardware/usb — raw USB access with nusb (pure Rust, no libusb): list
+// devices, control, bulk and interrupt transfers. The replacement for `fogu:usb`.
+//
+//   import usb from "hardware/usb"
+//   for d in usb.list()? { print(d.id, d.product) }
+//   const dev = usb.open({ vid: 0x2341, pid: 0x0043 })?
+//   print(dev.endpoints())
+//   const itf = dev.claim(0)?
+//   itf.bulkOut(0x02, [1, 2, 3])?
+//   print(itf.bulkIn(0x81, 64, 1s)?)
+//
+// Linux needs permission on the device (a udev rule); Windows needs the WinUSB
+// driver. Transfers run on a native worker thread, wait cooperatively and
+// return an error value on timeout (default 1s).
+
+import native from "./_native.fg"
+import { invoke, setCooperative as setCoop, cooperative as isCoop } from "./_objects.fg"
+
+// list() → [{ vid, pid, id, bus, address, manufacturer, product, serial, class, speed, interfaces }] · error
+export fn list(...xs) { return invoke("usb.list", xs, false) }
+// open({ vid, pid, serial }) · open(vid, pid) → UsbDevice · error
+export fn open(...xs) { return invoke("usb.open", xs, true) }
+
+// ---------- native library and handles ----------
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (ports, clients, servers, devices, adapters) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — closes and releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }
+// cooperative(on?) → bool — with an argument, turns cooperative waiting of
+// blocking operations on (default) or off for the whole library; returns the setting.
+export fn cooperative(...xs) {
+    if len(xs) > 0 {
+        setCoop(xs[0])
+    }
+    return isCoop()
+}
+// nativeVersion() → the version of the native library.
+export fn nativeVersion() { return invoke("handle.version", [], false) }

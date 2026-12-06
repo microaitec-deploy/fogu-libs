@@ -1,0 +1,110 @@
+// 17. A touch UI on the ESP32-2432S028 ("Cheap Yellow Display"): the widgets of
+// mcu.ui on four screens chosen by tabs at the top. Every event is also printed.
+//
+//   Controls: buttons (blue LED, a counter, reset), a switch (green LED), a
+//             slider (red LED brightness, PWM), a progress bar, a +/- stepper
+//   Inputs:   a text field and a number field (on-screen keyboard / keypad),
+//             a checkbox, a radio group, a button that opens a dialog
+//   Lists:    a dropdown (select) and a scrolling list
+//   Paint:    draw with a finger
+//
+//   fogu mcu run examples/17-cyd-display-touch.fg --board esp32-2432s028 --port COM4
+
+import mcu from "mcu"
+
+const d = mcu.display()                 // 320 x 240, landscape
+const t = mcu.touch()                   // calibrated for the CYD
+const red = mcu.pwm(mcu.pin("GPIO4"))   // the RGB LED is active low
+const green = mcu.pin("GPIO16").output()
+const blue = mcu.pin("GPIO17").output()
+green.high()
+blue.high()
+red.duty(100)
+
+let count = 0
+let blueOn = false
+
+const tabs = mcu.ui.tabs({ items: "Controls|Inputs|Lists|Paint", onChange: (n) => { print("screen", n) } })
+const status = mcu.ui.label({ x: 6, y: 216, w: 308, text: "touch something", size: 1, screen: 0 })
+
+fn say(s: str) {
+    status.setText(s)
+    print(s)
+}
+
+// ---- screen 0: controls --------------------------------------------------------
+const row = mcu.ui.panel({ x: 4, y: 36, w: 312, h: 52, dir: "row", screen: 0 })
+mcu.ui.button({ in: row, text: "Blue LED", onClick: () => {
+    blueOn = !blueOn
+    blue.write(!blueOn)
+    say(`blue LED ${blueOn}`)
+} })
+const counter = mcu.ui.button({ in: row, text: "Count 0" })
+counter.onClick(() => {
+    count += 1
+    counter.setText("Count ", count)
+    say(`count ${count}`)
+})
+mcu.ui.button({ in: row, text: "Reset", color: mcu.rgb(160, 40, 40), onClick: () => {
+    count = 0
+    counter.setText("Count 0")
+    say("reset")
+} })
+mcu.ui.toggle({ x: 8, y: 98, text: "Green LED", screen: 0, onChange: (on: bool) => {
+    green.write(!on)
+    say(`green LED ${on}`)
+} })
+const bar = mcu.ui.progress({ x: 170, y: 104, w: 140, value: 0, screen: 0 })
+mcu.ui.slider({ x: 8, y: 136, w: 200, min: 0, max: 100, value: 0, screen: 0, onChange: (v) => {
+    red.duty(100 - v)
+    bar.setValue(v)
+    status.setText(`red ${v} %`)
+} })
+mcu.ui.stepper({ x: 216, y: 132, w: 98, min: 0, max: 10, value: 5, screen: 0, onChange: (v) => { say(`stepper ${v}`) } })
+mcu.ui.label({ x: 8, y: 180, text: "slider: red LED  -  stepper: 0..10", size: 1, color: 0, screen: 0 })
+
+// ---- screen 1: inputs ----------------------------------------------------------
+mcu.ui.label({ x: 6, y: 42, text: "Name", screen: 1 })
+const name = mcu.ui.input({ x: 70, y: 36, w: 240, text: "Fogu", screen: 1, onSubmit: (s) => { say(`name: ${s}`) } })
+mcu.ui.label({ x: 6, y: 86, text: "Age", screen: 1 })
+const age = mcu.ui.input({ x: 70, y: 80, w: 100, text: "7", numeric: true, screen: 1 })
+// value() is the last text that was a whole number (int(s) would stop the program on "7.5")
+age.onSubmit((s) => { say(`age: ${age.value() + 1} next year`) })
+mcu.ui.checkbox({ x: 186, y: 84, text: "Agree", screen: 1, onChange: (on: bool) => { say(`agree ${on}`) } })
+const sizes = mcu.ui.panel({ x: 4, y: 120, w: 312, h: 40, dir: "row", screen: 1 })
+mcu.ui.radio({ in: sizes, text: "Small", group: 1, checked: true, onChange: (on: bool) => { if on { say("size small") } } })
+mcu.ui.radio({ in: sizes, text: "Medium", group: 1, onChange: (on: bool) => { if on { say("size medium") } } })
+mcu.ui.radio({ in: sizes, text: "Large", group: 1, onChange: (on: bool) => { if on { say("size large") } } })
+const dlg = mcu.ui.dialog({ text: "Say hello?", ok: "Yes", cancel: "No", onClose: (ok: bool) => {
+    if ok { say(`hello, ${name.text()}!`) } else { say("no hello") }
+} })
+mcu.ui.button({ x: 8, y: 168, text: "Open dialog", screen: 1, onClick: () => { dlg.open() } })
+
+// ---- screen 2: lists -----------------------------------------------------------
+mcu.ui.label({ x: 6, y: 42, text: "Color", screen: 2 })
+mcu.ui.select({ x: 80, y: 36, w: 150, items: "Red|Green|Blue|Yellow|Cyan|Magenta|White", screen: 2, onChange: (k) => {
+    say(`color #${k}`)
+} })
+const fruits = mcu.ui.list({ x: 8, y: 76, w: 220, rows: 4, screen: 2,
+    items: "Apple|Banana|Cherry|Date|Elderberry|Fig|Grape|Kiwi|Lemon|Mango|Orange|Pear" })
+fruits.onChange(() => { say(`picked ${fruits.text()}`) })
+
+// ---- screen 3: paint ------------------------------------------------------------
+let pen = mcu.rgb(255, 255, 0)
+mcu.ui.button({ x: 230, y: 36, text: "Clear", screen: 3, onClick: () => { mcu.ui.show(3) } })
+mcu.ui.select({ x: 8, y: 36, w: 140, items: "Yellow|Red|Green|White", screen: 3, onChange: (k) => {
+    if k == 0 { pen = mcu.rgb(255, 255, 0) }
+    else if k == 1 { pen = mcu.rgb(255, 0, 0) }
+    else if k == 2 { pen = mcu.rgb(0, 255, 0) }
+    else { pen = mcu.rgb(255, 255, 255) }
+} })
+
+mcu.ui.show(0)
+print("ui ready")
+
+loop {
+    if mcu.ui.screen() == 3 && t.touched() && t.y() > 80 {
+        d.fillCircle(t.x(), t.y(), 3, pen)
+    }
+    mcu.delay(20ms)
+}

@@ -1,0 +1,52 @@
+import { test, expect } from "fogu:test"
+import {
+    HCSR04, speedOfSound, speedOfSoundExact, distanceCm, distanceMm, distanceInch, echoUs
+} from "../sensors/hcsr04.fg"
+
+test("speed of sound and distance", () => {
+    expect(speedOfSound(20)).toBeCloseTo(343.42, 1.0e-9)
+    expect(speedOfSound(0)).toBeCloseTo(331.3, 1.0e-9)
+    expect(speedOfSoundExact(25)).toBeCloseTo(346.1292013525034, 1.0e-9)
+    expect(distanceCm(1000, 20)).toBeCloseTo(17.171, 1.0e-9)
+    expect(distanceCm(5830, 0)).toBeCloseTo(96.57395, 1.0e-9)
+    expect(distanceMm(1000)).toBeCloseTo(171.71, 1.0e-9)
+    expect(distanceInch(1000)).toBeCloseTo(17.171 / 2.54, 1.0e-9)
+    expect(echoUs(17.171, 20)).toBeCloseTo(1000.0, 1.0e-9)
+})
+
+test("single ping, range checks", (): error => {
+    let us = 1000
+    let sonar = new HCSR04(() => us)
+    expect(sonar.read()?).toBeCloseTo(17.171, 1.0e-9)
+    sonar.temperature = 0.0
+    expect(sonar.read()?).toBeCloseTo(16.565, 1.0e-9)
+    us = 0
+    const [_, e1] = sonar.read()
+    expect(e1.message).toBe("hcsr04: no echo (timeout)")
+    us = 30000                                    // about 5 m
+    const [_2, e2] = sonar.read()
+    expect(e2.message).toBe("hcsr04: out of range")
+    us = 50                                       // under 1 cm
+    const [_3, e3] = sonar.read()
+    expect(e3.message).toBe("hcsr04: out of range")
+    return nil
+})
+
+test("median of several pings rejects outliers and timeouts", (): error => {
+    let echoes = [1000, 0, 5000, 1010, 990, 1005, 0, 0, 0]
+    let sonar = new HCSR04(() => echoes.shift())
+    // valid: 1000, 5000, 1010, 990 -> median of 4 = (1000 + 1010) / 2
+    expect(sonar.readMedian(5)?).toBeCloseTo(distanceCm(1005, 20), 1.0e-9)
+    expect(sonar.readMedian(1)?).toBeCloseTo(distanceCm(1005, 20), 1.0e-9)
+    const [_, err] = sonar.readMedian(3)
+    expect(err.message).toBe("hcsr04: no valid echo in 3 pings")
+    return nil
+})
+
+test("pulseIn may return an error value", () => {
+    let sonar = new HCSR04(() => {
+        return nil, error("bridge offline")
+    })
+    const [_, err] = sonar.read()
+    expect(err.message).toBe("bridge offline")
+})

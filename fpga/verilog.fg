@@ -1,0 +1,354 @@
+// fpga/verilog — turns a Module (hdl.fg) into synthesizable Verilog-2001.
+//
+//   import { emit } from "fpga/verilog"
+//   const [text, err] = emit(top)
+//
+// The text holds the top module and every module below it, children first.
+// The same design always gives the same text: nothing depends on time, on
+// map order or on the machine.
+//
+// How expressions are written so that Verilog's width and sign rules cannot
+// change their meaning:
+//   - every constant is sized (8'd5);
+//   - operators are fully parenthesized;
+//   - the library only allows operands and assignments of equal width, so
+//     no operand is ever widened by its context;
+//   - a slice or sign extension of something that is not a plain signal, an
+//     arithmetic shift and a memory read inside `always @*` go through a
+//     generated wire (_e0, _e1, ...).
+
+import types from "fogu:types"
+import { modulesOf, targetsOf, isPort, lit } from "./hdl.fg"
+
+// "wire [7:0] name" or "wire name".
+fn decl(kind, width, name) {
+    if width == 1 && (kind == "parameter" || kind == "localparam") { return `${kind} [0:0] ${name}` }
+    if width == 1 { return `${kind} ${name}` }
+    return `${kind} [${width - 1}:0] ${name}`
+}
+
+fn constText(width, value) {
+    if width == 1 { return `1'b${value}` }
+    return `${width}'d${value}`
+}
+
+// Removes the parentheses around a whole expression.
+fn bare(text) {
+    if !text.starts_with("(") || !text.ends_with(")") { return text }
+    let depth = 0
+    const chars = text.chars()
+    for i, c in chars {
+        if c == "(" { depth += 1 }
+        if c == ")" {
+            depth -= 1
+            if depth == 0 && i < len(chars) - 1 { return text }
+        }
+    }
+    return text.slice(1, len(text) - 1)
+}
+
+// ctx: { hoists: [[name, width, text]], byText: { text: name }, inComb: bool }
+fn hoist(ctx, width, text) {
+    const known = ctx.byText[text]
+    if known != nil { return known }
+    const name = `_e${len(ctx.hoists)}`
+    ctx.hoists.push([name, width, text])
+    ctx.byText[text] = name
+    return name
+}
+
+// A name that can be indexed with [hi:lo].
+fn indexable(e, ctx) {
+    if e.kind == "sig" { return e.name }
+    const text = bare(ex(e, ctx))
+    if ctx.hoists.any((h) => h[0] == text) { return text }
+    return hoist(ctx, e.width, text)
+}
+
+fn ex(e, ctx) {
+    const k = e.kind
+    if k == "const" { return constText(e.width, e.value) }
+    if k == "sig" || k == "param" { return e.name }
+    if k == "bin" { return `(${ex(e.args[0], ctx)} ${e.op} ${ex(e.args[1], ctx)})` }
+    if k == "cmp" {
+        if e.op.starts_with("s") {
+            return `($signed(${bare(ex(e.args[0], ctx))}) ${e.op.slice(1)} $signed(${bare(ex(e.args[1], ctx))}))`
+        }
+        return `(${ex(e.args[0], ctx)} ${e.op} ${ex(e.args[1], ctx)})`
+    }
+    if k == "shift" {
+        const n = e.args[1]
+        const amount = match n.kind == "const" { true => str(n.value), false => ex(n, ctx) }
+        if e.op == ">>>" {
+            return hoist(ctx, e.width, `$signed(${bare(ex(e.args[0], ctx))}) >>> ${amount}`)
+        }
+        return `(${ex(e.args[0], ctx)} ${e.op} ${amount})`
+    }
+    if k == "un" { return `(${e.op}${ex(e.args[0], ctx)})` }
+    if k == "slice" {
+        const base = indexable(e.args[0], ctx)
+        if e.width == 1 { return `${base}[${e.value}]` }
+        return `${base}[${e.value + e.width - 1}:${e.value}]`
+    }
+    if k == "ext" {
+        const a = e.args[0]
+        const extra = e.width - a.width
+        if e.op == "zext" { return `{${extra}'d0, ${bare(ex(a, ctx))}}` }
+        if a.width == 1 { return `{${e.width}{${bare(ex(a, ctx))}}}` }
+        const base = indexable(a, ctx)
+        return `{{${extra}{${base}[${a.width - 1}]}}, ${base}}`
+    }
+    if k == "mux" {
+        return `(${ex(e.args[0], ctx)} ? ${ex(e.args[1], ctx)} : ${ex(e.args[2], ctx)})`
+    }
+    if k == "cat" { return "{" + e.args.map((a) => bare(ex(a, ctx))).join(", ") + "}" }
+    if k == "rep" { return `{${e.value}{${bare(ex(e.args[0], ctx))}}}` }
+    if k == "memread" {
+        const text = `${e.mem.name}[${bare(ex(e.args[0], ctx))}]`
+        if ctx.inComb { return hoist(ctx, e.width, text) }
+        return text
+    }
+    return "/* invalid */"
+}
+
+fn stmts(list, ctx, indent, assignOp, out) {
+    for s in list {
+        if s.k == "set" {
+            out.push(`${indent}${s.target.name} ${assignOp} ${bare(ex(s.expr, ctx))};`)
+        } else if s.k == "write" {
+            out.push(`${indent}${s.mem.name}[${bare(ex(s.addr, ctx))}] <= ${bare(ex(s.data, ctx))};`)
+        } else if s.k == "if" {
+            for i, br in s.branches {
+                const head = match i == 0 { true => `${indent}if`, false => `${indent}end else if` }
+                out.push(`${head} (${bare(ex(br[0], ctx))}) begin`)
+                stmts(br[1], ctx, indent + "    ", assignOp, out)
+            }
+            if s.other != nil && len(s.other) > 0 {
+                out.push(`${indent}end else begin`)
+                stmts(s.other, ctx, indent + "    ", assignOp, out)
+            }
+            out.push(`${indent}end`)
+        } else if s.k == "case" {
+            out.push(`${indent}case (${bare(ex(s.expr, ctx))})`)
+            for item in s.items {
+                out.push(`${indent}    ${item[0].map((v) => ex(v, ctx)).join(", ")}: begin`)
+                stmts(item[1], ctx, indent + "        ", assignOp, out)
+                out.push(`${indent}    end`)
+            }
+            if s.other != nil && len(s.other) > 0 {
+                out.push(`${indent}    default: begin`)
+                stmts(s.other, ctx, indent + "        ", assignOp, out)
+                out.push(`${indent}    end`)
+            } else {
+                out.push(`${indent}    default: ;`)
+            }
+            out.push(`${indent}endcase`)
+        }
+    }
+}
+
+fn paramValue(v) {
+    if typeof(v) == "str" { return `"${v}"` }
+    if types.of(v) == "Expr" { return constText(v.width, v.value) }
+    return str(v)
+}
+
+fn emitModule(m) {
+    let ctx = { hoists: [], byText: {}, inComb: false }
+    let body = []
+
+    // Signals written by a combinational process are declared `reg`.
+    let combTargets = []
+    for p in m.procs {
+        if p.kind == "comb" {
+            for name in targetsOf(p.body) { combTargets.push(name) }
+        }
+    }
+    const isReg = (s) => s.role == "reg" || s.role == "outreg" || combTargets.contains(s.name)
+
+    for a in m.assigns {
+        body.push(`    assign ${a.target.name} = ${bare(ex(a.expr, ctx))};`)
+    }
+    for t in m.tristates {
+        const z = match t.pad.width == 1 { true => "1'bz", false => `{${t.pad.width}{1'bz}}` }
+        body.push(`    assign ${t.pad.name} = ${ex(t.oe, ctx)} ? ${ex(t.out, ctx)} : ${z};`)
+    }
+    if len(body) > 0 { body.push("") }
+
+    for p in m.procs {
+        if p.kind == "comb" {
+            ctx.inComb = true
+            body.push("    always @* begin")
+            stmts(p.body, ctx, "        ", "=", body)
+            body.push("    end")
+            ctx.inComb = false
+        } else {
+            let sens = `${p.edge}edge ${p.clk.name}`
+            if p.rst != nil && p.async {
+                sens += match p.rstActive == 1 { true => ` or posedge ${p.rst.name}`, false => ` or negedge ${p.rst.name}` }
+            }
+            body.push(`    always @(${sens}) begin`)
+            if p.rst != nil {
+                const cond = match p.rstActive == 1 { true => p.rst.name, false => `!${p.rst.name}` }
+                body.push(`        if (${cond}) begin`)
+                const targets = targetsOf(p.body)
+                for s in m.signals {
+                    if targets.contains(s.name) {
+                        body.push(`            ${s.name} <= ${constText(s.width, s.init)};`)
+                    }
+                }
+                body.push("        end else begin")
+                stmts(p.body, ctx, "            ", "<=", body)
+                body.push("        end")
+            } else {
+                stmts(p.body, ctx, "        ", "<=", body)
+            }
+            body.push("    end")
+        }
+        body.push("")
+    }
+
+    for inst in m.instances {
+        const child = inst.module
+        let head = `    ${child.name} `
+        let overrides = []
+        if child.blackbox {
+            for name, value in inst.params { overrides.push(`        .${name}(${paramValue(value)})`) }
+        } else {
+            for p in child.params {
+                if p.role == "parameter" && inst.params[p.name] != nil {
+                    overrides.push(`        .${p.name}(${constText(p.width, inst.params[p.name] & ((1 << p.width) - 1))})`)
+                }
+            }
+        }
+        if len(overrides) > 0 {
+            body.push(`${head}#(`)
+            body.push(overrides.join(",\n"))
+            head = "    ) "
+        }
+        body.push(`${head}${inst.name} (`)
+        let conns = []
+        for port in child.ports() {
+            const value = inst.conns[port.name]
+            if value == nil {
+                conns.push(`        .${port.name}()`)
+            } else if port.role == "input" {
+                const e = match types.of(value) == "Expr" { true => value, false => lit(value, port.width) }
+                conns.push(`        .${port.name}(${bare(ex(e, ctx))})`)
+            } else {
+                conns.push(`        .${port.name}(${value.name})`)
+            }
+        }
+        body.push(conns.join(",\n"))
+        body.push("    );")
+        body.push("")
+    }
+
+    // Header.
+    let out = []
+    const generics = m.params.filter((p) => p.role == "parameter")
+    if len(generics) > 0 {
+        out.push(`module ${m.name} #(`)
+        out.push(generics.map((p) => `    ${decl("parameter", p.width, p.name)} = ${constText(p.width, p.value)}`).join(",\n"))
+        out.push(") (")
+    } else {
+        out.push(`module ${m.name} (`)
+    }
+    let ports = []
+    for s in m.ports() {
+        const dir = match s.role {
+            "input" => "input wire"
+            "inout" => "inout wire"
+            _ => match isReg(s) { true => "output reg", false => "output wire" }
+        }
+        ports.push(`    ${decl(dir, s.width, s.name)}`)
+    }
+    out.push(ports.join(",\n"))
+    out.push(");")
+
+    // Declarations.
+    let decls = []
+    for p in m.params {
+        if p.role == "localparam" {
+            decls.push(`    ${decl("localparam", p.width, p.name)} = ${constText(p.width, p.value)};`)
+        }
+    }
+    if len(decls) > 0 { decls.push("") }
+    let any = false
+    for s in m.signals {
+        if isPort(s) { continue }
+        const kind = match isReg(s) { true => "reg", false => "wire" }
+        decls.push(`    ${decl(kind, s.width, s.name)};`)
+        any = true
+    }
+    for mem in m.memories {
+        decls.push(`    ${decl("reg", mem.width, mem.name)} [0:${mem.depth - 1}];`)
+        any = true
+    }
+    if len(m.memories) > 0 { decls.push("    integer _i;") }
+    for h in ctx.hoists {
+        decls.push(`    ${decl("wire", h[1], h[0])};`)
+        any = true
+    }
+    if any { decls.push("") }
+
+    // Power-on values.
+    let inits = []
+    for s in m.signals {
+        if s.role == "reg" || s.role == "outreg" { inits.push(`        ${s.name} = ${constText(s.width, s.init)};`) }
+    }
+    for mem in m.memories {
+        inits.push(`        for (_i = 0; _i < ${mem.depth}; _i = _i + 1) ${mem.name}[_i] = ${constText(mem.width, 0)};`)
+        for i, v in mem.init {
+            if v != 0 { inits.push(`        ${mem.name}[${i}] = ${constText(mem.width, v)};`) }
+        }
+    }
+    if len(inits) > 0 {
+        decls.push("    initial begin")
+        for line in inits { decls.push(line) }
+        decls.push("    end")
+        decls.push("")
+    }
+    for h in ctx.hoists {
+        decls.push(`    assign ${h[0]} = ${h[2]};`)
+    }
+    if len(ctx.hoists) > 0 { decls.push("") }
+
+    for line in decls { out.push(line) }
+    while len(body) > 0 && body[len(body) - 1] == "" { body.pop() }
+    for line in body { out.push(line) }
+    while out[len(out) - 1] == "" { out.pop() }
+    out.push("endmodule")
+    return out.join("\n")
+}
+
+// The Verilog text of `top` and of the modules below it (blackboxes are
+// only instantiated, never defined). An unsound design gives an error value.
+export fn emit(top) {
+    if types.of(top) != "Module" { return nil, error("fpga: emit expects a Module") }
+    const err = top.check()
+    if err != nil { return nil, err }
+    const [mods, err2] = modulesOf(top)
+    if err2 != nil { return nil, err2 }
+    let parts = [
+        "// Generated by the Fogu fpga library. Do not edit: change the Fogu source.",
+        "`default_nettype none",
+        "",
+    ]
+    for m in mods {
+        if m.blackbox { continue }
+        parts.push(emitModule(m))
+        parts.push("")
+    }
+    parts.push("`default_nettype wire")
+    return parts.join("\n") + "\n", nil
+}
+
+// Writes the Verilog of `top` to `path`. Returns the text.
+export fn write(top, path) {
+    const [text, err] = emit(top)
+    if err != nil { return nil, err }
+    const werr = Fogu.file(path).write(text)
+    if typeof(werr) == "error" { return nil, werr }
+    return text, nil
+}

@@ -1,0 +1,28 @@
+[package]
+name = "fogu_anydoc"
+version = "0.1.0"
+edition = "2024"
+description = "Native core of the Fogu `anydoc` library (documents to GitHub-Flavored Markdown with the anydoc crate) behind a small JSON C ABI for fogu:ffi"
+authors = ["Edmilson Soares"]
+license = "MIT"
+publish = false
+
+# standalone crate: not part of any parent workspace
+[workspace]
+
+[lib]
+name = "fogu_anydoc"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# pinned: the Markdown output is part of this library's tests
+anydoc = "=0.2.4"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+# panics must unwind: a panic inside a conversion is caught and returned as an error
+panic = "unwind"

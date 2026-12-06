@@ -1,0 +1,29 @@
+// 53 - HT16K33 4-digit 7-segment backpack: minutes and seconds since the start,
+// with a colon that goes on and off every half second.
+// Wiring: VCC ("+") to 3.3 V or 5 V, GND ("-"), SDA ("D"), SCL ("C"); address 0x70
+// (0x71..0x77 with the address pads closed).
+// For an 8x8 or 16x8 matrix backpack use ht16k33.pixel(x, y, on) and setRow(y, leds).
+import mcu from "mcu"
+import ht16k33 from "mcu/drivers/ht16k33"
+
+const bus = mcu.i2c()
+if !ht16k33.begin(bus, 0x70) {
+    print("no HT16K33 at 0x70")
+}
+ht16k33.brightness(4)                         // 0..15
+
+let halves = 0
+loop {
+    const seconds = halves / 2
+    // "mm ss": four digits, with the zeros in front
+    ht16k33.digit(0, (seconds / 600) % 10, false)
+    ht16k33.digit(1, (seconds / 60) % 10, false)
+    ht16k33.digit(2, (seconds % 60) / 10, false)
+    ht16k33.digit(3, seconds % 10, false)
+    ht16k33.colon(halves % 2 == 0)
+    if !ht16k33.show() {
+        print("the display does not answer")
+    }
+    halves += 1
+    mcu.delay(500ms)
+}

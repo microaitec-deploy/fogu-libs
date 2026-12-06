@@ -1,0 +1,110 @@
+
+// 23. The second core (ESP32 / CYD, Pico), as a self-test: core 1 counts the
+// primes below 20000 and reports its progress over a channel while core 0
+// keeps blinking and measuring its own timing; an atomic counter and a mutex
+// are used from both cores. On a single-core chip (C3, Uno, STM32) the test
+// prints `skip` and checks the channel, the atomic and the mutex on one core.
+// Prints `ok …` / `FAIL …` / `skip …` lines and `done: N ok, M failed`.
+//
+//   fogu mcu run examples/23-multicore.fg --board esp32-2432s028 --port COM6
+
+import mcu from "mcu"
+
+let passed: u8 = 0
+let failed: u8 = 0
+fn check(what: str, cond: bool) {
+    if cond {
+        passed += 1
+        print("ok ", what)
+    } else {
+        failed += 1
+        print("FAIL ", what)
+    }
+}
+
+const progress = mcu.channel(16, "int")      // core 1 → core 0: primes found so far
+const words = mcu.channel(4, "str")          // core 1 → core 0: text
+const shared = mcu.atomic(0)                  // both cores add to it
+const lock = mcu.mutex()
+let core1Id = -1
+
+fn isPrime(n: int): bool {
+    if n < 2 { return false }
+    let d = 2
+    while d * d <= n {
+        if n % d == 0 { return false }
+        d += 1
+    }
+    return true
+}
+
+// what core 1 runs: its own locals, the channel, the atomic and the mutex only
+fn worker() {
+    words.send(`hello from core ${mcu.coreId()}`)
+    let found = 0
+    for n in 0..20000 {
+        if isPrime(n) {
+            found += 1
+            shared.increment()
+        }
+        if n % 2000 == 1999 {
+            progress.send(found)
+        }
+    }
+    lock.lock()
+    words.send(`core 1 done: ${found} primes`)
+    lock.unlock()
+}
+
+const led = mcu.led().output()
+if mcu.cores() < 2 {
+    print(`skip second core (the ${mcu.cores()}-core chip)`)
+    // the same primitives on one core
+    check("channel send/receive", progress.trySend(7) && progress.available() && progress.receive() == 7)
+    words.send("one core")
+    check(`str channel ('${words.receive()}')`, !words.available())
+    check("atomic add", shared.add(5) == 5 && shared.get() == 5)
+    check("mutex lock / tryLock / unlock", lock.tryLock() && !lock.tryLock() && lock.locked())
+    lock.unlock()
+    check("mutex unlocked", !lock.locked() && lock.tryLock())
+} else {
+    check("spawn on core 1", mcu.spawn(worker, { core: 1 }))
+    const hello = words.receive()
+    print(`core 0 (id ${mcu.coreId()}) got: '${hello}'`)
+    check("core 1 reports its id", hello == "hello from core 1")
+
+    // core 0 keeps time while core 1 works: 20 blinks of 50 ms, the worst delay measured
+    let worst = 0
+    let reports = 0
+    let lastCount = 0
+    const started = mcu.millis()
+    for i in 0..20 {
+        const t = mcu.micros()
+        led.toggle()
+        mcu.delay(50ms)
+        const took = (mcu.micros() - t) / 1000
+        if took > worst { worst = took }
+        while progress.available() {
+            lastCount = progress.receive()
+            reports += 1
+        }
+    }
+    while mcu.coreRunning() && mcu.millis() - started < 10000 {
+        mcu.delay(10ms)
+        while progress.available() {
+            lastCount = progress.receive()
+            reports += 1
+        }
+    }
+    const doneMsg = words.receive()
+    print(`${doneMsg}; ${reports} progress reports, last ${lastCount}; core 0's worst 50 ms blink took ${worst} ms; shared counter ${shared.get()}`)
+    check("core 1 finished", !mcu.coreRunning())
+    check(`progress reports (${reports})`, reports == 10)
+    check(`2262 primes below 20000 (${lastCount})`, lastCount == 2262)
+    check(`atomic counter from core 1 (${shared.get()})`, shared.get() == 2262)
+    check(`core 0 blinks on time (worst ${worst} ms)`, worst <= 52)
+    check("mutex free again", !lock.locked() && lock.tryLock())
+    lock.unlock()
+    check("done message", doneMsg == "core 1 done: 2262 primes")
+}
+print(`done: ${passed} ok, ${failed} failed`)

@@ -1,0 +1,174 @@
+// mcu/drivers/hc595 — 74HC595 8-bit shift registers as extra outputs: one
+// chip or up to eight cascaded (QH' of one to SER of the next), through SPI
+// or on three plain pins.
+//
+//   import mcu from "mcu"
+//   import hc595 from "mcu/drivers/hc595"
+//
+//   const dev = mcu.spi({ cs: "D10" })     // SER = MOSI, SRCLK = SCK, RCLK = cs
+//   hc595.begin(dev, 2)                    // two chips: 16 outputs, all low
+//   hc595.write(0, true)                   // QA of the first chip high
+//   hc595.write(15, true)                  // QH of the second chip high
+//   hc595.writeByte(0, 0b10100101)         // all 8 outputs of the first chip
+//
+//   hc595.beginPins(mcu.pin("D4"), mcu.pin("D5"), mcu.pin("D6"), 1)   // or: data, clock, latch pins
+//
+// Wiring: SER (14) = data, SRCLK (11) = clock, RCLK (12) = latch, OE (13) to
+// GND, SRCLR (10) to VCC. With SPI the latch is the handle's chip select: it
+// goes low, the bytes are clocked out (mode 0, MSB first — the defaults of
+// mcu.spi), and its rising edge moves them to the outputs, all at once. The
+// handle must have a `cs`.
+//
+// Outputs are numbered across the chain: 0..7 are QA..QH of the chip wired
+// to the microcontroller, 8..15 those of the next one. In a byte, bit 0 is
+// QA and bit 7 is QH.
+//
+// The chip is write-only: it never answers, so no function here can tell
+// whether it is connected. The bools only say that the arguments were in
+// range. The levels are kept in this module (one byte per chip) and every
+// change sends all of them again. Until begin() the outputs are whatever the
+// chip powered up with.
+
+import mcu from "mcu"
+
+export const MAX_CHIPS = 8
+
+let dev: spi = nil
+let onSpi = true
+let dataPin: pin = nil
+let clockPin: pin = nil
+let latchPin: pin = nil
+let count = 1
+let state = mcu.bytes(8)
+
+// Sends the levels kept here to the chips: the byte of the last chip first,
+// then the latch. Always true (nothing can be checked).
+export fn update(): bool {
+    if onSpi {
+        let frame = mcu.bytes(0)
+        let c = count - 1
+        while c >= 0 {
+            frame.push(state[c])
+            c -= 1
+        }
+        dev.write(frame)
+        return true
+    }
+    let c = count - 1
+    while c >= 0 {
+        let bit = 7
+        while bit >= 0 {
+            dataPin.write(((state[c] >> bit) & 1) != 0)
+            mcu.delayUs(1)          // data set-up before the clock edge
+            clockPin.high()
+            mcu.delayUs(1)          // clock pulse width
+            clockPin.low()
+            bit -= 1
+        }
+        c -= 1
+    }
+    latchPin.high()
+    mcu.delayUs(1)
+    latchPin.low()
+    return true
+}
+
+// Changes output `n` (0 = QA of the first chip) in the copy kept here,
+// without sending: for several changes that must appear together, followed
+// by update(). False when `n` is out of range.
+export fn set(n: int, high: bool): bool {
+    if n < 0 || n >= count * 8 {
+        return false
+    }
+    const c = n >> 3
+    if high {
+        state[c] = state[c] | (1 << (n & 7))
+    } else {
+        state[c] = state[c] & ~(1 << (n & 7))
+    }
+    return true
+}
+
+// Drives output `n` high or low now. False when `n` is out of range.
+export fn write(n: int, high: bool): bool {
+    if !set(n, high) {
+        return false
+    }
+    return update()
+}
+
+// Drives the 8 outputs of chip `chip` (0 = the first) now: bit 0 = QA.
+// False when `chip` or `value` is out of range.
+export fn writeByte(chip: int, value: int): bool {
+    if chip < 0 || chip >= count || value < 0 || value > 0xFF {
+        return false
+    }
+    state[chip] = value
+    return update()
+}
+
+// Drives every chip with the same byte now (0: all low, 0xFF: all high).
+export fn fill(value: int): bool {
+    if value < 0 || value > 0xFF {
+        return false
+    }
+    for c in 0..count {
+        state[c] = value
+    }
+    return update()
+}
+
+// The level last given to output `n` (from the copy kept here; false when
+// `n` is out of range).
+export fn get(n: int): bool {
+    if n < 0 || n >= count * 8 {
+        return false
+    }
+    return ((state[n >> 3] >> (n & 7)) & 1) != 0
+}
+
+// The byte last given to chip `chip`, or -1 when out of range.
+export fn getByte(chip: int): int {
+    if chip < 0 || chip >= count {
+        return -1
+    }
+    return state[chip]
+}
+
+// The number of outputs: 8 per chip.
+export fn outputs(): int {
+    return count * 8
+}
+
+// Takes `chips` cascaded 74HC595 (1..8) on `spiDev`, whose chip select is the
+// latch, and drives all outputs low. False only when `chips` is out of range
+// — the chip cannot be detected.
+export fn begin(spiDev: spi, chips: int): bool {
+    if chips < 1 || chips > MAX_CHIPS {
+        return false
+    }
+    dev = spiDev
+    onSpi = true
+    count = chips
+    return fill(0)
+}
+
+// The same on three plain pins (made outputs here), bit by bit: 24 pin
+// operations and 16 µs of waits per chip and update. False only when
+// `chips` is out of range.
+export fn beginPins(data: pin, clock: pin, latch: pin, chips: int): bool {
+    if chips < 1 || chips > MAX_CHIPS {
+        return false
+    }
+    dataPin = data
+    clockPin = clock
+    latchPin = latch
+    dataPin.output()
+    clockPin.output()
+    latchPin.output()
+    clockPin.low()
+    latchPin.low()
+    onSpi = false
+    count = chips
+    return fill(0)
+}

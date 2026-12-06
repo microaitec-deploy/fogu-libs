@@ -1,0 +1,63 @@
+import { test, expect } from "fogu:test"
+import {
+    isLeap, daysInMonth, daysFromCivil, civilFromDays, weekday, dayOfYear, toUnix, fromUnix, isValid,
+    iso, addSeconds
+} from "../storage/datetime.fg"
+
+test("leap years and month lengths", () => {
+    expect(isLeap(2024)).toBe(true)
+    expect(isLeap(2023)).toBe(false)
+    expect(isLeap(1900)).toBe(false)
+    expect(isLeap(2000)).toBe(true)
+    expect(daysInMonth(2024, 2)).toBe(29)
+    expect(daysInMonth(2023, 2)).toBe(28)
+    expect(daysInMonth(2023, 12)).toBe(31)
+    expect(daysInMonth(2023, 4)).toBe(30)
+})
+
+test("day numbers", () => {
+    expect(daysFromCivil(1970, 1, 1)).toBe(0)
+    expect(daysFromCivil(2000, 1, 1)).toBe(10957)
+    expect(daysFromCivil(2000, 3, 1)).toBe(11017)
+    expect(daysFromCivil(1969, 12, 31)).toBe(-1)
+    expect(civilFromDays(0)).toEqual([1970, 1, 1])
+    expect(civilFromDays(11016)).toEqual([2000, 2, 29])
+    expect(civilFromDays(-1)).toEqual([1969, 12, 31])
+    expect(civilFromDays(19782)).toEqual([2024, 2, 29])
+})
+
+test("weekday and day of year", () => {
+    expect(weekday(1970, 1, 1)).toBe(4)        // Thursday
+    expect(weekday(2000, 1, 1)).toBe(6)        // Saturday
+    expect(weekday(2024, 2, 29)).toBe(4)       // Thursday
+    expect(weekday(2026, 11, 16)).toBe(1)      // Monday
+    expect(weekday(1969, 7, 20)).toBe(0)       // Sunday
+    expect(dayOfYear(2024, 12, 31)).toBe(366)
+    expect(dayOfYear(2023, 3, 1)).toBe(60)
+})
+
+test("unix time both ways", () => {
+    expect(toUnix({ year: 1970, month: 1, day: 1 })).toBe(0)
+    expect(toUnix({ year: 2000, month: 1, day: 1, hour: 0, minute: 0, second: 0 })).toBe(946684800)
+    expect(toUnix({ year: 2001, month: 9, day: 9, hour: 1, minute: 46, second: 40 })).toBe(1000000000)
+    expect(toUnix({ year: 2038, month: 1, day: 19, hour: 3, minute: 14, second: 8 })).toBe(2147483648)
+    expect(fromUnix(1000000000)).toEqual({ year: 2001, month: 9, day: 9, hour: 1, minute: 46, second: 40, weekday: 0 })
+    expect(fromUnix(1234567890)).toEqual({ year: 2009, month: 2, day: 13, hour: 23, minute: 31, second: 30, weekday: 5 })
+    expect(fromUnix(-1)).toEqual({ year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, weekday: 3 })
+    // round trip over a spread of instants
+    let t = -86400 * 800
+    while t < 4200000000 {
+        expect(toUnix(fromUnix(t))).toBe(t)
+        t += 86400 * 397 + 3723
+    }
+})
+
+test("validation, text, arithmetic", () => {
+    expect(isValid({ year: 2023, month: 2, day: 29 })).toBe(false)
+    expect(isValid({ year: 2024, month: 2, day: 29, hour: 23, minute: 59, second: 59 })).toBe(true)
+    expect(isValid({ year: 2024, month: 13, day: 1 })).toBe(false)
+    expect(isValid({ year: 2024, month: 1, day: 1, hour: 24 })).toBe(false)
+    expect(iso({ year: 2026, month: 1, day: 5, hour: 7, minute: 8, second: 9 })).toBe("2026-01-05T07:08:09")
+    expect(iso(addSeconds({ year: 2023, month: 12, day: 31, hour: 23, minute: 59, second: 59 }, 1))).toBe("2024-01-01T00:00:00")
+    expect(iso(addSeconds({ year: 2024, month: 3, day: 1 }, -1))).toBe("2024-02-29T23:59:59")
+})

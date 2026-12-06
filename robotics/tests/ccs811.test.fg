@@ -1,0 +1,78 @@
+import { test, expect } from "fogu:test"
+import { MockI2C } from "../core/mock.fg"
+import { CCS811, errorNames, encodeEnvironment, MODE_10S } from "../sensors/ccs811.fg"
+
+// The CCS811 registers are "mailboxes" of different lengths, not a flat map.
+struct Ccs811Chip {
+    box = {}
+    ptr = 0
+    writes = []
+
+    new() {
+        this.box = {
+            "0": [0x10],                 // boot mode, APP_VALID
+            "32": [0x81],
+            "224": [0x00],
+            "17": [0xA4, 0x47],
+            // eCO2 = 1250, TVOC = 129, status, error id, raw: 20 uA, ADC 418
+            "2": [0x04, 0xE2, 0x00, 0x81, 0x98, 0x00, 0x51, 0xA2]
+        }
+        this.writes = []
+    }
+
+    i2cWrite(data: list) {
+        this.ptr = data[0]
+        if len(data) > 1 || this.ptr == 0xF4 { this.writes.push(data) }
+        if this.ptr == 0xF4 { this.box["0"] = [0x90] }                    // FW_MODE | APP_VALID
+        if this.ptr == 0x01 && len(data) == 2 { this.box["0"] = [0x98] }  // + DATA_READY
+        if this.ptr == 0x11 && len(data) == 3 { this.box["17"] = [data[1], data[2]] }
+        return nil
+    }
+
+    i2cRead(n: int): list { return this.box.get(str(this.ptr), [0, 0, 0, 0, 0, 0, 0, 0]).slice(0, n) }
+}
+
+test("helpers", () => {
+    expect(errorNames(0x11)).toEqual(["WRITE_REG_INVALID", "HEATER_FAULT"])
+    expect(encodeEnvironment(48.5, 23.5)).toEqual([0x61, 0x00, 0x61, 0x00])     // datasheet example
+    expect(encodeEnvironment(50, 25)).toEqual([0x64, 0x00, 0x64, 0x00])
+})
+
+test("boot, start the application, read", (): error => {
+    let bus = new MockI2C()
+    const chip = bus.attach(0x5A, new Ccs811Chip())
+    let s = new CCS811(bus)
+    expect(s.dataReady()?).toBe(false)
+    expect(s.begin()?).toBe(0x81)
+    expect(chip.writes).toEqual([[0xF4], [0x01, 0x10]])
+    expect(s.dataReady()?).toBe(true)
+    const m = s.read()?
+    expect([m.eco2, m.tvoc, m.status, m.errorId, m.current]).toEqual([1250, 129, 0x98, 0, 20])
+    expect(m.voltage).toBeCloseTo(418 * 1.65 / 1023.0, 1.0e-9)
+    s.setEnvironment(48.5, 23.5)?
+    s.setMode(MODE_10S, true)?
+    expect(chip.writes.slice(2)).toEqual([[0x05, 0x61, 0x00, 0x61, 0x00], [0x01, 0x28]])
+    expect(s.baseline()?).toBe(0xA447)
+    s.setBaseline(0x1234)?
+    expect(s.baseline()?).toBe(0x1234)
+    s.reset()?
+    expect(chip.writes[-1]).toEqual([0xFF, 0x11, 0xE5, 0x72, 0x8A])
+    return nil
+})
+
+test("errors: wrong id, no application, error flag", () => {
+    let bus = new MockI2C()
+    let a = bus.attach(0x5A, new Ccs811Chip())
+    a.box["32"] = [0x80]
+    const [_, e1] = new CCS811(bus).begin()
+    expect(e1.message).toBe("ccs811: unexpected hardware id 0x80")
+    let b = bus.attach(0x5B, new Ccs811Chip())
+    b.box["0"] = [0x00]
+    const [_2, e2] = new CCS811(bus, 0x5B).begin()
+    expect(e2.message).toBe("ccs811: no valid application firmware")
+    let c = bus.attach(0x5B, new Ccs811Chip())
+    c.box["2"] = [0, 0, 0, 0, 0x99, 0x20, 0, 0]
+    c.box["224"] = [0x20]
+    const [_3, e3] = new CCS811(bus, 0x5B).read()
+    expect(e3.message).toBe("ccs811: HEATER_SUPPLY")
+})

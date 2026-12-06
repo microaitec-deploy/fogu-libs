@@ -1,0 +1,55 @@
+import { test, expect } from "fogu:test"
+import {
+    IDENTITY, multiply, conjugate, norm, normalize, fromAxisAngle, fromEuler, toEuler, rotate,
+    toMatrix, slerp, angleBetween
+} from "../math/quaternion.fg"
+import { PI } from "../math/trig.fg"
+
+const EPS = 1.0e-12
+
+fn close(a: list, b: list) {
+    expect(len(a)).toBe(len(b))
+    for i in 0..len(a) { expect(a[i]).toBeCloseTo(b[i], 1.0e-9) }
+}
+
+test("hamilton product", () => {
+    // i * j = k, j * i = -k
+    close(multiply([0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]), [0.0, 0.0, 0.0, 1.0])
+    close(multiply([0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0]), [0.0, 0.0, 0.0, -1.0])
+    close(multiply([1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0, 8.0]), [-60.0, 12.0, 30.0, 24.0])
+    const q = normalize([1.0, 2.0, 3.0, 4.0])
+    expect(norm(q)).toBeCloseTo(1.0, EPS)
+    close(multiply(q, conjugate(q)), IDENTITY)
+})
+
+test("axis-angle rotation of vectors", () => {
+    const yaw90 = fromAxisAngle([0.0, 0.0, 2.0], PI / 2)
+    close(yaw90, [0.7071067811865476, 0.0, 0.0, 0.7071067811865476])
+    close(rotate(yaw90, [1.0, 0.0, 0.0]), [0.0, 1.0, 0.0])
+    const roll180 = fromAxisAngle([1.0, 0.0, 0.0], PI)
+    close(rotate(roll180, [0.0, 1.0, 2.0]), [0.0, -1.0, -2.0])
+})
+
+test("euler round trip", () => {
+    const q = fromEuler(0.3, -0.5, 1.2)
+    // Reference: qz(1.2) * qy(-0.5) * qx(0.3) composed independently in Python.
+    close(q, [0.7698226806613265, 0.25762853798958335, -0.12014247631977643, 0.5714598517275828])
+    close(toEuler(q), [0.3, -0.5, 1.2])
+    close(toEuler(IDENTITY), [0.0, 0.0, 0.0])
+})
+
+test("rotation matrix", () => {
+    const m = toMatrix(fromAxisAngle([0.0, 0.0, 1.0], PI / 2))
+    close(m[0], [0.0, -1.0, 0.0])
+    close(m[1], [1.0, 0.0, 0.0])
+    close(m[2], [0.0, 0.0, 1.0])
+})
+
+test("slerp and angle", () => {
+    const a = IDENTITY
+    const b = fromAxisAngle([0.0, 0.0, 1.0], PI / 2)
+    close(slerp(a, b, 0.5), fromAxisAngle([0.0, 0.0, 1.0], PI / 4))
+    close(slerp(a, b, 0.0), a)
+    close(slerp(a, b, 1.0), b)
+    expect(angleBetween(a, b)).toBeCloseTo(PI / 2, 1.0e-9)
+})

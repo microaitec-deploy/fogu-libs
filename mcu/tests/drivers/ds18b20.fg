@@ -1,0 +1,76 @@
+// Driver test: DS18B20 on a simulated 1-Wire device that keeps to the
+// datasheet's slot limits (ds18b20.json), on the simulator's clock (a pin
+// call or a mcu.micros() takes 2 µs there): it checks the logic of
+// mcu/drivers/onewire and mcu/drivers/ds18b20, not whether a chip is fast
+// enough. The device reports every slot outside the limits in the log.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import onewire from "mcu/drivers/onewire"
+import ds18b20 from "mcu/drivers/ds18b20"
+
+// ---- without a device: the CRC, the conversion, the choice of the waits --------
+print("crc", onewire.crc8([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00], 0, 7), onewire.crc8([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xA2], 0, 8))
+print("convert", ds18b20.convert(0x07D0), ds18b20.convert(0x0550), ds18b20.convert(0x0191), ds18b20.convert(0x00A2), ds18b20.convert(0x0008), ds18b20.convert(0x0000))
+print("convert", ds18b20.convert(0xFFF8), ds18b20.convert(0xFF5E), ds18b20.convert(0xFE6F), ds18b20.convert(0xFC90))
+print("plan slow chip", onewire.plan(48, 20, 64), onewire.lowWaitUs(), onewire.sampleWaitUs(), onewire.sampleAtUs())
+print("plan fast chip", onewire.plan(2, 1, 2), onewire.lowWaitUs(), onewire.sampleWaitUs(), onewire.sampleAtUs())
+print("plan slow waits", onewire.plan(2, 2, 40), onewire.lowWaitUs(), onewire.sampleWaitUs(), onewire.sampleAtUs())
+print("plan too slow", onewire.plan(80, 40, 100), onewire.sampleAtUs(), onewire.plan(2, 2, 100), onewire.sampleAtUs(), onewire.plan(-1, 0, 0))
+
+// ---- a sensor on PB0 ---------------------------------------------------------------
+print("begin", ds18b20.begin(mcu.pin("PB0")), ds18b20.error(), ds18b20.family(), ds18b20.resolution(), ds18b20.conversionMs())
+print("timing", onewire.lowWaitUs(), onewire.sampleWaitUs(), onewire.sampleAtUs())
+print("rom", ds18b20.romByte(0), ds18b20.romByte(1), ds18b20.romByte(7), ds18b20.romByte(8), ds18b20.romByte(-1))
+print("power-on value", ds18b20.fetch(), ds18b20.temperature(), ds18b20.raw())
+let t0 = mcu.millis()
+print("read", ds18b20.read(), ds18b20.temperature(), ds18b20.raw(), ds18b20.error())
+let ms = mcu.elapsed(t0)
+print("read took 759 ms", ms >= 759 && ms <= 760)
+
+// without waiting: start, ask, fetch
+print("start", ds18b20.start(), ds18b20.ready())
+mcu.delay(700ms)
+print("after 700 ms", ds18b20.ready())
+mcu.delay(50ms)
+print("after 750 ms", ds18b20.ready(), ds18b20.fetch(), ds18b20.temperature(), ds18b20.raw())
+// a fetch before the conversion is over gives the previous temperature
+print("start", ds18b20.start(), ds18b20.fetch(), ds18b20.temperature())
+mcu.delay(750ms)
+print("after 750 ms", ds18b20.fetch(), ds18b20.temperature())
+print("read", ds18b20.read(), ds18b20.temperature(), ds18b20.raw())
+
+// the waits of a fast chip, forced: low 2 µs longer, the sample 13 µs after the edge
+print("set timing", onewire.setTiming(2, 7), onewire.sampleAtUs(), ds18b20.fetch(), ds18b20.error())
+// the sample 16 µs after the edge is too late: the sensor has let go, every bit reads 1
+print("set timing", onewire.setTiming(2, 10), onewire.sampleAtUs(), ds18b20.fetch(), ds18b20.error())
+print("set timing", onewire.setTiming(13, 0), onewire.setTiming(0, 13), onewire.setTiming(-1, 0), onewire.setTiming(0, 6), ds18b20.fetch())
+
+// the resolution
+print("9 bits", ds18b20.setResolution(9), ds18b20.resolution(), ds18b20.conversionMs())
+t0 = mcu.millis()
+print("read", ds18b20.read(), ds18b20.temperature(), ds18b20.raw())
+ms = mcu.elapsed(t0)
+print("read took 103 ms", ms >= 103 && ms <= 104)
+print("read", ds18b20.read(), ds18b20.temperature(), ds18b20.raw())
+print("10 bits", ds18b20.setResolution(10), ds18b20.resolution(), ds18b20.conversionMs())
+print("11 bits", ds18b20.setResolution(11), ds18b20.resolution(), ds18b20.conversionMs())
+print("12 bits", ds18b20.setResolution(12), ds18b20.resolution(), ds18b20.conversionMs())
+print("arguments", ds18b20.setResolution(8), ds18b20.setResolution(13), ds18b20.resolution())
+// 125.0625 °C with a right CRC is not a DS18B20 temperature
+print("out of range", ds18b20.read(), ds18b20.error(), ds18b20.temperature())
+
+// ---- a disturbed line on PB1: one bit of some scratchpad reads flipped -----------
+print("begin", ds18b20.begin(mcu.pin("PB1")), ds18b20.error())
+print("second try", ds18b20.read(), ds18b20.temperature(), ds18b20.error())
+print("twice wrong", ds18b20.read(), ds18b20.error(), ds18b20.temperature())
+print("again", ds18b20.read(), ds18b20.temperature(), ds18b20.error())
+
+// ---- errors ----------------------------------------------------------------------
+print("answers the reset only", ds18b20.begin(mcu.pin("PC0")), ds18b20.error())
+t0 = mcu.millis()
+print("no sensor", ds18b20.begin(mcu.pin("PC1")), ds18b20.error(), ds18b20.read(), ds18b20.error(), ds18b20.start(), ds18b20.fetch(), ds18b20.setResolution(9), ds18b20.error())
+print("no sensor took under 10 ms", mcu.elapsed(t0) < 10)
+print("line stuck low", ds18b20.begin(mcu.pin("PC2")), ds18b20.error(), ds18b20.read(), ds18b20.error())
+print("a DS18S20", ds18b20.begin(mcu.pin("PC3")), ds18b20.error(), ds18b20.family())
+print("done")

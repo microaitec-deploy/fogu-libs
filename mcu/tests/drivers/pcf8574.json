@@ -1,0 +1,1 @@
+{ "i2c": [ { "addr": "0x20", "kind": "stream", "reply": [127] } ], "log": true }

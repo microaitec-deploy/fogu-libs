@@ -1,0 +1,69 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out with the mock
+// backend (FOGU_GPIO_MOCK=1) and compares the output, then runs each example
+// in mock mode (it must exit with code 0).
+//
+//   fogu tests/run.fg            (from libs/gpio; runs the files with the same fogu, FOGU_BIN picks another)
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+const env = { FOGU_BIN: bin, FOGU_GPIO_MOCK: "1" }
+let failed = 0
+let passed = 0
+
+fn clean(s) {
+    return s.replace("\r\n", "\n")
+}
+
+const names = fs.list(dir)?
+names.sort()
+for name in names {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    const src = path.join(dir, stem + ".fg")
+    if !fs.exists(src) {
+        continue
+    }
+    const t0 = clock()
+    const r = process.run(bin, [stem + ".fg"], { cwd: dir, env: env })?
+    const want = clean(fs.readText(path.join(dir, name))?)
+    const got = clean(r.stdout)
+    const secs = int((clock() - t0) * 10.0)
+    if got == want && r.code == 0 {
+        passed += 1
+        print(`ok   ${stem} (${secs / 10}.${secs % 10}s)`)
+    } else {
+        failed += 1
+        print("FAIL", stem)
+        print(r.stdout + r.stderr)
+    }
+}
+
+// the examples, in mock mode
+const ex = Fogu.asset("examples")
+const files = fs.list(ex)?
+files.sort()
+for f in files {
+    if !f.ends_with(".fg") {
+        continue
+    }
+    const t0 = clock()
+    const r = process.run(bin, [f], { cwd: ex, env: env })?
+    const secs = int((clock() - t0) * 10.0)
+    if r.code == 0 {
+        passed += 1
+        print(`ok   examples/${f} (${secs / 10}.${secs % 10}s)`)
+    } else {
+        failed += 1
+        print("FAIL", `examples/${f}`)
+        print(r.stdout + r.stderr)
+    }
+}
+print(`${passed} passed, ${failed} failed`)
+if failed > 0 {
+    Fogu.exit(1)
+}

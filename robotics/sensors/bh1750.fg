@@ -1,0 +1,106 @@
+// robotics/sensors/bh1750 — ROHM BH1750FVI ambient light sensor (I2C 0x23, or
+// 0x5C with ADDR high).
+//
+//   import { BH1750 } from "robotics/sensors/bh1750"
+//   let s = new BH1750(bus)
+//   s.begin()?                              // continuous high resolution (1 lx)
+//   print(s.lux()?)
+//   print(s.oneShot("high2")?)              // 0.5 lx, then powers down
+
+import { I2CDevice } from "../core/bus.fg"
+
+export const CMD_POWER_DOWN = 0x00
+export const CMD_POWER_ON = 0x01
+export const CMD_RESET = 0x07
+export const CMD_CONT_HIGH = 0x10
+export const CMD_CONT_HIGH2 = 0x11
+export const CMD_CONT_LOW = 0x13
+export const CMD_ONE_HIGH = 0x20
+export const CMD_ONE_HIGH2 = 0x21
+export const CMD_ONE_LOW = 0x23
+export const DEFAULT_MTREG = 69
+
+// Lux from the raw count: count / 1.2, scaled by the measurement time
+// register (default 69) and halved in the 0.5 lx "high2" mode.
+export fn convertLux(raw: int, mode: str = "high", mtreg: int = 69): float {
+    let lux = raw / 1.2 * (69.0 / mtreg)
+    if mode == "high2" { lux = lux / 2.0 }
+    return lux
+}
+
+fn modeCommand(mode: str, continuous: bool): int {
+    if mode == "high" {
+        if continuous { return CMD_CONT_HIGH }
+        return CMD_ONE_HIGH
+    }
+    if mode == "high2" {
+        if continuous { return CMD_CONT_HIGH2 }
+        return CMD_ONE_HIGH2
+    }
+    if mode == "low" {
+        if continuous { return CMD_CONT_LOW }
+        return CMD_ONE_LOW
+    }
+    panic("bh1750: mode must be \"high\", \"high2\" or \"low\"")
+}
+
+export struct BH1750 {
+    dev = nil
+    mode = "high"
+    mtreg = 69
+
+    new(bus, addr: int = 0x23) {
+        this.dev = new I2CDevice(bus, addr)
+    }
+
+    // Measurement time in ms for the current mode and MTreg (typ. 120 / 16 ms, max 180 / 24).
+    measureTimeMs(): int {
+        if this.mode == "low" { return 24 * this.mtreg / 69 + 1 }
+        return 180 * this.mtreg / 69 + 1
+    }
+
+    // Powers on and starts continuous measurement in `mode`.
+    begin(mode: str = "high") {
+        this.mode = mode
+        this.dev.write([CMD_POWER_ON])?
+        this.dev.write([modeCommand(mode, true)])?
+        this.dev.delay(this.measureTimeMs())
+        return nil
+    }
+
+    powerDown() { return this.dev.write([CMD_POWER_DOWN]) }
+
+    // Clears the data register (only accepted while powered on).
+    reset() {
+        this.dev.write([CMD_POWER_ON])?
+        return this.dev.write([CMD_RESET])
+    }
+
+    // Sensitivity: MTreg 31..254 (default 69). A larger value sees darker scenes.
+    setMeasurementTime(mtreg: int) {
+        if mtreg < 31 || mtreg > 254 { return nil, error("bh1750: MTreg must be between 31 and 254") }
+        this.dev.write([0x40 + mtreg / 32])?
+        this.dev.write([0x60 + mtreg % 32])?
+        this.mtreg = mtreg
+        return nil
+    }
+
+    readRaw() {
+        const b = this.dev.read(2)?
+        return b[0] * 256 + b[1], nil
+    }
+
+    // The latest continuous measurement, in lux.
+    lux() {
+        const raw = this.readRaw()?
+        return convertLux(raw, this.mode, this.mtreg), nil
+    }
+
+    // One measurement in `mode`; the chip powers itself down afterwards.
+    oneShot(mode: str = "high") {
+        this.mode = mode
+        this.dev.write([modeCommand(mode, false)])?
+        this.dev.delay(this.measureTimeMs())
+        return this.lux()
+    }
+}

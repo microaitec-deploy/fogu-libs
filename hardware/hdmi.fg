@@ -1,0 +1,57 @@
+// hardware/hdmi — HDMI-CEC: control TVs, receivers and players over the HDMI
+// cable (power, input, volume, remote keys, discovery). The replacement for
+// `fogu:hdmi`.
+//
+//   import hdmi from "hardware/hdmi"
+//   const cec = hdmi.open()?                  // /dev/cec0 (Linux) or cec-client (libCEC)
+//   cec.on()?                                 // wake the TV
+//   cec.activeSource()?                       // switch the TV to this device's input
+//   print(cec.powerStatus("tv")?)             // "on" | "standby" | …
+//   print(cec.scan()?)                        // [{ address, device, name, power }]
+//   cec.standby()?
+//
+// Backends: the Linux kernel CEC API (/dev/cecN — Raspberry Pi, many boards)
+// or libCEC's `cec-client` program (Pulse-Eight USB adapter, any OS; it must
+// be on PATH). Logical addresses: 0 TV, 4 playback, 5 audio system,
+// 15 broadcast (or "tv", "audio", "broadcast"). Every message waits
+// cooperatively; incoming messages are polled with `cec.receive(timeout)`.
+
+import native from "./_native.fg"
+import { invoke, setCooperative as setCoop, cooperative as isCoop } from "./_objects.fg"
+
+// open(device = "/dev/cec0", { backend = "kernel" | "cec-client", name = "Fogu", type = "playback" }) → Cec · error
+export fn open(...xs) { return invoke("hdmi.open", xs, true) }
+// devices() → the CEC adapters (/dev/cec*) on this machine (Linux; [] elsewhere)
+export fn devices(...xs) { return invoke("hdmi.devices", xs, false) }
+
+// The remote-control key names for cec.key(name) (also the native library's `hdmi.keys`).
+export const keys = [
+    "select", "up", "down", "left", "right", "menu", "back", "exit", "0", "1", "2", "3", "4", "5", "6", "7",
+    "8", "9", "enter", "channelUp", "channelDown", "input", "info", "power", "volumeUp", "volumeDown", "mute",
+    "play", "stop", "pause", "record", "rewind", "forward", "eject", "next", "previous", "powerToggle",
+    "powerOff", "powerOn", "red", "green", "yellow", "blue",
+]
+
+// ---------- native library and handles ----------
+
+// load() → true · error — opens the native library now (otherwise: on first use).
+export fn load() { return native.load() }
+export fn loadLibrary() { return native.load() }
+// setLibrary(path) — the library file (or its folder) to use.
+export fn setLibrary(p) { return native.setLibrary(p) }
+// libraryPath() → the loaded library file.
+export fn libraryPath() { return native.libraryPath() }
+// handles() → how many native objects (ports, clients, servers, devices, adapters) are alive.
+export fn handles() { return native.count() }
+// freeAll() → int — closes and releases every native object of the program.
+export fn freeAll() { return invoke("handle.releaseAll", [], false) }
+// cooperative(on?) → bool — with an argument, turns cooperative waiting of
+// blocking operations on (default) or off for the whole library; returns the setting.
+export fn cooperative(...xs) {
+    if len(xs) > 0 {
+        setCoop(xs[0])
+    }
+    return isCoop()
+}
+// nativeVersion() → the version of the native library.
+export fn nativeVersion() { return invoke("handle.version", [], false) }

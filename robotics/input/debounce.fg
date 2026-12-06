@@ -1,0 +1,66 @@
+// robotics/input/debounce — contact debouncing with the semantics of the Bounce2
+// library: the debounced state changes only after the input has been stable
+// for `intervalMs`.
+//
+// Time is passed in explicitly, so the same code runs against real pins and
+// in deterministic tests.
+//
+//   import { Debouncer } from "robotics/input/debounce"
+//   let d = new Debouncer(25)                  // 25 ms
+//   if d.update(pin.read()?, millis()) {
+//       if d.fell() { print("pressed") }         // pull-up wiring: low = pressed
+//   }
+
+import { level } from "../core/bus.fg"
+
+export struct Debouncer {
+    intervalMs = 10
+    state = 0             // debounced level
+    unstable = 0          // last raw level seen
+    changed = false       // the debounced level changed in the last update
+    lastFlipMs = 0        // when the raw level last changed
+    stateSinceMs = 0      // when the debounced level last changed
+    previousDurationMs = 0
+    started = false
+
+    new(intervalMs: int = 10, initial = 0) {
+        this.intervalMs = intervalMs
+        this.state = level(initial)
+        this.unstable = this.state
+    }
+
+    // Feeds the raw level (bool or 0/1) at time `nowMs`; true when the
+    // debounced state changed.
+    update(raw, nowMs: int): bool {
+        const v = level(raw)
+        this.changed = false
+        if !this.started {
+            this.started = true
+            this.lastFlipMs = nowMs
+            this.stateSinceMs = nowMs
+        }
+        if v != this.unstable {
+            this.unstable = v
+            this.lastFlipMs = nowMs
+        } else if nowMs - this.lastFlipMs >= this.intervalMs && v != this.state {
+            this.state = v
+            this.changed = true
+            this.previousDurationMs = nowMs - this.stateSinceMs
+            this.stateSinceMs = nowMs
+        }
+        return this.changed
+    }
+
+    // The debounced level, 0 or 1.
+    read(): int { return this.state }
+
+    // True in the update where the level went low -> high / high -> low.
+    rose(): bool { return this.changed && this.state == 1 }
+    fell(): bool { return this.changed && this.state == 0 }
+
+    // Milliseconds the current debounced level has been held.
+    duration(nowMs: int): int { return nowMs - this.stateSinceMs }
+
+    // How long the previous level was held before the last change.
+    previousDuration(): int { return this.previousDurationMs }
+}

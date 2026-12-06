@@ -1,0 +1,9 @@
+{
+  "i2c": [
+    { "addr": "0x27", "kind": "hd44780", "size": [16, 2], "log": false },
+    { "addr": "0x3F", "kind": "hd44780", "size": [20, 4], "log": false },
+    { "addr": "0x26", "kind": "hd44780", "size": [16, 4], "log": false },
+    { "addr": "0x25", "kind": "hd44780", "size": [8, 1], "log": false }
+  ],
+  "log": true
+}

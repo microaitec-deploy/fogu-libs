@@ -1,0 +1,192 @@
+import { test, expect } from "fogu:test"
+import {
+    Gps, parse, encode, verify, checksum, coordinate, timeOfDay, date, num, integer, isNumber,
+    distanceBetween, courseTo, cardinal
+} from "../protocols/nmea.fg"
+
+const GGA = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
+const RMC = "$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A"
+const GSA = "$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39"
+const GSV = "$GPGSV,2,1,08,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,45*75"
+const GLL = "$GPGLL,4916.45,N,12311.12,W,225444,A,*1D"
+const VTG = "$GPVTG,054.7,T,034.4,M,005.5,N,010.2,K*48"
+
+test("checksum, encode, verify", () => {
+    expect(checksum("GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")).toBe(0x47)
+    expect(encode("PMTK220,200")).toBe("$PMTK220,200*2C\r\n")
+    expect(verify(GGA)).toBe(true)
+    expect(verify(GGA.replace("545.4", "545.5"))).toBe(false)
+    expect(verify("GPGGA,1*00")).toBe(false)
+    expect(verify("$GPGGA,1")).toBe(false)
+    expect(verify("$GPGGA,1*ZZ")).toBe(false)
+    expect(verify(encode("GPTXT,01,01,02,hello"))).toBe(true)
+})
+
+test("field helpers never stop on bad text", () => {
+    expect(isNumber("12.5")).toBe(true)
+    expect(isNumber("-0.5")).toBe(true)
+    expect(isNumber("1.2.3")).toBe(false)
+    expect(isNumber("")).toBe(false)
+    expect(isNumber("12a")).toBe(false)
+    expect(num("abc")).toBeNil()
+    expect(num("")).toBeNil()
+    expect(integer("08")).toBe(8)
+    expect(integer("8.5")).toBeNil()
+    expect(coordinate("4807.038", "N")).toBeCloseTo(48.1173, 1.0e-9)
+    expect(coordinate("01131.000", "E")).toBeCloseTo(11.516666666666667, 1.0e-9)
+    expect(coordinate("3751.65", "S")).toBeCloseTo(-37.86083333333333, 1.0e-9)
+    expect(coordinate("", "N")).toBeNil()
+    expect(timeOfDay("081836.50")).toEqual({ hour: 8, minute: 18, second: 36.5 })
+    expect(timeOfDay("0818")).toBeNil()
+    expect(date("230394")).toEqual({ day: 23, month: 3, year: 1994 })
+    expect(date("010125")).toEqual({ day: 1, month: 1, year: 2025 })
+    expect(date("23039")).toBeNil()
+})
+
+test("GGA", (): error => {
+    const s = parse(GGA)?
+    expect(s.talker).toBe("GP")
+    expect(s.type).toBe("GGA")
+    expect(s.valid).toBe(true)
+    expect(s.lat).toBeCloseTo(48.1173, 1.0e-9)
+    expect(s.lon).toBeCloseTo(11.516666666666667, 1.0e-9)
+    expect(s.quality).toBe(1)
+    expect(s.satellites).toBe(8)
+    expect(s.hdop).toBeCloseTo(0.9)
+    expect(s.altitude).toBeCloseTo(545.4)
+    expect(s.geoidSeparation).toBeCloseTo(46.9)
+    expect(s.time).toEqual({ hour: 12, minute: 35, second: 19.0 })
+    const empty = parse("$GNGGA,,,,,,0,00,99.99,,,,,,*56")?
+    expect(empty.talker).toBe("GN")
+    expect(empty.valid).toBe(false)
+    expect(empty.lat).toBeNil()
+    expect(empty.satellites).toBe(0)
+    return nil
+})
+
+test("RMC, GLL, VTG", (): error => {
+    const r = parse(RMC)?
+    expect(r.valid).toBe(true)
+    expect(r.speedKnots).toBeCloseTo(22.4)
+    expect(r.course).toBeCloseTo(84.4)
+    expect(r.date).toEqual({ day: 23, month: 3, year: 1994 })
+    expect(r.magneticVariation).toBeCloseTo(-3.1)
+    const south = parse("$GNRMC,081836.50,A,3751.65,S,14507.36,E,000.0,360.0,130998,011.3,E,A*3A")?
+    expect(south.lat).toBeCloseTo(-37.86083333333333, 1.0e-9)
+    expect(south.lon).toBeCloseTo(145.12266666666667, 1.0e-9)
+    expect(south.mode).toBe("A")
+    expect(south.magneticVariation).toBeCloseTo(11.3)
+    const g = parse(GLL)?
+    expect(g.lat).toBeCloseTo(49.274166666666666, 1.0e-9)
+    expect(g.lon).toBeCloseTo(-123.18533333333333, 1.0e-9)
+    expect(g.time.second).toBeCloseTo(44.0)
+    expect(g.valid).toBe(true)
+    const v = parse(VTG)?
+    expect(v.course).toBeCloseTo(54.7)
+    expect(v.courseMagnetic).toBeCloseTo(34.4)
+    expect(v.speedKnots).toBeCloseTo(5.5)
+    expect(v.speedKmh).toBeCloseTo(10.2)
+    return nil
+})
+
+test("GSA and GSV", (): error => {
+    const a = parse(GSA)?
+    expect(a.fixType).toBe(3)
+    expect(a.prns).toEqual([4, 5, 9, 12, 24])
+    expect(a.pdop).toBeCloseTo(2.5)
+    expect(a.hdop).toBeCloseTo(1.3)
+    expect(a.vdop).toBeCloseTo(2.1)
+    const v = parse(GSV)?
+    expect(v.total).toBe(2)
+    expect(v.index).toBe(1)
+    expect(v.inView).toBe(8)
+    expect(v.satellites).toHaveLength(4)
+    expect(v.satellites[1]).toEqual({ prn: 2, elevation: 17, azimuth: 308, snr: 41 })
+    const part = parse("$GPGSV,3,3,10,25,12,090,,31,05,200,22*70")?
+    expect(part.satellites).toHaveLength(2)
+    expect(part.satellites[0].snr).toBeNil()
+    expect(part.satellites[1].snr).toBe(22)
+    return nil
+})
+
+test("errors are values; unknown sentences keep their fields", () => {
+    const [a, e1] = parse("hello")
+    expect(a).toBeNil()
+    expect(e1.message).toBe("nmea: sentence must start with '$'")
+    const [_b, e2] = parse("$GPGGA,123519*00")
+    expect(e2.message).toBe("nmea: checksum mismatch")
+    const [_c, e3] = parse("$GPGGA,123519")
+    expect(e3.message).toBe("nmea: missing checksum")
+    const [d, e4] = parse("$GPXYZ,1,2", false)
+    expect(e4).toBeNil()
+    expect(d.type).toBe("XYZ")
+    expect(d.fields).toEqual(["1", "2"])
+    const [p, e5] = parse("$PMTK220,200*2C")
+    expect(e5).toBeNil()
+    expect(p.talker).toBe("")
+    expect(p.type).toBe("PMTK220")
+    // Garbage inside numeric fields must not stop the program.
+    const [g, e6] = parse(encode("GPGGA,xx,48o7.038,N,abc,E,z,q,?,alt,M,,M,,").trim())
+    expect(e6).toBeNil()
+    expect(g.valid).toBe(false)
+    expect(g.lat).toBeNil()
+})
+
+test("streaming Gps: chunks, counters, latest fix", () => {
+    let gps = new Gps()
+    const stream = GGA + "\r\n" + RMC + "\r\n" + GSA + "\r\n" + GSV + "\r\n" + VTG + "\r\n$GPGGA,bad*00\r\n"
+    const raw = bytes(stream)
+    let accepted = 0
+    let i = 0
+    while i < len(raw) {
+        let end = i + 7                      // arbitrary chunking across sentence borders
+        if end > len(raw) { end = len(raw) }
+        accepted += gps.feed(raw.slice(i, end))
+        i = end
+    }
+    expect(accepted).toBe(5)
+    expect(gps.sentences).toBe(5)
+    expect(gps.failed).toBe(1)
+    expect(gps.withFix).toBe(2)
+    expect(gps.fix).toBe(true)
+    expect(gps.lat).toBeCloseTo(48.1173, 1.0e-9)
+    expect(gps.lon).toBeCloseTo(11.516666666666667, 1.0e-9)
+    expect(gps.altitude).toBeCloseTo(545.4)
+    expect(gps.satellites).toBe(8)
+    expect(gps.satellitesInView).toBe(8)
+    expect(gps.fixType).toBe(3)
+    expect(gps.hdop).toBeCloseTo(1.3)
+    expect(gps.speedKnots).toBeCloseTo(5.5)          // VTG came last
+    expect(gps.speedKmh()).toBeCloseTo(10.186)
+    expect(gps.course).toBeCloseTo(54.7)
+    expect(gps.timestamp()).toBe("1994-03-23T12:35:19Z")
+    expect(gps.last.type).toBe("VTG")
+})
+
+test("fix is lost when the receiver reports none", () => {
+    let gps = new Gps()
+    let seen = []
+    gps.onSentence = (s) => seen.push(s.type)
+    gps.feed(GGA + "\n")
+    expect(gps.fix).toBe(true)
+    gps.feed("$GNGGA,,,,,,0,00,99.99,,,,,,*56\n")
+    expect(gps.fix).toBe(false)
+    expect(gps.lat).toBeCloseTo(48.1173, 1.0e-9)      // last known position is kept
+    expect(seen).toEqual(["GGA", "GGA"])
+    expect(new Gps().speedKmh()).toBeNil()
+    expect(new Gps().timestamp()).toBeNil()
+})
+
+test("distance, course, cardinal", () => {
+    // London (Trafalgar Square) -> Paris (Eiffel Tower); reference computed with Python.
+    expect(distanceBetween(51.508131, -0.128002, 48.858370, 2.294481)).toBeCloseTo(341465.681, 0.01)
+    expect(courseTo(51.508131, -0.128002, 48.858370, 2.294481)).toBeCloseTo(148.7182263, 1.0e-6)
+    expect(distanceBetween(10, 20, 10, 20)).toBeCloseTo(0.0)
+    expect(courseTo(0, 0, 0, -1)).toBeCloseTo(270.0)
+    expect(cardinal(0)).toBe("N")
+    expect(cardinal(359)).toBe("N")
+    expect(cardinal(45)).toBe("NE")
+    expect(cardinal(148.7)).toBe("SSE")
+    expect(cardinal(270)).toBe("W")
+    expect(cardinal(-90)).toBe("W")
+})

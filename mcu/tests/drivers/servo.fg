@@ -1,0 +1,22 @@
+// Driver test: servo on the simulated PWM, whose log has every duty change
+// with the time the output is high (servo.json). PB1 is D9 on the Uno and a
+// TIM3 output on the STM32 boards.
+// boards: host
+// not on: pico esp32c3-devkitm esp32-devkitc
+import mcu from "mcu"
+import servo from "mcu/drivers/servo"
+
+const s = mcu.pwm("PB1", { freq: 50 })
+print("angles", servo.write(s, 0), servo.write(s, 90), servo.write(s, 180), servo.write(s, 45), servo.write(s, 1))
+// out of range: limited to 0..180
+print("limited", servo.write(s, 200), servo.write(s, -5))
+// pulses: rounded to 2 µs, limited to the range
+print("micros", servo.writeMicros(s, 1500), servo.writeMicros(s, 1501), servo.writeMicros(s, 100), servo.writeMicros(s, 3000))
+print("range", servo.range(1000, 2000), servo.write(s, 0), servo.write(s, 90), servo.write(s, 180), servo.write(s, 1), servo.write(s, 61))
+// a range that makes no sense is refused and the old one stays
+print("bad range", servo.range(2000, 1000), servo.range(0, 100), servo.range(500, 20000), servo.write(s, 90))
+servo.detach(s)
+// the arithmetic alone
+print("duty", servo.dutyFor(0), servo.dutyFor(-3), servo.dutyFor(1), servo.dutyFor(2), servo.dutyFor(19999), servo.dutyFor(20000), servo.dutyFor(30000))
+print("pulse", servo.range(544, 2400), servo.pulseFor(0), servo.pulseFor(90), servo.pulseFor(180), servo.pulseFor(-1), servo.pulseFor(181))
+print("done")

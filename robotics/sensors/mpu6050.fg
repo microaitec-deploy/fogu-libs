@@ -1,0 +1,135 @@
+// robotics/sensors/mpu6050 — InvenSense MPU-6050 6-axis accelerometer + gyroscope
+// (I2C 0x68, or 0x69 with AD0 high). The basic registers are the same on the
+// MPU-6500/9250, whose WHO_AM_I values are accepted too.
+//
+//   import { MPU6050, rollPitch } from "robotics/sensors/mpu6050"
+//   let imu = new MPU6050(bus)
+//   imu.begin(4, 500)?                      // ±4 g, ±500 °/s
+//   imu.calibrate(200)?                     // keep the board still and level
+//   const s = imu.read()?                   // { accel: {x,y,z} g, gyro: {x,y,z} °/s, temp °C }
+//   print(rollPitch(s.accel.x, s.accel.y, s.accel.z))
+
+import math from "fogu:math"
+import { I2CDevice, delayMs } from "../core/bus.fg"
+import { atan2, RAD } from "../math/trig.fg"
+
+export const REG_SMPLRT_DIV = 0x19
+export const REG_CONFIG = 0x1A
+export const REG_GYRO_CONFIG = 0x1B
+export const REG_ACCEL_CONFIG = 0x1C
+export const REG_ACCEL_XOUT_H = 0x3B
+export const REG_PWR_MGMT_1 = 0x6B
+export const REG_WHO_AM_I = 0x75
+
+const ACCEL_RANGES = [2, 4, 8, 16]                 // g, AFS_SEL 0..3
+const GYRO_RANGES = [250, 500, 1000, 2000]         // degrees/s, FS_SEL 0..3
+
+// Roll and pitch in degrees from the gravity vector.
+export fn rollPitch(ax, ay, az) {
+    const roll = atan2(ay, az) * RAD
+    const pitch = atan2(-ax, math.sqrt(float(ay) * ay + float(az) * az)) * RAD
+    return { roll: roll, pitch: pitch }
+}
+
+export struct MPU6050 {
+    dev = nil
+    accelLsb = 16384.0          // LSB per g
+    gyroLsb = 131.0             // LSB per degree/s
+    accelOffset = []            // g, subtracted from readings
+    gyroOffset = []             // degrees/s, subtracted from readings
+
+    new(bus, addr: int = 0x68) {
+        this.dev = new I2CDevice(bus, addr)
+        this.accelOffset = [0.0, 0.0, 0.0]
+        this.gyroOffset = [0.0, 0.0, 0.0]
+    }
+
+    // Checks the chip id, wakes the device (clock = X gyro PLL) and sets the ranges.
+    begin(accelRange: int = 2, gyroRange: int = 250) {
+        const id = this.dev.readU8(REG_WHO_AM_I)?
+        if ![0x68, 0x70, 0x71, 0x72, 0x73].contains(id) {
+            return nil, error("mpu6050: unexpected WHO_AM_I 0x" + bytes([id]).hex())
+        }
+        this.dev.writeU8(REG_PWR_MGMT_1, 0x80)?        // device reset
+        delayMs(100)
+        this.dev.writeU8(REG_PWR_MGMT_1, 0x01)?        // wake, PLL with X gyro reference
+        delayMs(10)
+        this.setAccelRange(accelRange)?
+        this.setGyroRange(gyroRange)?
+        return id, nil
+    }
+
+    // ±2, ±4, ±8 or ±16 g.
+    setAccelRange(g: int) {
+        const i = ACCEL_RANGES.index_of(g)
+        if i < 0 { return nil, error("mpu6050: accel range must be 2, 4, 8 or 16 g") }
+        this.dev.writeU8(REG_ACCEL_CONFIG, i * 8)?
+        this.accelLsb = 32768.0 / g
+        return nil
+    }
+
+    // ±250, ±500, ±1000 or ±2000 degrees/s.
+    setGyroRange(dps: int) {
+        const i = GYRO_RANGES.index_of(dps)
+        if i < 0 { return nil, error("mpu6050: gyro range must be 250, 500, 1000 or 2000 dps") }
+        this.dev.writeU8(REG_GYRO_CONFIG, i * 8)?
+        this.gyroLsb = [131.0, 65.5, 32.8, 16.4][i]
+        return nil
+    }
+
+    // Digital low-pass filter DLPF_CFG 0..6 (0 = 260 Hz … 6 = 5 Hz).
+    setFilter(cfg: int) {
+        if cfg < 0 || cfg > 6 { return nil, error("mpu6050: DLPF_CFG must be 0..6") }
+        return this.dev.writeU8(REG_CONFIG, cfg)
+    }
+
+    // Sample rate = gyro rate / (1 + divider).
+    setSampleRateDivider(div: int) { return this.dev.writeU8(REG_SMPLRT_DIV, div) }
+
+    // Sleep mode on or off (keeps the clock source).
+    sleep(on: bool) {
+        if on { return this.dev.writeU8(REG_PWR_MGMT_1, 0x41) }
+        return this.dev.writeU8(REG_PWR_MGMT_1, 0x01)
+    }
+
+    // The seven raw 16-bit values.
+    readRaw() {
+        const b = this.dev.readReg(REG_ACCEL_XOUT_H, 14)?
+        return {
+            ax: b.readI16(0, true), ay: b.readI16(2, true), az: b.readI16(4, true),
+            temp: b.readI16(6, true),
+            gx: b.readI16(8, true), gy: b.readI16(10, true), gz: b.readI16(12, true)
+        }, nil
+    }
+
+    // { accel: {x, y, z} in g, gyro: {x, y, z} in degrees/s, temp in °C }, offsets removed.
+    read() {
+        const r = this.readRaw()?
+        const a = this.accelOffset
+        const g = this.gyroOffset
+        return {
+            accel: { x: r.ax / this.accelLsb - a[0], y: r.ay / this.accelLsb - a[1], z: r.az / this.accelLsb - a[2] },
+            gyro: { x: r.gx / this.gyroLsb - g[0], y: r.gy / this.gyroLsb - g[1], z: r.gz / this.gyroLsb - g[2] },
+            temp: r.temp / 340.0 + 36.53
+        }, nil
+    }
+
+    // Averages `samples` readings of a still, level sensor (Z up = +1 g) and
+    // stores the offsets. Returns { accel: [x, y, z], gyro: [x, y, z] }.
+    calibrate(samples: int = 100, intervalMs: int = 2) {
+        let sum = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        for i in 0..samples {
+            const r = this.readRaw()?
+            sum[0] += r.ax / this.accelLsb
+            sum[1] += r.ay / this.accelLsb
+            sum[2] += r.az / this.accelLsb
+            sum[3] += r.gx / this.gyroLsb
+            sum[4] += r.gy / this.gyroLsb
+            sum[5] += r.gz / this.gyroLsb
+            delayMs(intervalMs)
+        }
+        this.accelOffset = [sum[0] / samples, sum[1] / samples, sum[2] / samples - 1.0]
+        this.gyroOffset = [sum[3] / samples, sum[4] / samples, sum[5] / samples]
+        return { accel: this.accelOffset, gyro: this.gyroOffset }, nil
+    }
+}

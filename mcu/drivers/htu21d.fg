@@ -1,0 +1,173 @@
+// mcu/drivers/htu21d — HTU21D, Sensirion SHT21 and Silicon Labs Si7021
+// temperature and humidity sensors over I2C (address 0x40, the only one
+// they have). The three chips share the commands and formulas used here.
+//
+//   import mcu from "mcu"
+//   import htu21d from "mcu/drivers/htu21d"
+//
+//   const bus = mcu.i2c()
+//   if !htu21d.begin(bus) { print("no HTU21D") }
+//   if htu21d.read() {
+//       print(htu21d.temperature(), htu21d.humidity())      // 2469 = 24.69 °C, 3234 = 32.34 %RH
+//   }
+//
+// Units: temperature in hundredths of a degree Celsius, humidity in
+// hundredths of a percent (limited to 0..100 %; the formula can give a little
+// less or more at the ends).
+//
+// A measurement uses the "no hold master" commands at the power-on
+// resolution (14-bit temperature, 12-bit humidity): the sensor does not
+// acknowledge its address while it measures, so the driver asks every 5 ms
+// until the three bytes come (a temperature takes up to 50 ms on the HTU21D
+// and 85 ms on the SHT21, a humidity up to 16 and 29 ms) and gives up after
+// 100 ms. Each value is checked against the CRC the sensor sends with it; a
+// wrong CRC is a failed measurement.
+
+import mcu from "mcu"
+
+export const ADDRESS = 0x40
+
+const CMD_TEMPERATURE = 0xF3
+const CMD_HUMIDITY = 0xF5
+const CMD_WRITE_USER = 0xE6
+const CMD_READ_USER = 0xE7
+const CMD_RESET = 0xFE
+
+let bus: i2c = nil
+let outT = 0
+let outH = 0
+
+// The CRC-8 of these sensors: polynomial x^8 + x^5 + x^4 + 1 (0x131), start
+// 0x00, over `n` bytes of `data` from position `start`.
+export fn crc(data: bytes, start: int, n: int): int {
+    let c = 0
+    for i in start..(start + n) {
+        c = c ^ data[i]
+        for k in 0..8 {
+            if (c & 0x80) != 0 {
+                c = ((c << 1) ^ 0x31) & 0xFF
+            } else {
+                c = (c << 1) & 0xFF
+            }
+        }
+    }
+    return c
+}
+
+// Temperature in 0.01 °C from the 16-bit value of a measurement:
+// -46.85 + 175.72 * S / 65536 °C, with the two status bits of S cleared.
+export fn convertTemperature(raw: int): int {
+    // 17572 * 65532 + 32768 = 1151561072, below 2^31
+    return ((17572 * (raw & 0xFFFC) + 32768) >> 16) - 4685
+}
+
+// Relative humidity in 0.01 % from the 16-bit value of a measurement:
+// -6 + 125 * S / 65536 %, with the two status bits of S cleared, limited to
+// 0..10000.
+export fn convertHumidity(raw: int): int {
+    const h = ((12500 * (raw & 0xFFFC) + 32768) >> 16) - 600
+    if h < 0 {
+        return 0
+    }
+    if h > 10000 {
+        return 10000
+    }
+    return h
+}
+
+// The 16-bit value in the three bytes of a measurement (high, low, CRC), or
+// -1 when there are fewer or the CRC is wrong.
+export fn decode(d: bytes): int {
+    if d.len() < 3 || crc(d, 0, 2) != d[2] {
+        return -1
+    }
+    return (d[0] << 8) | d[1]
+}
+
+// Sends a measurement command and waits for its three bytes. The 16-bit
+// value, or -1: no answer to the command, no result within 100 ms, wrong CRC.
+fn measure(command: int): int {
+    if !bus.write(ADDRESS, [command]) {
+        return -1
+    }
+    for i in 0..20 {
+        mcu.delay(5ms)
+        const d = bus.read(ADDRESS, 3)
+        if d.len() == 3 {
+            return decode(d)
+        }
+    }
+    return -1
+}
+
+// Selects the sensor on `i2cBus` and resets it (soft reset, 0xFE; it is ready
+// 15 ms later). False when nothing answers at 0x40.
+export fn begin(i2cBus: i2c): bool {
+    bus = i2cBus
+    if !bus.write(ADDRESS, [CMD_RESET]) {
+        return false
+    }
+    mcu.delay(15ms)
+    return true
+}
+
+// Measures the temperature → temperature(). False when the sensor does not
+// answer in time or the CRC is wrong; the last good value stays.
+export fn measureTemperature(): bool {
+    const raw = measure(CMD_TEMPERATURE)
+    if raw < 0 {
+        return false
+    }
+    outT = convertTemperature(raw)
+    return true
+}
+
+// Measures the humidity → humidity(). False when the sensor does not answer
+// in time or the CRC is wrong; the last good value stays.
+export fn measureHumidity(): bool {
+    const raw = measure(CMD_HUMIDITY)
+    if raw < 0 {
+        return false
+    }
+    outH = convertHumidity(raw)
+    return true
+}
+
+// Measures temperature, then humidity. False when either fails.
+export fn read(): bool {
+    return measureTemperature() && measureHumidity()
+}
+
+// The user register, or -1 when the sensor does not answer. Bit 6: supply
+// below 2.25 V; bit 2: heater on; bits 7 and 0: resolution (00 at power-on).
+export fn userRegister(): int {
+    const d = bus.writeRead(ADDRESS, [CMD_READ_USER], 1)
+    if d.len() < 1 {
+        return -1
+    }
+    return d[0]
+}
+
+// The sensor's heater (for removing condensation and for checking the
+// sensor; it raises the temperature reading while it is on). Only the heater
+// bit of the user register changes. False when the sensor does not answer.
+export fn heater(on: bool): bool {
+    const reg = userRegister()
+    if reg < 0 {
+        return false
+    }
+    if on {
+        return bus.write(ADDRESS, [CMD_WRITE_USER, reg | 0x04])
+    }
+    return bus.write(ADDRESS, [CMD_WRITE_USER, reg & 0xFB])
+}
+
+// Temperature of the last good measurement, in 0.01 °C.
+export fn temperature(): int {
+    return outT
+}
+
+// Relative humidity of the last good measurement, in 0.01 %.
+export fn humidity(): int {
+    return outH
+}

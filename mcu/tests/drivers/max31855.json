@@ -1,0 +1,8 @@
+{
+  "spi": [
+    { "cs": "PB2", "kind": "max31855", "tc": 403, "internal": 1609 },
+    { "cs": "PB1", "kind": "max31855", "tc": -1000, "internal": -320 },
+    { "cs": "PB0", "kind": "max31855", "tc": 0, "internal": 400, "fault": "open" }
+  ],
+  "log": true
+}

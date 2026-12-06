@@ -1,0 +1,14 @@
+{
+  "name": "mcu",
+  "version": "0.9.1",
+  "description": "Write microcontroller firmware in a subset of Fogu: STM32 (NUCLEO, Blue/Black Pill), Raspberry Pi Pico, Arduino Uno/Nano, ESP32-C3, ESP32 and the ESP32-2432S028 'Cheap Yellow Display', with GPIO, PWM, ADC, I2C, SPI, strings, pin/timer/serial events (also inside the interrupt), pin gestures (change, click, double click, with or without an interrupt), bit operators and sized numbers, a TFT display with touch, a second UART with RS-485, SPI devices with chip selects, preemptive tasks with priorities, interrupts, deep sleep and watchdogs, USB HID, RFID, LoRa, Zigbee, 38 driver modules for common sensors, displays, motors and radios (written in Fogu, tested against simulated devices), and on the ESP boards Wi-Fi (TCP, UDP, HTTP, WebSocket, MQTT), ESP-NOW and BLE beacons. An Mbed OS 6 backend (fogu mcu mbed) writes a C++ project for the Mbed Enabled boards. Compiles via no_std Rust and flashes through the ST-Link drive, the STM32 serial bootloader, the Pico UF2 drive, the Arduino bootloader (STK500v1) or the ESP ROM bootloader",
+  "entry": "examples/01-blink.fg",
+  "license": "MIT",
+  "scripts": {
+    "build": "cargo build --release --manifest-path tool/Cargo.toml",
+    "build-windows": "cargo build --release --target x86_64-pc-windows-gnu --manifest-path tool/Cargo.toml",
+    "test": "cargo test --release --manifest-path tool/Cargo.toml",
+    "blink": "tool/target/release/fogu-mcu build examples/01-blink.fg"
+  },
+  "dependencies": {}
+}

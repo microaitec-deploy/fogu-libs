@@ -1,0 +1,61 @@
+// A traffic light as a state machine, simulated with a waveform file.
+//
+//   fogu examples/03-traffic-light-waveform.fg
+//   gtkwave traffic_light.vcd          (or any VCD viewer, e.g. Surfer)
+
+import { Module } from "../hdl.fg"
+import { simulate } from "../sim.fg"
+import { emit } from "../verilog.fg"
+
+// How many clock cycles each state lasts.
+const GREEN_TIME = 6
+const YELLOW_TIME = 2
+const RED_TIME = 4
+
+let m = new Module("traffic_light")
+const clk = m.input("clk")
+const rst = m.input("rst")
+const red = m.output("red")
+const yellow = m.output("yellow")
+const green = m.output("green")
+const light = m.fsm("light", ["RED", "GREEN", "YELLOW"])
+const timer = m.reg("timer", 4)
+
+m.assign(red, light.is("RED"))
+m.assign(yellow, light.is("YELLOW"))
+m.assign(green, light.is("GREEN"))
+
+// Stay in a state for `time` cycles, then go to `next`.
+fn stay(b, time, next) {
+    b.when(timer.eq(time - 1), fn(c) {
+        c.set(timer, 0)
+        light.goto(c, next)
+    }).otherwise(fn(c) {
+        c.set(timer, timer.add(1))
+    })
+}
+
+m.sync(clk, { reset: rst }, fn(b) {
+    light.cases(b, {
+        RED: fn(c) { stay(c, RED_TIME, "GREEN") },
+        GREEN: fn(c) { stay(c, GREEN_TIME, "YELLOW") },
+        YELLOW: fn(c) { stay(c, YELLOW_TIME, "RED") },
+    })
+})
+
+const sim = simulate(m, { trace: true })?
+let shown = ""
+for i in 0..36 {
+    shown += match [sim.get("red"), sim.get("yellow"), sim.get("green")] {
+        [1, 0, 0] => "R"
+        [0, 1, 0] => "Y"
+        [0, 0, 1] => "G"
+        _ => "?"
+    }
+    sim.tick()
+}
+print(shown)
+sim.writeVcd("traffic_light.vcd")?
+print("wrote traffic_light.vcd")
+print()
+print(emit(m)?)

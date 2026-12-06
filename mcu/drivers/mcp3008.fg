@@ -1,0 +1,122 @@
+// mcu/drivers/mcp3008 — Microchip MCP3008 / MCP3004 (10 bits, 8 / 4 inputs)
+// and MCP3208 / MCP3204 (12 bits, 8 / 4 inputs) analog-to-digital converters
+// over SPI.
+//
+//   import mcu from "mcu"
+//   import mcp3008 from "mcu/drivers/mcp3008"
+//
+//   const dev = mcu.spi({ cs: "D10", freq: 1000000 })
+//   mcp3008.begin(dev, mcp3008.MCP3008)
+//   const raw = mcp3008.read(0)                    // CH0 against ground: 0..1023, -1 = no answer
+//   print(raw, mcp3008.millivolts(raw, 5000))      // with VREF = 5.000 V
+//   print(mcp3008.difference(2, 3))                // CH2 minus CH3 (CH3 near ground; 0 when CH3 is higher)
+//
+// SPI: mode 0, MSB first (the defaults of mcu.spi), with a chip select on the
+// handle. Clock: at most 3.6 MHz at 5 V and 1.35 MHz at 2.7 V for the
+// MCP3004/8, 2 MHz and 1 MHz for the MCP3204/8 — and not below 10 kHz, or the
+// sample leaks away during the conversion. 1 MHz suits them all.
+//
+// A reading is VIN * 1024 / VREF (10 bits) or VIN * 4096 / VREF (12 bits);
+// inputs go from 0 V to VREF.
+//
+// Errors: the chips have no identity to read. What can be checked is the
+// null bit they send before each result, which is low: with no chip and a
+// data line that floats or is pulled high the readings are -1. A data line
+// stuck low reads as 0, like 0 V.
+//
+// The MCP3002 and MCP3202 (2 inputs) have another frame and are not handled.
+
+import mcu from "mcu"
+
+export const MCP3004 = 3004
+export const MCP3008 = 3008
+export const MCP3204 = 3204
+export const MCP3208 = 3208
+
+let dev: spi = nil
+let width: uint8 = 10
+let inputs: uint8 = 8
+
+// One conversion with the four configuration bits `config` (SGL/DIFF, D2,
+// D1, D0), or -1 when the null bit is not low.
+fn convert(config: int): int {
+    if width == 10 {
+        // 0000 0001 | SGL D2 D1 D0 xxxx | xxxx xxxx  →  ???? ?0 B9 B8 | B7..B0
+        const d = dev.transfer([0x01, config << 4, 0])
+        if d.len() < 3 || (d[1] & 0x04) != 0 {
+            return -1
+        }
+        return ((d[1] & 0x03) << 8) | d[2]
+    }
+    // 0000 01 SGL D2 | D1 D0 xx xxxx | xxxx xxxx  →  ???0 B11..B8 | B7..B0
+    const d = dev.transfer([0x04 | (config >> 2), (config & 0x03) << 6, 0])
+    if d.len() < 3 || (d[1] & 0x10) != 0 {
+        return -1
+    }
+    return ((d[1] & 0x0F) << 8) | d[2]
+}
+
+// Selects the converter on `spiDev`; `chip` is MCP3004, MCP3008, MCP3204 or
+// MCP3208. False for another `chip`. Nothing is sent: the chip cannot be
+// detected (see read()).
+export fn begin(spiDev: spi, chip: int): bool {
+    if chip == MCP3008 || chip == MCP3004 {
+        width = 10
+    } else if chip == MCP3208 || chip == MCP3204 {
+        width = 12
+    } else {
+        return false
+    }
+    if chip == MCP3004 || chip == MCP3204 {
+        inputs = 4
+    } else {
+        inputs = 8
+    }
+    dev = spiDev
+    return true
+}
+
+// The voltage of input `channel` against ground (single-ended): 0..1023, or
+// 0..4095 with 12 bits. -1 when `channel` is out of range (0..7, or 0..3) or
+// the chip does not answer.
+export fn read(channel: int): int {
+    if channel < 0 || channel >= inputs {
+        return -1
+    }
+    return convert(0x08 | channel)
+}
+
+// Input `plus` minus input `minus` (pseudo-differential), which must be a
+// pair: 0 and 1, 2 and 3, 4 and 5, 6 and 7, either way round. 0 when `minus`
+// is the higher one (the result is not signed). -1 when they are not a pair
+// or the chip does not answer. The datasheet limits the `minus` input to
+// within 100 mV of ground: it is for a sensor's ground return (cancelling
+// noise common to both wires), not for the difference of two free voltages.
+export fn difference(plus: int, minus: int): int {
+    if plus < 0 || plus >= inputs || minus != (plus ^ 1) {
+        return -1
+    }
+    // D2 D1 D0 is the number of the IN+ input (datasheet table 5-2)
+    return convert(plus)
+}
+
+// A reading in millivolts for a reference of `vrefMv` millivolts (0..5500,
+// the chip's highest supply): raw * VREF / 1024 (or / 4096), rounded down.
+// -1 for a reading of -1, and for a `raw` above 4095 or a `vrefMv` out of range.
+export fn millivolts(raw: int, vrefMv: int): int {
+    if raw < 0 || raw > 4095 || vrefMv < 0 || vrefMv > 5500 {
+        return -1
+    }
+    // at most 4095 * 5500 = 22 522 500: fits in 32 bits
+    return (raw * vrefMv) >> width
+}
+
+// The resolution begin() selected: 10 or 12 bits.
+export fn bits(): int {
+    return width
+}
+
+// The number of inputs of the chip begin() selected: 4 or 8.
+export fn channels(): int {
+    return inputs
+}

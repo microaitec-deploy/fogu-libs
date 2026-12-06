@@ -1,0 +1,210 @@
+// mcu/drivers/keypad — a matrix keypad of 4 rows and 4 or 3 columns (the
+// membrane keypads of the starter kits: 16 keys "123A 456B 789C *0#D", or 12
+// keys without the letters): a key connects its row wire to its column wire.
+//
+//   import mcu from "mcu"
+//   import keypad from "mcu/drivers/keypad"
+//
+//   // the keypad's 8 wires, left to right: rows 1..4, then columns 1..4
+//   keypad.begin(mcu.pin("D9"), mcu.pin("D8"), mcu.pin("D7"), mcu.pin("D6"),
+//                mcu.pin("D5"), mcu.pin("D4"), mcu.pin("D3"), mcu.pin("D2"))
+//   loop {
+//       const k = keypad.key()          // "" or the key just pressed: "7", "#", "A"…
+//       if k != "" { print("key", k) }
+//       mcu.delay(10ms)                 // the time between two scans is the debounce
+//   }
+//
+// Keys are numbered row by row, 4 per row: 0..3 the top row ("1" "2" "3" "A"),
+// 12..15 the bottom row ("*" "0" "#" "D"); with 3 columns the numbers 3, 7, 11
+// and 15 never come. A set of keys is an int with bit n for key n.
+//
+// Scanning: all eight pins are inputs with the chip's pull-ups, so no
+// resistors are needed. One row at a time is driven low, the columns are
+// read 50 µs later (a pressed key of that row pulls its column low) and the
+// row becomes an input again. Rows are never driven high, so two keys
+// pressed together cannot short two pins. A scan takes about 0.25 ms.
+//
+// Debounce: poll() / key() scan once per call, and a set of keys counts when
+// two scans in a row saw the same one. Call them every 5..20 ms (contacts
+// bounce for a few ms): a key is then reported 5..40 ms after it went down,
+// once, and again only after it was seen released.
+//
+// Limits: the keypad has no diodes. Two keys at once are read correctly;
+// with three keys on the corners of a rectangle the fourth corner reads as
+// pressed too (the current finds its way through the three). A keypad that
+// is not connected reads as no key: there is nothing to detect. The 50 µs
+// before the columns are read are for the pull-ups (20..80 kΩ) to raise a
+// column the row before had pulled low, through the cable's capacitance; that
+// has not been measured on hardware. One keypad (begin() selects it).
+
+import mcu from "mcu"
+
+// How long a row is low before its columns are read, in µs.
+const SETTLE_US = 50
+
+let r1: pin = nil
+let r2: pin = nil
+let r3: pin = nil
+let r4: pin = nil
+let c1: pin = nil
+let c2: pin = nil
+let c3: pin = nil
+let c4: pin = nil
+let ncols = 0
+let ready = false
+// the keys' names, row by row
+let names = "123A456B789C*0#D"
+// the last scan, the last set two scans agreed on, and the keys of it that
+// poll() has reported
+let lastScan = 0
+let stable = 0
+let reported = 0
+
+// The columns that read low (bit 0 = column 1).
+fn readCols(): int {
+    let m = 0
+    if !c1.read() {
+        m = m | 1
+    }
+    if !c2.read() {
+        m = m | 2
+    }
+    if !c3.read() {
+        m = m | 4
+    }
+    if ncols == 4 {
+        if !c4.read() {
+            m = m | 8
+        }
+    }
+    return m
+}
+
+// Drives one row low, reads the columns and lets the row go.
+fn scanRow(r: pin): int {
+    r.low()
+    r.output()
+    mcu.delayUs(SETTLE_US)
+    const m = readCols()
+    r.inputPullUp()
+    return m
+}
+
+fn start(columns: int) {
+    r1.inputPullUp()
+    r2.inputPullUp()
+    r3.inputPullUp()
+    r4.inputPullUp()
+    c1.inputPullUp()
+    c2.inputPullUp()
+    c3.inputPullUp()
+    if columns == 4 {
+        c4.inputPullUp()
+    }
+    ncols = columns
+    lastScan = 0
+    stable = 0
+    reported = 0
+    ready = true
+}
+
+// Takes the pins of a 4x4 keypad: rows 1..4 (top to bottom), columns 1..4
+// (left to right); all are made inputs with pull-ups. Always true: a keypad
+// cannot be detected.
+export fn begin(row1: pin, row2: pin, row3: pin, row4: pin, col1: pin, col2: pin, col3: pin, col4: pin): bool {
+    r1 = row1
+    r2 = row2
+    r3 = row3
+    r4 = row4
+    c1 = col1
+    c2 = col2
+    c3 = col3
+    c4 = col4
+    start(4)
+    return true
+}
+
+// The same for a keypad of 4 rows and 3 columns (12 keys). Always true.
+export fn begin4x3(row1: pin, row2: pin, row3: pin, row4: pin, col1: pin, col2: pin, col3: pin): bool {
+    r1 = row1
+    r2 = row2
+    r3 = row3
+    r4 = row4
+    c1 = col1
+    c2 = col2
+    c3 = col3
+    start(3)
+    return true
+}
+
+// One scan, without debounce: the set of keys that are down right now (bit n
+// = key n, 0 = none). 0 before begin().
+export fn scan(): int {
+    if !ready {
+        return 0
+    }
+    return scanRow(r1) | (scanRow(r2) << 4) | (scanRow(r3) << 8) | (scanRow(r4) << 12)
+}
+
+// Scans once and returns the number (0..15) of a key that went down, or -1
+// when there is none (and before begin()). Call it every 5..20 ms. Keys
+// that went down together come one per call, the lowest number first.
+export fn poll(): int {
+    if !ready {
+        return -1
+    }
+    const now = scan()
+    if now == lastScan {
+        stable = now
+    }
+    lastScan = now
+    // a key that was released may be reported again
+    reported = reported & stable
+    const fresh = stable & ~reported
+    for i in 0..16 {
+        if ((fresh >> i) & 1) != 0 {
+            reported = reported | (1 << i)
+            return i
+        }
+    }
+    return -1
+}
+
+// poll() with the key's name: "" when no key went down, else one character
+// ("5", "#", "A").
+export fn key(): str {
+    return name(poll())
+}
+
+// The name of key n (0..15), one character; "" for any other number.
+export fn name(n: int): str {
+    if n < 0 || n > 15 {
+        return ""
+    }
+    return names.slice(n, n + 1)
+}
+
+// Sets the names of the 16 keys, row by row (the default is
+// "123A456B789C*0#D"; a 4x3 keypad needs no other: its keys are the same
+// without the last column). False (unchanged) unless the text has 16 characters.
+export fn layout(text: str): bool {
+    if text.len() != 16 {
+        return false
+    }
+    names = text
+    return true
+}
+
+// The set of keys that are down, as of the last poll() / key() (debounced):
+// bit n = key n.
+export fn down(): int {
+    return stable
+}
+
+// Whether key n (0..15) is down, as of the last poll() / key().
+export fn isDown(n: int): bool {
+    if n < 0 || n > 15 {
+        return false
+    }
+    return ((stable >> n) & 1) != 0
+}

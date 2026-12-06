@@ -1,0 +1,114 @@
+// Inline client ↔ TCP clients (fogu:mqtt): both directions, wildcards,
+// retained messages, QoS 0/1/2, binary payloads, MQTT 5 properties.
+import mqttd from "../main.fg"
+import mqtt from "fogu:mqtt"
+import { subscribed } from "./_util.fg"
+
+const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+const c = b.inline()
+
+// inline publish → TCP subscriber
+const m = mqtt.connect(b.url, { clientId: "tcp-sub" })?
+m.subscribe("sensors/+/temp", { qos: 1 })?
+subscribed(b, "tcp-sub", "sensors/+/temp")
+c.publish("sensors/k1/temp", "21.5", { qos: 1 })?
+c.publish("sensors/k1/humidity", "40")?          // not matched
+c.publish("sensors/k2/temp", 22.25, { qos: 1 })?   // numbers travel as JSON text
+let r = m.next(2s)
+print("tcp got", r.topic, r.data, r.qos)
+r = m.next(2s)
+print("tcp got", r.topic, r.data, r.qos)
+print("nothing else:", m.next(100ms))
+
+// TCP publish → inline subscriber, wildcards
+const all = c.subscribe("#")?
+const plus = c.subscribe("home/+/light")?
+const deep = c.subscribe(["home/#", "office/#"])?
+const p = mqtt.connect(b.url, { clientId: "tcp-pub" })?
+p.publish("home/kitchen/light", "on", { qos: 1 })?
+p.publish("home/kitchen/light/state", "dimmed", { qos: 2 })?
+p.publish("office", "open")?
+p.publish("$SYS/test", "hidden")?
+const fromAll = all.next(2s)
+print("#:", fromAll.topic, fromAll.payload, fromAll.qos, fromAll.clientId)
+print("#:", all.next(2s).topic, all.next(2s).topic)
+print("# does not see $SYS:", all.next(100ms))
+print("+:", plus.next(2s).topic, plus.next(100ms))
+const d = deep.drain()
+let ds = []
+let tries = 0
+while len(ds) < 3 && tries < 100 {
+    for x in deep.drain() {
+        ds.push(x.topic)
+    }
+    if len(ds) < 3 {
+        deep.next(20ms)
+    }
+    tries += 1
+}
+print("multi:", d.map((x) => x.topic).concat(ds))
+
+// retained: a new subscriber gets the last value; an empty payload clears it
+c.publish("status/door", "closed", { retain: true })?
+c.publish("status/window", "open", { retain: true, qos: 1 })?
+const late = mqtt.connect(b.url, { clientId: "late" })?
+late.subscribe("status/#", { qos: 1 })?
+subscribed(b, "late", "status/#")
+const r1 = late.next(2s)
+const r2 = late.next(2s)
+print("retained:", r1.topic, r1.data, r1.retain, r2.topic, r2.data, r2.retain, r2.qos)
+print("b.retained:", b.retained().map((x) => x.topic + "=" + x.payload))
+c.publish("status/door", "", { retain: true })?
+print("after clear:", b.retained("status/#").map((x) => x.topic))
+const inl = c.subscribe("status/+")?
+print("inline retained:", inl.next(1s).topic, inl.tryNext())
+
+// binary payloads: payload is the buffer, bytes too
+const bin = c.subscribe("bin")?
+m.subscribe("bin", { qos: 1 })?
+subscribed(b, "tcp-sub", "bin")
+c.publish("bin", bytes([0, 255, 1]), { qos: 1 })?
+const bm = bin.next(2s)
+print("binary:", typeof(bm.payload), bm.bytes.hex(), len(bm.bytes))
+const tb = m.next(2s)
+print("binary over tcp:", typeof(tb.data), len(tb.data))
+c.publish("bin", bytes("héllo"))?
+m.next(2s)
+const tm = bin.next(1s)
+print("utf8 buffer:", typeof(tm.payload), tm.payload, tm.text())
+const jm = c.subscribe("json")?
+c.publish("json", { a: 1, b: [true] })?
+print("json:", jm.next(1s).json())
+
+// QoS 2 from the inline client to a TCP subscriber
+m.subscribe("q2", { qos: 2 })?
+subscribed(b, "tcp-sub", "q2")
+c.publish("q2", "exactly once", { qos: 2 })?
+const q = m.next(2s)
+print("qos2:", q.data, q.qos)
+
+// MQTT 5 properties travel both ways
+const v5 = mqtt.connect(b.url, { clientId: "v5", version: 5 })?
+v5.subscribe("rpc/#", { qos: 1 })?
+subscribed(b, "v5", "rpc/#")
+c.publish("rpc/req", "ping", { qos: 1, contentType: "text/plain", responseTopic: "rpc/resp", correlationData: "42", userProperties: { app: "test" } })?
+const pm = v5.next(2s)
+print("v5:", pm.data, pm.contentType, pm.responseTopic, pm.correlationData, pm.userProperties)
+const props = c.subscribe("rpc/resp")?
+v5.publish("rpc/resp", "pong", { qos: 1, contentType: "text/plain", userProperties: { k: "v" } })?
+const pr = props.next(2s)
+print("v5 → inline:", pr.payload, pr.props.contentType, pr.props.userProperties)
+print("v5 own message (rpc/#):", v5.next(2s).topic)
+// noLocal: a client does not get its own messages
+v5.subscribe("echo", { noLocal: true })?
+subscribed(b, "v5", "echo")
+v5.publish("echo", "mine")?
+print("noLocal:", v5.next(300ms))
+
+// matching helpers
+print(mqttd.matches("a/+/c", "a/b/c"), mqttd.matches("#", "$SYS/x"), mqttd.validFilter("a/#/b"), fromAll.matches("home/#"))
+
+for x in [m, p, late, v5] {
+    x.close()
+}
+b.close()

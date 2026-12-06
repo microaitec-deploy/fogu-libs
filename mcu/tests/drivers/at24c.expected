@@ -1,0 +1,130 @@
+# the memory starts with 46 6F 67 75 ("Fogu"), the rest is erased (FF = 255);
+# position 4096 is outside a 4096-byte chip
+begin true 4096
+read 4 Fogu 255 -1
+byte true 165
+write true true
+read back true true
+end 4 255
+out of range 0 0 0 0 false false false false false
+at24c256 true true true
+# the chip takes the frame, then never answers again: 25 polls 1 ms apart and a last one
+timeout true false false
+absent false 0 -1 false
+bad begin false false false 4096
+done
+# begin: the address alone
+[i2c] W 0x57:
+[i2c] W 0x57: 00 00
+[i2c] R 0x57: 46 6F 67 75
+# 4095 = 0x0FFF
+[i2c] W 0x57: 0F FF
+[i2c] R 0x57: FF
+# a write cycle of 5 ms: the polls come 0.1, 1.2, 2.3, 3.4 and 4.5 ms after the STOP
+# (refused), then at 5.6 ms (answered); a bus byte takes 0.1 ms in the simulator
+[i2c] W 0x57: 00 64 A5
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] W 0x57:
+[i2c] W 0x57: 00 64
+[i2c] R 0x57: A5
+# from 20 (0x14): 32 - 20 = 12 bytes end the page, the other 20 start the next (0x20)
+[i2c] W 0x57: 00 14 80 81 82 83 84 85 86 87 88 89 8A 8B
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] W 0x57:
+[i2c] W 0x57: 00 20 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] W 0x57:
+# from 64 (0x40), a whole page: 30 bytes (the frame limit), then 2 at 94 (0x5E)
+[i2c] W 0x57: 00 40 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] W 0x57:
+[i2c] W 0x57: 00 5E 9E 9F
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] NACK 0x57
+[i2c] W 0x57:
+[i2c] W 0x57: 00 14
+[i2c] R 0x57: 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F
+[i2c] W 0x57: 00 40
+[i2c] R 0x57: 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F
+# 4092 = 0x0FFC
+[i2c] W 0x57: 0F FC
+[i2c] R 0x57: FF FF FF FF
+# the AT24C256: 32736 = 0x7FE0, 32 bytes before the end of a 64-byte page: 30 + 2 at 0x7FFE
+[i2c] W 0x56:
+[i2c] W 0x56: 7F E0 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] W 0x56:
+[i2c] W 0x56: 7F FE 9E 9F
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] NACK 0x56
+[i2c] W 0x56:
+[i2c] W 0x56: 7F E0
+[i2c] R 0x56: 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F
+# the chip that stays busy: 25 polls and the last one by write(), one more by ready()
+[i2c] W 0x50:
+[i2c] W 0x50: 00 00 01
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+[i2c] NACK 0x50
+# nothing at 0x51: begin, read, readByte, writeByte
+[i2c] NACK 0x51
+[i2c] NACK 0x51
+[i2c] NACK 0x51
+[i2c] NACK 0x51
+# the AT24C32 from 0x0010 to 0x006F: nothing outside 20..51, 64..95 and 100 was touched
+[eeprom] 0010: FF FF FF FF 80 81 82 83 84 85 86 87 88 89 8A 8B
+[eeprom] 0020: 8C 8D 8E 8F 90 91 92 93 94 95 96 97 98 99 9A 9B
+[eeprom] 0030: 9C 9D 9E 9F FF FF FF FF FF FF FF FF FF FF FF FF
+[eeprom] 0040: 80 81 82 83 84 85 86 87 88 89 8A 8B 8C 8D 8E 8F
+[eeprom] 0050: 90 91 92 93 94 95 96 97 98 99 9A 9B 9C 9D 9E 9F
+[eeprom] 0060: FF FF FF FF A5 FF FF FF FF FF FF FF FF FF FF FF
