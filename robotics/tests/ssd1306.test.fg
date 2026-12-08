@@ -88,7 +88,7 @@ struct FakeOled {
 
 test("init sequence 128x64", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x3C, new FakeOled())
+    let chip = bus.attach(0x3C, new FakeOled())
     let oled = new SSD1306(bus)
     oled.begin()?
     expect(chip.commands).toEqual([
@@ -102,7 +102,7 @@ test("init sequence 128x64", (): error => {
 
 test("128x32 uses sequential COM pins and 31 multiplex", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x3D, new FakeOled())
+    let chip = bus.attach(0x3D, new FakeOled())
     let oled = new SSD1306(bus, 128, 32, 0x3D)
     oled.begin()?
     expect(chip.multiplex).toBe(31)
@@ -113,7 +113,7 @@ test("128x32 uses sequential COM pins and 31 multiplex", (): error => {
 
 test("show() transfers the framebuffer in chunks", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x3C, new FakeOled())
+    let chip = bus.attach(0x3C, new FakeOled())
     let oled = new SSD1306(bus)
     oled.begin()?
     oled.fb.pixel(0, 0)
@@ -172,7 +172,7 @@ test("contrast, invert, power, rotation, scroll", (): error => {
 
 test("SH1106 page addressing with the 2 column offset", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x3C, new FakeOled(132))
+    let chip = bus.attach(0x3C, new FakeOled(132))
     let oled = new SSD1306(bus, 128, 64, 0x3C, { sh1106: true })
     oled.begin()?
     expect(chip.commands.contains([0x20, 0x00])).toBe(false)

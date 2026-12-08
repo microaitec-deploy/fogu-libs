@@ -181,7 +181,7 @@ export fn constraints(top, boardName, pins, opts = nil) {
     for port in top.ports() {
         const value = pins[port.name]
         if value == nil { return nil, error(`fpga: port '${port.name}' of ${top.name} has no pin`) }
-        const list = match typeof(value) == "list" { true => value, false => [value] }
+        let list = match typeof(value) == "list" { true => value, false => [value] }
         if len(list) != port.width {
             return nil, error(`fpga: port '${port.name}' has ${port.width} bits but ${len(list)} pins were given`)
         }

@@ -6,7 +6,7 @@ import {
 } from "../components.fg"
 
 test("counter counts, wraps at max and holds without enable", () => {
-    const sim = simulate(counter({ width: 4, max: 9 }))?
+    let sim = simulate(counter({ width: 4, max: 9 }))?
     expect(sim.get("count")).toBe(0)
     sim.tick(3)
     expect(sim.get("count")).toBe(0)            // en is 0
@@ -25,7 +25,7 @@ test("counter counts, wraps at max and holds without enable", () => {
 })
 
 test("counter without max uses the whole width", () => {
-    const sim = simulate(counter({ width: 3 }))?
+    let sim = simulate(counter({ width: 3 }))?
     sim.set("en", 1)
     sim.tick(7)
     expect(sim.get("count")).toBe(7)
@@ -36,7 +36,7 @@ test("counter without max uses the whole width", () => {
 })
 
 test("shift register, MSB first and LSB first", () => {
-    const sim = simulate(shiftRegister({ width: 8 }))?
+    let sim = simulate(shiftRegister({ width: 8 }))?
     sim.set("en", 1)
     for bit in [1, 0, 1, 1, 0, 0, 1, 0] {
         sim.set("din", bit)
@@ -49,7 +49,7 @@ test("shift register, MSB first and LSB first", () => {
     sim.tick()
     expect(sim.get("q")).toBe(0x3C)             // load wins over en
 
-    const lsb = simulate(shiftRegister({ width: 4, lsbFirst: true }))?
+    let lsb = simulate(shiftRegister({ width: 4, lsbFirst: true }))?
     lsb.set("load", 1)
     lsb.set("data", 0b0101)
     lsb.tick()
@@ -66,13 +66,13 @@ test("shift register, MSB first and LSB first", () => {
 })
 
 test("synchronizer delays by its number of stages", () => {
-    const sim = simulate(synchronizer({ stages: 3 }))?
+    let sim = simulate(synchronizer({ stages: 3 }))?
     sim.set("din", 1)
     sim.tick(2)
     expect(sim.get("dout")).toBe(0)
     sim.tick()
     expect(sim.get("dout")).toBe(1)
-    const wide = simulate(synchronizer({ width: 4 }))?
+    let wide = simulate(synchronizer({ width: 4 }))?
     wide.set("din", 0xA)
     wide.tick()
     expect(wide.get("dout")).toBe(0)
@@ -81,7 +81,7 @@ test("synchronizer delays by its number of stages", () => {
 })
 
 test("edge detector pulses for one cycle", () => {
-    const sim = simulate(edgeDetector())?
+    let sim = simulate(edgeDetector())?
     let trace = []
     for level in [0, 1, 1, 0, 0, 1] {
         sim.set("din", level)
@@ -93,7 +93,7 @@ test("edge detector pulses for one cycle", () => {
 })
 
 test("debouncer ignores bounces shorter than its window", () => {
-    const sim = simulate(debouncer({ ticks: 8 }))?
+    let sim = simulate(debouncer({ ticks: 8 }))?
     // Bounce: changes every 3 cycles, never stable for 8.
     for i in 0..10 {
         sim.set("din", (i + 1) % 2)
@@ -116,7 +116,7 @@ test("debouncer ignores bounces shorter than its window", () => {
 })
 
 test("pwm is high for duty counts out of 2^width", () => {
-    const sim = simulate(pwm({ width: 4 }))?
+    let sim = simulate(pwm({ width: 4 }))?
     for duty in [0, 1, 5, 15] {
         sim.set("duty", duty)
         let high = 0
@@ -131,7 +131,7 @@ test("pwm is high for duty counts out of 2^width", () => {
 
 test("clock divider: one tick per div cycles and a slow square wave", () => {
     for div in [2, 5, 6] {
-        const sim = simulate(clockDivider({ div: div }))?
+        let sim = simulate(clockDivider({ div: div }))?
         let ticks = 0
         let high = 0
         let period = []

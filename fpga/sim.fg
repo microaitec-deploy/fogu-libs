@@ -186,7 +186,7 @@ fn cx(e, env, st) {
         }
     }
     // memread: an address past the last word reads 0 (Verilog gives x).
-    const words = st.mems[env.mems[e.mem.name]]
+    let words = st.mems[env.mems[e.mem.name]]
     const depth = e.mem.depth
     const addr = cx(e.args[0], env, st)
     return fn() {
@@ -211,7 +211,7 @@ fn cstmts(list, env, st, dest) {
             const depth = s.mem.depth
             const addr = cx(s.addr, env, st)
             const data = cx(s.data, env, st)
-            const queue = st.memQueue
+            let queue = st.memQueue
             fns.push(fn() {
                 const a = addr()
                 if a < depth { queue.push([mi, a, data()]) }
@@ -341,7 +341,7 @@ fn elaborate(st, m, prefix, overrides, scope) {
     for a in m.assigns {
         const i = env.sigs[a.target.name]
         const f = cx(a.expr, env, st)
-        const deps = []
+        let deps = []
         depsOf(a.expr, env, deps)
         st.nodes.push({ targets: [i], deps: deps, run: fn() { vals[i] = f() }, what: prefix + a.target.name })
     }
@@ -349,8 +349,8 @@ fn elaborate(st, m, prefix, overrides, scope) {
         const i = env.sigs[t.pad.name]
         const oe = cx(t.oe, env, st)
         let out = cx(t.out, env, st)
-        const ext = st.ext
-        const deps = []
+        let ext = st.ext
+        let deps = []
         depsOf(t.oe, env, deps)
         depsOf(t.out, env, deps)
         st.nodes.push({
@@ -368,10 +368,10 @@ fn elaborate(st, m, prefix, overrides, scope) {
         st.pads[prefix + t.pad.name] = i
     }
     for p in m.procs {
-        const targets = []
+        let targets = []
         stmtTargets(p.body, env, targets)
         if p.kind == "comb" {
-            const all = []
+            let all = []
             stmtDeps(p.body, env, all)
             const deps = all.filter((d) => !targets.contains(d))
             st.nodes.push({ targets: targets, deps: deps, run: cstmts(p.body, env, st, vals), what: `${prefix}comb process` })
@@ -407,7 +407,7 @@ fn elaborate(st, m, prefix, overrides, scope) {
         }
     }
     for inst in m.instances {
-        const childScope = { name: inst.name, sigs: [], children: [] }
+        let childScope = { name: inst.name, sigs: [], children: [] }
         scope.children.push(childScope)
         const [cenv, err] = elaborate(st, inst.module, `${prefix}${inst.name}.`, inst.params, childScope)
         if err != nil { return nil, err }
@@ -418,7 +418,7 @@ fn elaborate(st, m, prefix, overrides, scope) {
             if port.role == "input" {
                 const e = match isExpr(value) { true => value, false => lit(value, port.width) }
                 const f = cx(e, env, st)
-                const deps = []
+                let deps = []
                 depsOf(e, env, deps)
                 st.nodes.push({ targets: [ci], deps: deps, run: fn() { vals[ci] = f() }, what: st.names[ci] })
             } else {
@@ -614,8 +614,8 @@ export struct Sim {
     fn eval() {
         let vals = this.vals
         let next = this.next
-        const order = this.order
-        const syncs = this.syncs
+        let order = this.order       // let: a const would freeze the simulator's own lists
+        let syncs = this.syncs
         const count = len(order)
         let rounds = 0
         loop {
@@ -728,7 +728,7 @@ export struct Sim {
 
     fn dump() {
         if !this.tracing { return }
-        const vals = this.vals
+        let vals = this.vals
         let dumped = this.dumped
         const first = len(dumped) == 0
         let stamped = this.stamp == this.time

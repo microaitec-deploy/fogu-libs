@@ -4,7 +4,7 @@ import { MockI2C, MockSPI, MockPin, MockGPIO, RegisterDevice, CommandDevice } fr
 
 test("register device: pointer, auto increment, write log", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x48, new RegisterDevice())
+    let chip = bus.attach(0x48, new RegisterDevice())
     chip.set(0x10, [0xDE, 0xAD, 0xBE, 0xEF])
     expect((bus.writeRead(0x48, [0x10], 4)?).hex()).toBe("deadbeef")
     bus.write(0x48, [0x20, 1, 2, 3])?
@@ -58,7 +58,7 @@ test("I2CDevice register helpers", (): error => {
 
 test("16-bit register pointers and hooks", (): error => {
     let bus = new MockI2C()
-    const rom = bus.attach(0x50, new RegisterDevice(4096, 2))
+    let rom = bus.attach(0x50, new RegisterDevice(4096, 2))
     bus.write(0x50, [0x01, 0x00, 0xAA, 0xBB])?
     expect(rom.get(0x100)).toBe(0xAA)
     expect((bus.writeRead(0x50, [0x01, 0x01], 1)?)[0]).toBe(0xBB)
@@ -79,7 +79,7 @@ test("16-bit register pointers and hooks", (): error => {
 
 test("command device", (): error => {
     let bus = new MockI2C()
-    const dev = bus.attach(0x44, new CommandDevice((cmd) => {
+    let dev = bus.attach(0x44, new CommandDevice((cmd) => {
         if cmd == [0x24, 0x00] { return [1, 2, 3] }
         return nil
     }))
@@ -108,13 +108,13 @@ test("spi mock and SPIDevice with chip select", (): error => {
 
 test("pins and helpers", (): error => {
     let gpio = new MockGPIO()
-    const led = gpio.pin(13)
+    let led = gpio.pin(13)
     led.mode("out")
     led.write(true)
     led.write(0)
     expect(led.history).toEqual([1, 0])
     expect(gpio.pin(13).direction).toBe("out")
-    const btn = gpio.pin(2)
+    let btn = gpio.pin(2)
     btn.mode("pullup")
     expect(btn.read()?).toBe(1)
     btn.drive(0)

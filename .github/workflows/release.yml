@@ -1,0 +1,25 @@
+# A tag <name>-v<version> packs <name>/ as <name>-<version>.tar.gz and releases it.
+name: release
+on:
+  push:
+    tags: ["*-v*"]
+permissions:
+  contents: write
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          lib="${tag%-v*}"
+          ver="${tag##*-v}"
+          test -f "$lib/fogu.json" || { echo "no library '$lib'"; exit 1; }
+          grep -Eq "\"version\": *\"$ver\"" "$lib/fogu.json" || { echo "$lib/fogu.json is not version $ver"; exit 1; }
+          file="$lib-$ver.tar.gz"
+          tar czf "$file" --exclude=.git --exclude='*.tmp.*' "$lib"
+          sha256sum "$file" | cut -d' ' -f1 > "$file.sha256"
+          gh release create "$tag" "$file" "$file.sha256" --title "$lib $ver" --notes "\`fogu add $lib@$ver\`"

@@ -23,7 +23,7 @@ test("gpio: direction, write and read go to the kernel files", (): error => {
     const root = fakeTree("gpio")
     let gpio = new SysfsGpio(root + "/gpio")
     expect(gpio.available()).toBe(true)
-    const pin = gpio.pin(17)
+    let pin = gpio.pin(17)
     pin.mode("out")?
     expect(fs.readText(root + "/gpio/gpio17/direction")?).toBe("out")
     pin.write(true)?

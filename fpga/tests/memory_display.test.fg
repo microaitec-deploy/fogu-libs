@@ -5,7 +5,7 @@ import { emit } from "../verilog.fg"
 import { fifo, ramSinglePort, ramDualPort, sevenSegment, sevenSegmentMux, vgaTiming, SEGMENTS } from "../components.fg"
 
 test("fifo keeps order, reports full and empty, ignores bad operations", () => {
-    const sim = simulate(fifo({ width: 8, depth: 4 }))?
+    let sim = simulate(fifo({ width: 8, depth: 4 }))?
     sim.eval()
     expect([sim.get("empty"), sim.get("full"), sim.get("count")]).toEqual([1, 0, 0])
     sim.set("rd_en", 1)                         // read when empty: ignored
@@ -34,7 +34,7 @@ test("fifo keeps order, reports full and empty, ignores bad operations", () => {
 })
 
 test("fifo matches a queue under random traffic", () => {
-    const sim = simulate(fifo({ width: 6, depth: 8 }))?
+    let sim = simulate(fifo({ width: 6, depth: 8 }))?
     math.seed(42)
     let model = []
     let checked = 0
@@ -72,7 +72,7 @@ test("fifo depth must be a power of two", () => {
 })
 
 test("single-port RAM: synchronous read, old data on a simultaneous write", () => {
-    const sim = simulate(ramSinglePort({ width: 8, depth: 16, init: [7, 8, 9] }))?
+    let sim = simulate(ramSinglePort({ width: 8, depth: 16, init: [7, 8, 9] }))?
     sim.set("addr", 1)
     sim.tick()
     expect(sim.get("dout")).toBe(8)             // initial contents
@@ -94,7 +94,7 @@ test("single-port RAM: synchronous read, old data on a simultaneous write", () =
 })
 
 test("dual-port RAM: independent write and read clocks", () => {
-    const sim = simulate(ramDualPort({ width: 12, depth: 32 }))?
+    let sim = simulate(ramDualPort({ width: 12, depth: 32 }))?
     sim.set("we", 1)
     for i in 0..32 {
         sim.set("waddr", i)
@@ -117,8 +117,8 @@ test("dual-port RAM: independent write and read clocks", () => {
 })
 
 test("seven-segment decoder shows every hex digit", () => {
-    const sim = simulate(sevenSegment())?
-    const low = simulate(sevenSegment({ activeLow: true }))?
+    let sim = simulate(sevenSegment())?
+    let low = simulate(sevenSegment({ activeLow: true }))?
     for digit in 0..16 {
         sim.set("hex", digit)
         low.set("hex", digit)
@@ -132,7 +132,7 @@ test("seven-segment decoder shows every hex digit", () => {
 })
 
 test("seven-segment multiplexer scans the digits", () => {
-    const sim = simulate(sevenSegmentMux({ digits: 4, refresh: 3 }))?
+    let sim = simulate(sevenSegmentMux({ digits: 4, refresh: 3 }))?
     sim.set("value", 0x1A2F)
     let seen = []
     for i in 0..12 {
@@ -148,7 +148,7 @@ test("seven-segment multiplexer scans the digits", () => {
     sim.eval()
     expect(sim.get("an")).toBe(1)               // wraps to digit 0
 
-    const low = simulate(sevenSegmentMux({ digits: 2, refresh: 1, activeLow: true }))?
+    let low = simulate(sevenSegmentMux({ digits: 2, refresh: 1, activeLow: true }))?
     low.set("value", 0x48)
     low.eval()
     expect([low.get("an"), low.get("seg")]).toEqual([0b10, SEGMENTS[8] ^ 0x7F])
@@ -159,7 +159,7 @@ test("seven-segment multiplexer scans the digits", () => {
 
 test("VGA timing: counts, sync pulses and visible area of a small mode", () => {
     const cfg = { hVisible: 8, hFront: 2, hSync: 3, hBack: 4, vVisible: 5, vFront: 1, vSync: 2, vBack: 3 }
-    const sim = simulate(vgaTiming(cfg))?
+    let sim = simulate(vgaTiming(cfg))?
     const hTotal = 17
     const vTotal = 11
     let active = 0
@@ -194,7 +194,7 @@ test("VGA timing defaults are 640x480 at 60 Hz, 800x525 in total", () => {
     expect(text).toContain("y == 10'd524")
     expect(text).toContain("(x >= 10'd656) & (x < 10'd752)")
     expect(text).toContain("(y >= 10'd490) & (y < 10'd492)")
-    const high = simulate(vgaTiming({ hsyncActiveLow: false, vsyncActiveLow: false }))?
+    let high = simulate(vgaTiming({ hsyncActiveLow: false, vsyncActiveLow: false }))?
     high.eval()
     expect([high.get("hsync"), high.get("vsync")]).toEqual([0, 0])
 })

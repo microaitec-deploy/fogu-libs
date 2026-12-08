@@ -102,7 +102,7 @@ test("timeout and period encodings (reference arithmetic)", () => {
 
 test("begin: data init, SPAD map, tuning settings, calibrations", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x29, new FakeVl53())
+    let c = bus.attach(0x29, new FakeVl53())
     let tof = new VL53L0X(bus)
     expect(tof.begin()?).toBe(0xEE)
     expect(tof.stopVariable).toBe(0x3C)
@@ -152,7 +152,7 @@ test("begin: data init, SPAD map, tuning settings, calibrations", (): error => {
 
 test("timing budget", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x29, new FakeVl53())
+    let c = bus.attach(0x29, new FakeVl53())
     let tof = new VL53L0X(bus)
     tof.begin()?
     expect(tof.getMeasurementTimingBudget()?).toBe(33823)
@@ -169,7 +169,7 @@ test("timing budget", (): error => {
 
 test("long range profile: signal limit and VCSEL periods", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x29, new FakeVl53())
+    let c = bus.attach(0x29, new FakeVl53())
     let tof = new VL53L0X(bus)
     tof.begin()?
     tof.longRange()?
@@ -201,7 +201,7 @@ test("long range profile: signal limit and VCSEL periods", (): error => {
 
 test("single-shot and continuous ranging", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x29, new FakeVl53())
+    let c = bus.attach(0x29, new FakeVl53())
     let tof = new VL53L0X(bus)
     tof.begin()?
     let n = len(c.writes)

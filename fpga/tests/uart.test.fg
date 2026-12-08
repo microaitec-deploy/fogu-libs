@@ -34,7 +34,7 @@ test("divisor is the rounded ratio of clock and baud", () => {
 })
 
 test("transmitter: start bit, eight data bits LSB first, stop bit", () => {
-    const sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?       // 4 cycles per bit
+    let sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?       // 4 cycles per bit
     expect(sim.get("tx")).toBe(1)
     expect(sim.get("ready")).toBe(1)
     sim.set("data", 0xA5)
@@ -58,7 +58,7 @@ test("transmitter: start bit, eight data bits LSB first, stop bit", () => {
 })
 
 test("transmitter sends back-to-back bytes when valid stays high", () => {
-    const sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?
+    let sim = simulate(uartTx({ clkHz: 400, baud: 100 }))?
     sim.set("valid", 1)
     sim.set("data", 0x0F)
     let seen = []
@@ -79,10 +79,10 @@ test("transmitter sends back-to-back bytes when valid stays high", () => {
 
 test("receiver decodes frames at the nominal, a slow and a fast baud rate", () => {
     for cycles in [40, 41, 39] {                                    // nominal is 40: 2.5 % slow and fast
-        const sim = simulate(uartRx({ clkHz: 4000, baud: 100 }))?
+        let sim = simulate(uartRx({ clkHz: 4000, baud: 100 }))?
         sim.set("rx", 1)
         sim.tick(5)
-        const out = { bytes: [], errors: 0 }
+        let out = { bytes: [], errors: 0 }
         for byte in [0x00, 0xFF, 0x55, 0xA3, 0x80, 0x01] {
             drive(sim, frame(byte), cycles, out)
         }
@@ -93,10 +93,10 @@ test("receiver decodes frames at the nominal, a slow and a fast baud rate", () =
 })
 
 test("receiver reports a frame error and drops the byte", () => {
-    const sim = simulate(uartRx({ clkHz: 800, baud: 100 }))?
+    let sim = simulate(uartRx({ clkHz: 800, baud: 100 }))?
     sim.set("rx", 1)
     sim.tick(4)
-    const out = { bytes: [], errors: 0 }
+    let out = { bytes: [], errors: 0 }
     let broken = frame(0x42)
     broken[9] = 0                                                   // stop bit low
     drive(sim, broken, 8, out)
@@ -109,7 +109,7 @@ test("receiver reports a frame error and drops the byte", () => {
 })
 
 test("receiver ignores a glitch shorter than half a bit", () => {
-    const sim = simulate(uartRx({ clkHz: 1600, baud: 100 }))?      // 16 cycles per bit
+    let sim = simulate(uartRx({ clkHz: 1600, baud: 100 }))?      // 16 cycles per bit
     sim.set("rx", 1)
     sim.tick(4)
     const out = { bytes: [], errors: 0 }
@@ -132,7 +132,7 @@ test("loopback: what the transmitter sends, the receiver gets", () => {
     const line = top.wire("line")
     top.instance(uartTx({ clkHz: 1000, baud: 100 }), "u_tx", { clk: clk, rst: rst, data: data, valid: valid, ready: ready, tx: line })
     top.instance(uartRx({ clkHz: 1000, baud: 100 }), "u_rx", { clk: clk, rst: rst, rx: line, data: got, valid: gotValid })
-    const sim = simulate(top)?
+    let sim = simulate(top)?
     const sent = [0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x00, 0xFF]
     let received = []
     let next = 0

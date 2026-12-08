@@ -207,7 +207,7 @@ test("4-wire full-step and half-step sequences", () => {
         }
         expect(changed).toBe(1)
     }
-    const pins = [new MockPin(1), new MockPin(2), new MockPin(3), new MockPin(4)]
+    let pins = [new MockPin(1), new MockPin(2), new MockPin(3), new MockPin(4)]
     let m = new Stepper(fullStepOutput(pins[0], pins[1], pins[2], pins[3]))
     m.setMaxSpeed(100)
     m.setAcceleration(100)

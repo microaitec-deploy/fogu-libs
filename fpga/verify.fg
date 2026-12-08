@@ -155,7 +155,7 @@ export fn replay(top, rec, opts = nil) {
 // on one clock), then replays the run on the Verilog with Icarus Verilog.
 // Returns what `replay` returns; a mismatch is `ok: false`, not an error.
 export fn crossCheck(top, drive, opts = nil) {
-    const [sim, err] = simulate(top, { record: true })
+    let [sim, err] = simulate(top, { record: true })
     if err != nil { return nil, err }
     drive(sim)
     if sim.error != nil { return nil, sim.error }

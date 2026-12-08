@@ -108,7 +108,7 @@ export struct OmniDrive {
 
     // Wheel speeds -> body speeds { vx, vy, w } (Cramer's rule).
     forward(speeds: list): map {
-        const m = this.rows
+        let m = this.rows
         const d = det3(m)
         const col = (c) => {
             let t = []

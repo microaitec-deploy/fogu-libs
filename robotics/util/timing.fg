@@ -47,7 +47,7 @@ export struct Interval {
 
 // An empty lap list, stored as packed ints (8 bytes per lap).
 fn emptyLaps(): list<int> {
-    const laps: list<int> = []
+    let laps: list<int> = []
     return laps
 }
 

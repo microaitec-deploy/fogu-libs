@@ -81,7 +81,7 @@ export struct Eeprom {
 
     // Writes data (a list, buffer or str) starting at `mem`, page by page.
     write(mem: int, data) {
-        const b = toBytes(data)
+        let b = toBytes(data)
         const bad = this.check(mem, len(b))
         if bad != nil { return nil, bad }
         let at = mem
@@ -104,7 +104,7 @@ export struct Eeprom {
     // (EEPROM cells wear out: about a million cycles). Returns the number
     // of bytes that were different.
     update(mem: int, data) {
-        const b = toBytes(data)
+        let b = toBytes(data)
         const old = this.read(mem, len(b))?
         let changed = 0
         let at = mem

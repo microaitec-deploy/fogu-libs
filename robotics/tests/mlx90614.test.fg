@@ -30,7 +30,7 @@ test("conversion", () => {
 
 test("temperatures and emissivity with PEC", (): error => {
     let bus = new MockI2C()
-    const state = { writes: [], badPec: false }
+    let state = { writes: [], badPec: false }
     bus.attach(0x5A, sim(state))
     let ir = new MLX90614(bus)
     expect(ir.ambientTemperature()?).toBeCloseTo(28.75, 1.0e-9)

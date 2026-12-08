@@ -29,8 +29,8 @@ test("frames carry a CRC per word (interface description examples)", () => {
 
 test("measurement floats", (): error => {
     let bus = new MockI2C()
-    const state = { last: nil, corrupt: false }
-    const dev = bus.attach(0x61, sim(state))
+    let state = { last: nil, corrupt: false }
+    let dev = bus.attach(0x61, sim(state))
     let s = new SCD30(bus)
     expect(s.begin(1013)?).toBe("3.66")
     expect(dev.commands[1]).toEqual(frame(0x0010, [1013]))
@@ -46,7 +46,7 @@ test("measurement floats", (): error => {
 
 test("configuration commands", (): error => {
     let bus = new MockI2C()
-    const state = { last: nil, corrupt: false }
+    let state = { last: nil, corrupt: false }
     bus.attach(0x61, sim(state))
     let s = new SCD30(bus)
     s.setInterval(2)?

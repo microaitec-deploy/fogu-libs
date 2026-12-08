@@ -372,7 +372,7 @@ struct Mcp3008 {
     }
 
     fn convert() {
-        const c = this.config
+        let c = this.config
         let sel = (c[1] << 2) | (c[2] << 1) | c[3]
         if this.channels.len() <= 4 {
             sel = sel & 3           // MCP3004 / MCP3204: D2 is a don't-care bit

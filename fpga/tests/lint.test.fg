@@ -69,7 +69,7 @@ test("the lint catches what it is meant to catch", () => {
 })
 
 test("every component passes the lint", () => {
-    const all = [
+    let all = [
         counter(), counter({ width: 12, max: 999 }), shiftRegister(), shiftRegister({ lsbFirst: true }),
         synchronizer(), edgeDetector(), debouncer(), pwm(), clockDivider({ div: 12 }),
         uartTx(), uartRx(), spiMaster(), spiMaster({ mode: 1 }), spiMaster({ mode: 2 }), spiMaster({ mode: 3 }),

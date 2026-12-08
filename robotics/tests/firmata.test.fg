@@ -16,7 +16,7 @@ struct DeadPort {
 }
 
 fn mpuChip(bus) {
-    const c = bus.attach(0x68, new RegisterDevice())
+    let c = bus.attach(0x68, new RegisterDevice())
     c.set(0x75, 0x68)
     c.set(0x3B, [0x40, 0x00, 0xE0, 0x00, 0x00, 0x00, 0xF2, 0xB8, 0x00, 0x83, 0xFE, 0xFA, 0x33, 0x2C])
     return c
@@ -89,7 +89,7 @@ test("against the simulated board: pins, analog, pwm, servo", (): error => {
     expect(fw.name).toBe("StandardFirmata.ino")
     expect([fw.major, fw.minor]).toEqual([2, 5])
 
-    const led = board.pin(13)
+    let led = board.pin(13)
     led.mode("out")?
     led.write(1)?
     expect(sim.modes[13]).toBe(MODE_OUTPUT)
@@ -97,7 +97,7 @@ test("against the simulated board: pins, analog, pwm, servo", (): error => {
     led.write(0)?
     expect(sim.pinValue(13)).toBe(0)
 
-    const button = board.pin(2)
+    let button = board.pin(2)
     button.mode("pullup")?
     expect(sim.modes[2]).toBe(MODE_PULLUP)
     sim.setInput(2, 1)
@@ -123,7 +123,7 @@ test("against the simulated board: pins, analog, pwm, servo", (): error => {
 
 test("a sensor driver runs unchanged over the Firmata I2C bus", (): error => {
     let chips = new MockI2C()
-    const c = mpuChip(chips)
+    let c = mpuChip(chips)
     let board = new Firmata(new FirmataSim(chips), 200)
     board.connect()?
     let imu = new MPU6050(board.i2c())

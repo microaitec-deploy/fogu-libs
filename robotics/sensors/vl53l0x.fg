@@ -126,7 +126,7 @@ export struct VL53L0X {
     // settings) and the reference calibrations. `io2v8` selects 2.8 V I/O
     // (the usual breakout boards) instead of 1.8 V.
     begin(io2v8: bool = true) {
-        const d = this.dev
+        let d = this.dev
         const id = d.readU8(REG_IDENTIFICATION_MODEL_ID)?
         if id != 0xEE { return nil, error("vl53l0x: unexpected model id 0x" + bytes([id]).hex()) }
 
@@ -209,7 +209,7 @@ export struct VL53L0X {
 
     // Reference SPAD count and type from the NVM: { count, aperture }.
     spadInfo() {
-        const d = this.dev
+        let d = this.dev
         d.writeU8(0x80, 0x01)?
         d.writeU8(0xFF, 0x01)?
         d.writeU8(0x00, 0x00)?
@@ -250,7 +250,7 @@ export struct VL53L0X {
 
     // The timeouts of the sequence steps, in MCLKs and microseconds.
     sequenceStepTimeouts(preRangeEnabled: bool) {
-        const d = this.dev
+        let d = this.dev
         const prePclks = this.getVcselPulsePeriod("pre")?
         const msrcReg = d.readU8(REG_MSRC_CONFIG_TIMEOUT_MACROP)?
         const msrcMclks = msrcReg + 1
@@ -318,7 +318,7 @@ export struct VL53L0X {
     // VCSEL pulse period in PCLKs: `kind` "pre" (12, 14, 16, 18) or "final"
     // (8, 10, 12, 14). Longer periods increase the range.
     setVcselPulsePeriod(kind: str, pclks: int) {
-        const d = this.dev
+        let d = this.dev
         const reg = encodeVcselPeriod(pclks)
         const en = this.sequenceStepEnables()?
         const t = this.sequenceStepTimeouts(en.preRange)?
@@ -381,7 +381,7 @@ export struct VL53L0X {
 
     // The preamble of every ranging start.
     writeStopVariable() {
-        const d = this.dev
+        let d = this.dev
         d.writeU8(0x80, 0x01)?
         d.writeU8(0xFF, 0x01)?
         d.writeU8(0x00, 0x00)?
@@ -395,7 +395,7 @@ export struct VL53L0X {
     // Continuous ranging: back-to-back when `periodMs` is 0, otherwise one
     // measurement every `periodMs` (timed mode).
     startContinuous(periodMs: int = 0) {
-        const d = this.dev
+        let d = this.dev
         this.writeStopVariable()?
         if periodMs != 0 {
             const osc = d.readU16BE(REG_OSC_CALIBRATE_VAL)?
@@ -411,7 +411,7 @@ export struct VL53L0X {
     }
 
     stopContinuous() {
-        const d = this.dev
+        let d = this.dev
         d.writeU8(REG_SYSRANGE_START, 0x01)?           // single shot: stops after the current one
         d.writeU8(0xFF, 0x01)?
         d.writeU8(0x00, 0x00)?
@@ -444,7 +444,7 @@ export struct VL53L0X {
 
     // One single-shot measurement, in millimetres.
     readSingle() {
-        const d = this.dev
+        let d = this.dev
         this.writeStopVariable()?
         d.writeU8(REG_SYSRANGE_START, 0x01)?
         // The start bit clears itself once the measurement has begun.
@@ -461,7 +461,7 @@ export struct VL53L0X {
 
     // VL53L0X_perform_single_ref_calibration().
     singleRefCalibration(vhvInitByte: int) {
-        const d = this.dev
+        let d = this.dev
         d.writeU8(REG_SYSRANGE_START, bor(0x01, vhvInitByte))?    // VL53L0X_REG_SYSRANGE_MODE_START_STOP
         this.waitInterrupt("the reference calibration")?
         d.writeU8(REG_SYSTEM_INTERRUPT_CLEAR, 0x01)?

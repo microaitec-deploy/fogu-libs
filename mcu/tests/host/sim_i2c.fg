@@ -573,7 +573,7 @@ struct Mcp4725 {
 
     fn write(b) {
         this.group.push(b)
-        const g = this.group
+        let g = this.group
         const fast = (g[0] & 0xC0) == 0
         if (fast && g.len() < 2) || (!fast && g.len() < 3) {
             return

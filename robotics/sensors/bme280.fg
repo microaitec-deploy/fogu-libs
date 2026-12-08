@@ -174,7 +174,7 @@ export struct BME280 {
 
     // Pressure in Pa (call compensateT first).
     compensateP(adcP: int): float {
-        const P = this.P
+        let P = this.P
         let v1 = this.tFine / 2.0 - 64000.0
         let v2 = v1 * v1 * P[6] / 32768.0
         v2 = v2 + v1 * P[5] * 2.0
@@ -191,7 +191,7 @@ export struct BME280 {
 
     // Relative humidity in % (call compensateT first).
     compensateH(adcH: int): float {
-        const H = this.H
+        let H = this.H
         let h = this.tFine - 76800.0
         h = (adcH - (H[4] * 64.0 + H[5] / 16384.0 * h)) * (H[2] / 65536.0 * (1.0 + H[6] / 67108864.0 * h * (1.0 + H[3] / 67108864.0 * h)))
         h = h * (1.0 - H[1] * h / 524288.0)

@@ -17,7 +17,7 @@ test("periodic and one-shot tasks on a made-up clock", () => {
 test("iterations limit, start delay, names", () => {
     let s = new Scheduler()
     let at = []
-    const t = s.every(50, (task) => at.push(task.lastMs), 3, 0, "blink")
+    let t = s.every(50, (task) => at.push(task.lastMs), 3, 0, "blink")
     for now in 0..40 { s.tick(now * 10) }
     expect(at).toEqual([0, 50, 100])
     expect(t.isDone()).toBe(true)
@@ -37,7 +37,7 @@ test("iterations limit, start delay, names", () => {
 test("fixed rate: no drift, late ticks skip lost periods", () => {
     let s = new Scheduler()
     let at = []
-    const t = s.every(100, (task) => at.push(task.lastMs))
+    let t = s.every(100, (task) => at.push(task.lastMs))
     s.tick(0)
     s.tick(105)            // 5 ms late: the next one is still due at 200
     s.tick(199)
@@ -55,7 +55,7 @@ test("enable, disable, cancel, interval change, tasks added by tasks", () => {
     let s = new Scheduler()
     let n = 0
     let child = 0
-    const t = s.every(10, (task) => {
+    let t = s.every(10, (task) => {
         n += 1
     })
     s.tick(0)

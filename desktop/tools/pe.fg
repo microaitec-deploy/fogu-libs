@@ -305,7 +305,7 @@ fn removeEntry(dir, key) {
 
 // Sets (or replaces) the resource type/name/lang.
 export fn setResource(tree, type, name, lang: int, data: buffer) {
-    const langs = ensureDir(ensureDir(tree, type), name)
+    let langs = ensureDir(ensureDir(tree, type), name)
     removeEntry(langs, lang)
     langs.entries.push({ id: lang, name: nil, dir: nil, data: data, codepage: 0 })
     return nil
@@ -317,7 +317,7 @@ fn ordered(entries) {
         true => -1
         _ => 1
     })
-    const ids = entries.filter((e) => e.name == nil).sort((a, b) => a.id - b.id)
+    let ids = entries.filter((e) => e.name == nil).sort((a, b) => a.id - b.id)
     return named.concat(ids)
 }
 
@@ -328,8 +328,8 @@ export fn serialize(tree, rva: int) {
     let named = []
     let cursor = 0
     const walk = fn(dir, self) {
-        const list = ordered(dir.entries)
-        const rec = { off: cursor, list: list }
+        let list = ordered(dir.entries)
+        let rec = { off: cursor, list: list }
         cursor += 16 + 8 * len(list)
         dirs.push(rec)
         for e in list {
@@ -451,11 +451,11 @@ fn groupIds(data) {
 // new group 32512) with the images of an .ico file. Other groups stay.
 export fn setIcon(tree, ico: buffer) {
     const images = parseIco(ico)?
-    const groups = ensureDir(tree, RT_GROUP_ICON)
-    const icons = ensureDir(tree, RT_ICON)
+    let groups = ensureDir(tree, RT_GROUP_ICON)
+    let icons = ensureDir(tree, RT_ICON)
     let key = APP_ICON_ID
     let lang = LANG_EN_US
-    const existing = ordered(groups.entries)
+    let existing = ordered(groups.entries)
     if len(existing) > 0 {
         const g = existing[0]
         key = g.name ?? g.id
@@ -578,7 +578,7 @@ export fn versionStrings(info) {
 
 // A VS_VERSIONINFO resource (language en-US, Unicode) with these strings.
 export fn versionResource(strings, version: str) {
-    const n = versionNumbers(version)
+    let n = versionNumbers(version)
     const fixed = bytes(52)
     fixed.writeU32(0, 0xFEEF04BD)
     fixed.writeU32(4, 0x00010000)
@@ -631,7 +631,7 @@ fn readBlock(b, at) {
 // fileVersion "1.2.3.0" under the key "$fileVersion".
 export fn parseVersion(data: buffer) {
     let out = {}
-    const root = readBlock(data, 0)
+    let root = readBlock(data, 0)
     if root == nil || root.key != "VS_VERSION_INFO" {
         return nil, error("not a version resource")
     }
@@ -811,7 +811,7 @@ export fn stamp(src: str, dest: str, opts) {
     if hasBundle(b) {
         return nil, error(`${src} already has an app appended: stamp the host first, then append the app`)
     }
-    const tree = resources(b)?
+    let tree = resources(b)?
     let icons = 0
     if opts.icon != nil {
         let ico = opts.icon
@@ -833,11 +833,11 @@ export fn stamp(src: str, dest: str, opts) {
 export fn inspect(file: str) {
     const b = readBytes(file)?
     const h = headers(b)?
-    const tree = resources(b, h)?
+    let tree = resources(b, h)?
     let info = { strings: {}, fileVersion: nil, icons: [], sections: h.sections.map((s) => s.name), machine: h.machine }
     const v = find(tree, RT_VERSION)
     if v != nil && len(v.dir.entries) > 0 && len(v.dir.entries[0].dir.entries) > 0 {
-        const [strings, verr] = parseVersion(v.dir.entries[0].dir.entries[0].data)
+        let [strings, verr] = parseVersion(v.dir.entries[0].dir.entries[0].data)
         if verr == nil {
             info.fileVersion = strings["$fileVersion"]
             strings.remove("$fileVersion")

@@ -8,6 +8,8 @@
 // every build and writes dist/latest.json. On a CI machine, pass the private
 // key in the environment variable FOGU_DESKTOP_UPDATE_KEY instead of the file.
 import fs from "fogu:fs"
+// all or nothing on a crash or a power cut (fs.writeAtomic, Fogu 0.8.10); writeText before it
+const writeFile = fs["writeAtomic"] ?? fs.writeText
 import json from "fogu:json"
 import path from "fogu:path"
 import regex from "fogu:regex"
@@ -52,7 +54,7 @@ if fs.exists(keyFile) && !force {
     fail(`${keyFile} exists (--force makes a new pair; apps signed with the old key will refuse updates signed with the new one)`)
 }
 const k = security.keypair()
-fs.writeText(keyFile, json.stringify(k) + "\n")?
+writeFile(keyFile, json.stringify(k) + "\n")?
 print("private key: " + keyFile + "  (secret: back it up, never commit it)")
 
 // .gitignore
@@ -99,7 +101,7 @@ if existing != nil && existing.pubkey != nil {
 if updated != nil {
     const [check, cerr] = json.parse(updated)
     if cerr == nil && check.desktop?.update?.pubkey == k.publicKey {
-        fs.writeText(manifestPath, updated)?
+        writeFile(manifestPath, updated)?
         print("public key written to " + manifestPath + " (desktop.update.pubkey)")
         if endpoint == nil && existing?.endpoint == nil {
             print(`set desktop.update.endpoint to where latest.json will be served (now ${ep})`)

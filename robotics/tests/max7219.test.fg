@@ -39,7 +39,7 @@ fn setup(count) {
 }
 
 test("begin: test off, scan 8 digits, no decode, blank, intensity, on", (): error => {
-    const [spi, chain] = setup(1)
+    let [spi, chain] = setup(1)
     let cs = new MockPin(10, 1)
     let m = new Max7219(spi, 1, cs)
     m.begin()?
@@ -62,7 +62,7 @@ test("begin: test off, scan 8 digits, no decode, blank, intensity, on", (): erro
 })
 
 test("cascade: addressing one chip sends no-ops to the others", (): error => {
-    const [spi, chain] = setup(3)
+    let [spi, chain] = setup(3)
     let m = new Max7219(spi, 3)
     m.setRow(0, 2, 0xAA)?
     expect(spi.log[-1]).toEqual([0, 0, 0, 0, 3, 0xAA])
@@ -78,7 +78,7 @@ test("cascade: addressing one chip sends no-ops to the others", (): error => {
 })
 
 test("matrix pixels across modules", (): error => {
-    const [spi, chain] = setup(2)
+    let [spi, chain] = setup(2)
     let m = new Max7219(spi, 2)
     m.begin()?
     expect(m.width()).toBe(16)
@@ -104,7 +104,7 @@ test("matrix pixels across modules", (): error => {
 })
 
 test("framebuffer to matrix", (): error => {
-    const [spi, chain] = setup(2)
+    let [spi, chain] = setup(2)
     let m = new Max7219(spi, 2)
     let fb = new Framebuffer(16, 8)
     fb.text("Hi")
@@ -119,7 +119,7 @@ test("framebuffer to matrix", (): error => {
 })
 
 test("7-segment digits, numbers and text", (): error => {
-    const [spi, chain] = setup(1)
+    let [spi, chain] = setup(1)
     let seg = new Max7219(spi)
     expect(segments("8")).toBe(0x7F)
     expect(segments("h")).toBe(0x37)

@@ -19,7 +19,7 @@ test("clog2 and bitsFor", () => {
 })
 
 test("expressions carry their width", () => {
-    const t = base("widths")
+    let t = base("widths")
     expect(t.a.add(1).width).toBe(8)
     expect(t.a.eq(3).width).toBe(1)
     expect(t.a.slice(6, 2).width).toBe(5)
@@ -40,7 +40,7 @@ test("expressions carry their width", () => {
 })
 
 test("a sound module passes check", () => {
-    const t = base("sound")
+    let t = base("sound")
     const r = t.m.reg("r", 8, { init: 3 })
     t.m.sync(t.clk, fn(b) { b.set(r, r.add(t.a)) })
     t.m.assign(t.y, r)
@@ -75,10 +75,10 @@ test("width mismatches are errors", () => {
     t.m.assign(t.y, mux(t.clk, 1, 2))
     expect(problem(t.m)).toContain("mux: at least one branch must be an expression")
     t = base("w9")
-    const r = t.m.reg("r", 4)
+    let r = t.m.reg("r", 4)
     t.m.sync(t.clk, fn(b) { b.when(t.a, fn(c) { c.set(r, t.a) }) })
     t.m.assign(t.y, t.a)
-    const all = t.m.problems()
+    let all = t.m.problems()
     expect(all).toHaveLength(2)
     expect(all[0]).toContain("the condition a has 8 bits, not 1")
     expect(all[1]).toContain("'r' has 4 bits and the expression a has 8")
@@ -308,7 +308,7 @@ test("tristate pins and blackboxes", () => {
     outer.instance(sub, "u", { oe: outer.input("oe"), pad: opad })
     expect(problem(outer)).toContain("tristate is only supported in the top module")
 
-    const pll = blackbox("SB_PLL40_CORE")
+    let pll = blackbox("SB_PLL40_CORE")
     pll.input("REFERENCECLK")
     pll.output("PLLOUTCORE")
     let user = new Module("user")

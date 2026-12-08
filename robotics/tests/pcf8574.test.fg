@@ -27,7 +27,7 @@ struct FakePcf {
 
 test("port and pin writes go through the latch shadow", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x20, new FakePcf())
+    let chip = bus.attach(0x20, new FakePcf())
     let io = new PCF8574(bus)
     io.begin()?
     io.setPin(0, 0)?
@@ -48,12 +48,12 @@ test("pins follow the Pin contract", (): error => {
     let chip = bus.attach(0x27, new FakePcf())
     let io = new PCF8574(bus, 0x27)
     io.begin()?
-    const led = io.pin(1)
+    let led = io.pin(1)
     led.mode("out")?
     led.write(0)?
     expect(chip.latch).toBe(0xFD)
     expect(led.read()?).toBe(0)
-    const button = io.pin(6)
+    let button = io.pin(6)
     button.mode("pullup")?
     expect(button.read()?).toBe(1)
     chip.outside = 0xBF                  // the button pulls P6 to ground

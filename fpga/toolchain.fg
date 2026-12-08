@@ -40,7 +40,7 @@ export fn which(name, opts = nil) {
     }
     for dir in dirs {
         if dir == "" { continue }
-        const candidates = match windows { true => [name + ".exe", name + ".bat", name + ".cmd", name], false => [name] }
+        let candidates = match windows { true => [name + ".exe", name + ".bat", name + ".cmd", name], false => [name] }
         for c in candidates {
             const full = path.join(dir, c)
             if fs.isFile(full) { return full }
@@ -151,11 +151,11 @@ fn runStep(step, opts) {
 // nothing is run and `logs` is empty. On a failure the error value says
 // which tool failed; a missing tool is reported before anything runs.
 export fn build(top, boardName, pins, opts = nil) {
-    const o = opts ?? {}
+    let o = opts ?? {}
     for key in o.keys() {
         if !["dir", "clockHz", "dryRun", "path"].contains(key) { return nil, error(`fpga: build: unknown option '${key}'`) }
     }
-    const [p, perr] = plan(top, boardName, o)
+    let [p, perr] = plan(top, boardName, o)
     if perr != nil { return nil, perr }
     const [text, verr] = emit(top)
     if verr != nil { return nil, verr }

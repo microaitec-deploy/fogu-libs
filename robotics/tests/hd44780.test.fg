@@ -82,12 +82,12 @@ struct FakeLcd {
 
 fn setup() {
     let bus = new MockI2C()
-    const chip = bus.attach(0x27, new FakeLcd())
+    let chip = bus.attach(0x27, new FakeLcd())
     return bus, chip
 }
 
 test("init by instruction, then 4-bit commands", (): error => {
-    const [bus, chip] = setup()
+    let [bus, chip] = setup()
     let lcd = new LcdI2C(bus)
     lcd.begin()?
     expect(chip.instructions).toEqual([
@@ -106,7 +106,7 @@ test("init by instruction, then 4-bit commands", (): error => {
 })
 
 test("print and cursor addressing on 16x2", (): error => {
-    const [bus, chip] = setup()
+    let [bus, chip] = setup()
     let lcd = new LcdI2C(bus)
     lcd.begin()?
     lcd.print("Hello")?
@@ -124,7 +124,7 @@ test("print and cursor addressing on 16x2", (): error => {
 })
 
 test("20x4 row offsets", (): error => {
-    const [bus, chip] = setup()
+    let [bus, chip] = setup()
     let lcd = new LcdI2C(bus, 0x27, 20, 4)
     lcd.begin()?
     lcd.printAt(0, 2, "third")?
@@ -162,7 +162,7 @@ test("display flags, shifts, backlight", (): error => {
 })
 
 test("custom characters go to CGRAM", (): error => {
-    const [bus, chip] = setup()
+    let [bus, chip] = setup()
     let lcd = new LcdI2C(bus)
     lcd.begin()?
     const heart = [0x00, 0x0A, 0x1F, 0x1F, 0x0E, 0x04, 0x00, 0x00]

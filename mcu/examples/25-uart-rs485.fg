@@ -97,7 +97,7 @@ const rs485 = ""
 if rs485 == "" {
     print("skip rs485 (set rs485 to the DE pin and wire a transceiver)")
 } else {
-    let frame = request
+    let frame = request.clone()   // a copy: request is a const
     frame.push(crc % 256) // low byte first on the wire
     frame.push(crc / 256)
     // the same port with { de: rs485 } would drive the transceiver; this

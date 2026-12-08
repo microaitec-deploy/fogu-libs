@@ -284,7 +284,7 @@ test("hierarchy: children first, each module once, parameters, state names", () 
 })
 
 test("tristate pins and blackbox instances", () => {
-    const pll = blackbox("SB_PLL40_CORE")
+    let pll = blackbox("SB_PLL40_CORE")
     pll.input("REFERENCECLK")
     pll.output("PLLOUTCORE")
     let top = new Module("pads")

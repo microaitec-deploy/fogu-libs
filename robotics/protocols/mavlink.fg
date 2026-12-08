@@ -211,7 +211,7 @@ fn kindOf(kind: str): str {
 export fn unpackPayload(key, payload) {
     const def = message(key)
     if def == nil { return nil, error("mavlink: unknown message " + str(key)) }
-    const raw = toBytes(payload).slice(0)
+    let raw = toBytes(payload).slice(0)
     while len(raw) < def.length { raw.push(0) }
     const b = bytes(raw)
     let out = {}
@@ -226,7 +226,7 @@ export fn unpackPayload(key, payload) {
                 while end < off + count && b[end] != 0 { end += 1 }
                 out[f[0]] = b.slice(off, end).text()
             } else {
-                const items = []
+                let items = []
                 for i in 0..count { items.push(readScalar(b, off + i * size, kind)) }
                 out[f[0]] = items
             }
@@ -275,7 +275,7 @@ export fn encode(msgid: int, payload, opts: map = {}) {
     const crc = checksum(body, extra)
     let magic = MAGIC_V2
     if version == 1 { magic = MAGIC_V1 }
-    const out = [magic].concat(body)
+    let out = [magic].concat(body)
     out.push(crc % 256)
     out.push(crc / 256)
     return bytes(out), nil
@@ -315,7 +315,7 @@ export struct Parser {
 
     // Feeds a chunk; returns the frames completed by it.
     feed(data): list {
-        const buf = this.pending.concat(toBytes(data))
+        let buf = this.pending.concat(toBytes(data))
         const n = len(buf)
         let out = []
         let i = 0

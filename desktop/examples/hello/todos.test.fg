@@ -4,8 +4,8 @@ import path from "fogu:path"
 import todos from "./todos.fg"
 
 test("add, toggle, remove, clear", () => {
-    const s = todos.empty()
-    const a = todos.add(s, "  milk ")?
+    let s = todos.empty()
+    let a = todos.add(s, "  milk ")?
     expect(a).toEqual({ id: 1, text: "milk", done: false })
     todos.add(s, "bread")?
     const [_x, err] = todos.add(s, "   ")
@@ -24,7 +24,7 @@ test("add, toggle, remove, clear", () => {
 
 test("save and load", () => {
     const file = path.join(fs.tempDir(), "fogu-desktop-todos-test.json")
-    const s = todos.empty()
+    let s = todos.empty()
     todos.add(s, "one")?
     todos.save(s, file)?
     expect(todos.load(file)).toEqual(s)

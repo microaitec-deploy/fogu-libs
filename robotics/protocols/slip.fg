@@ -56,7 +56,7 @@ export fn decode(data) {
 
 // An empty byte list, stored packed (1 byte per element).
 fn emptyBytes(): list<u8> {
-    const b: list<u8> = []
+    let b: list<u8> = []
     return b
 }
 

@@ -27,7 +27,7 @@ struct WordChip {
 }
 
 fn chip() {
-    const regs16 = { "1": 0x0000, "5": 0xC194, "6": 0x0054, "7": 0x0400, "8": 0x03 }
+    let regs16 = { "1": 0x0000, "5": 0xC194, "6": 0x0054, "7": 0x0400, "8": 0x03 }
     // a tuple (`return a, b`): `const [c, regs] = chip()` splits only tuples (0.8.1)
     return new WordChip(regs16), regs16
 }
@@ -45,7 +45,7 @@ test("temperature decoding (datasheet equation 5-1)", () => {
 
 test("driver over the bus", (): error => {
     let bus = new MockI2C()
-    const [c, regs] = chip()
+    let [c, regs] = chip()
     bus.attach(0x18, c)
     let s = new MCP9808(bus)
     expect(s.begin()?).toBe(0x0400)

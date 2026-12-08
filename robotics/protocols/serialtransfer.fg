@@ -80,7 +80,7 @@ export fn pack(payload, id: int = 0) {
     if id < 0 || id > 255 { return nil, error("serialtransfer: packet id must be 0..255") }
     const s = stuff(src)
     const body = s[1]
-    const out = [START_BYTE, id, s[0], len(body)].concat(body)
+    let out = [START_BYTE, id, s[0], len(body)].concat(body)
     out.push(CRC.compute(body))
     out.push(STOP_BYTE)
     return bytes(out), nil

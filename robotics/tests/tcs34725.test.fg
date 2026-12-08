@@ -16,7 +16,7 @@ test("DN40 lux and colour temperature", () => {
 
 test("driver over the bus", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x29, new RegisterDevice())
+    let c = bus.attach(0x29, new RegisterDevice())
     c.set(0x92, 0x44)
     c.set(0x93, 0x01)
     c.setU16LE(0xB4, 3400).setU16LE(0xB6, 1200).setU16LE(0xB8, 1500).setU16LE(0xBA, 900)

@@ -51,7 +51,7 @@ export fn driverOutput(stepPin, dirPin, invertDir: bool = false) {
 
 // Step output for a 4-wire motor driven through an H-bridge / ULN2003.
 export fn fullStepOutput(pin1, pin2, pin3, pin4) {
-    const pins = [pin1, pin2, pin3, pin4]
+    let pins = [pin1, pin2, pin3, pin4]
     return (position, direction) => {
         const p = fullStepPattern(position)
         for i in 0..4 { pins[i].write(p[i]) }
@@ -60,7 +60,7 @@ export fn fullStepOutput(pin1, pin2, pin3, pin4) {
 
 // Half-step output (28BYJ-48 with ULN2003: pass the pins as IN1, IN3, IN2, IN4).
 export fn halfStepOutput(pin1, pin2, pin3, pin4) {
-    const pins = [pin1, pin2, pin3, pin4]
+    let pins = [pin1, pin2, pin3, pin4]
     return (position, direction) => {
         const p = halfStepPattern(position)
         for i in 0..4 { pins[i].write(p[i]) }

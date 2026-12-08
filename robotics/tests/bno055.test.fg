@@ -3,7 +3,7 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { BNO055, MODE_NDOF, MODE_IMU, MODE_CONFIG } from "../sensors/bno055.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x28, new RegisterDevice())
+    let c = bus.attach(0x28, new RegisterDevice())
     c.set(0x00, 0xA0)
     c.set(0x08, [0x00, 0x00, 0x64, 0x00, 0xD5, 0x03])           // accel 0, 1.00, 9.81 m/s^2
     c.set(0x0E, [0x40, 0x01, 0xC0, 0xFE, 0x08, 0x00])           // mag 20, -20, 0.5 uT
@@ -20,7 +20,7 @@ fn chip(bus) {
 
 test("begin: reset sequence and operation mode", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let imu = new BNO055(bus)
     expect(imu.begin()?).toBe(0xA0)
     expect(c.writes).toEqual([[0x3D, 0x00], [0x3F, 0x20], [0x3E, 0x00], [0x07, 0x00], [0x3F, 0x00], [0x3D, 0x0C]])
@@ -60,7 +60,7 @@ test("fusion outputs in the default units", (): error => {
 
 test("calibration and system status", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let imu = new BNO055(bus)
     imu.begin()?
     expect(imu.calibration()?).toEqual({ sys: 3, gyro: 3, accel: 0, mag: 3 })
@@ -73,7 +73,7 @@ test("calibration and system status", (): error => {
 
 test("units, crystal and offsets go through CONFIG mode", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let imu = new BNO055(bus)
     imu.begin()?
     const n = len(c.writes)

@@ -3,7 +3,7 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { MPU6050, rollPitch } from "../sensors/mpu6050.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x68, new RegisterDevice())
+    let c = bus.attach(0x68, new RegisterDevice())
     c.set(0x75, 0x68)
     // accel 16384, -8192, 0 | temp -3400 | gyro 131, -262, 13100 (big-endian)
     c.set(0x3B, [0x40, 0x00, 0xE0, 0x00, 0x00, 0x00, 0xF2, 0xB8, 0x00, 0x83, 0xFE, 0xFA, 0x33, 0x2C])
@@ -12,7 +12,7 @@ fn chip(bus) {
 
 test("begin wakes the chip and writes the range registers", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let imu = new MPU6050(bus)
     expect(imu.begin(4, 500)?).toBe(0x68)
     expect(c.writes).toEqual([[0x6B, 0x80], [0x6B, 0x01], [0x1C, 0x08], [0x1B, 0x08]])
@@ -62,7 +62,7 @@ test("conversion at +-8 g / +-1000 dps", (): error => {
 
 test("calibration removes the static offsets", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     // accel 164, 0, 16384 (level, slightly off) | gyro 131, 0, -131
     c.set(0x3B, [0x00, 0xA4, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x83, 0x00, 0x00, 0xFF, 0x7D])
     let imu = new MPU6050(bus)

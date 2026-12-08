@@ -4,7 +4,7 @@ import { Reg16Device } from "./_reg16.fg"
 import { INA226 } from "../sensors/ina226.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x40, new Reg16Device())
+    let c = bus.attach(0x40, new Reg16Device())
     c.set(0xFE, 0x5449)
     c.set(0xFF, 0x2260)
     return c
@@ -12,7 +12,7 @@ fn chip(bus) {
 
 test("begin and configuration word", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let ina = new INA226(bus)
     expect(ina.begin()?).toBe(0x5449)
     expect(c.writes).toEqual([[0x00, 0x8000]])
@@ -31,7 +31,7 @@ test("begin and configuration word", (): error => {
 
 test("calibration register maths", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let ina = new INA226(bus)
     // 2 mohm, 20 A: LSB = 20 / 32768, Cal = trunc(0.00512 / (LSB * 0.002)) = 4194
     expect(ina.calibrate(0.002, 20.0)?).toBe(4194)
@@ -44,7 +44,7 @@ test("calibration register maths", (): error => {
 
 test("voltage, current, power, flags", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let ina = new INA226(bus)
     ina.calibrateLsb(0.002, 0.001)?
     c.set(0x01, 4000)            // 4000 * 2.5 uV = 10 mV

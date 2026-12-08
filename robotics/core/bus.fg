@@ -187,7 +187,7 @@ export struct SPIDevice {
 
     // Sends `data`, then clocks `n` more bytes out and returns them.
     writeRead(data, n: int) {
-        const tx = toBytes(data)
+        let tx = toBytes(data)
         let pad = []
         for i in 0..n { pad.push(0) }
         const out = this.transfer(tx.concat(pad))?

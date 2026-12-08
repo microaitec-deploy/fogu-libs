@@ -4,7 +4,7 @@ import { ADXL345 } from "../sensors/adxl345.fg"
 
 test("begin: id check, range, rate, measure", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x53, new RegisterDevice())
+    let c = bus.attach(0x53, new RegisterDevice())
     c.set(0x00, 0xE5)
     let acc = new ADXL345(bus)
     expect(acc.begin(4)?).toBe(0xE5)
@@ -24,7 +24,7 @@ test("begin: id check, range, rate, measure", (): error => {
 
 test("readings in g (3.9 mg/LSB, little-endian)", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x53, new RegisterDevice())
+    let c = bus.attach(0x53, new RegisterDevice())
     c.set(0x00, 0xE5)
     c.set(0x32, [0x00, 0x01, 0x00, 0xFF, 0x01, 0x00])     // 256, -256, 1
     let acc = new ADXL345(bus)
@@ -39,7 +39,7 @@ test("readings in g (3.9 mg/LSB, little-endian)", (): error => {
 
 test("offset registers (15.6 mg/LSB, two's complement)", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x53, new RegisterDevice())
+    let c = bus.attach(0x53, new RegisterDevice())
     let acc = new ADXL345(bus)
     acc.setOffsets(0.0312, -0.0156, 5.0)?
     expect(c.regs.slice(0x1E, 0x21)).toEqual([0x02, 0xFF, 0x7F])

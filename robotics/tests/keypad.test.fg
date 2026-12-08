@@ -27,7 +27,7 @@ struct ColumnPin {
     read() {
         if this.fail { return nil, error("gpio: read failed") }
         for k in this.held {
-            const row = this.rows[k[0]]
+            let row = this.rows[k[0]]
             if k[1] == this.index && row.direction == "out" && row.value == 0 { return 0, nil }
         }
         return 1, nil
@@ -35,8 +35,8 @@ struct ColumnPin {
 }
 
 fn build() {
-    const rows = [new MockPin(0), new MockPin(1), new MockPin(2), new MockPin(3)]
-    const held = []
+    let rows = [new MockPin(0), new MockPin(1), new MockPin(2), new MockPin(3)]
+    let held = []
     let cols = []
     for c in 0..4 { cols.push(new ColumnPin(c, rows, held)) }
     let pad = new Keypad(rows, cols, ["123A", "456B", "789C", "*0#D"])
@@ -46,7 +46,7 @@ fn build() {
 fn names(events: list): list { return events.map((e) => e.key + ":" + e.type) }
 
 test("begin sets pull-ups on columns and releases the rows", (): error => {
-    const [pad, _held, rows, cols] = build()
+    let [pad, _held, rows, cols] = build()
     pad.begin()?
     expect(cols.all((c) => c.direction == "pullup")).toBe(true)
     expect(rows.all((r) => r.direction == "in")).toBe(true)
@@ -54,7 +54,7 @@ test("begin sets pull-ups on columns and releases the rows", (): error => {
 })
 
 test("raw scan finds the key at row/column and leaves rows high-Z", (): error => {
-    const [pad, held, rows, _cols] = build()
+    let [pad, held, rows, _cols] = build()
     pad.begin()?
     held.push([1, 2])                 // "6"
     const levels = pad.scanRaw()?
@@ -69,7 +69,7 @@ test("raw scan finds the key at row/column and leaves rows high-Z", (): error =>
 })
 
 test("pressed, hold and released events with debouncing", (): error => {
-    const [pad, held, _rows, _cols] = build()
+    let [pad, held, _rows, _cols] = build()
     pad.begin()?
     expect(pad.scan(0)?).toEqual([])
     held.push([1, 1])                 // "5" goes down at t = 100
@@ -88,7 +88,7 @@ test("pressed, hold and released events with debouncing", (): error => {
 })
 
 test("a bounce shorter than the debounce time is ignored", (): error => {
-    const [pad, held, _rows, _cols] = build()
+    let [pad, held, _rows, _cols] = build()
     pad.begin()?
     held.push([0, 0])
     pad.scan(100)?
@@ -102,7 +102,7 @@ test("a bounce shorter than the debounce time is ignored", (): error => {
 })
 
 test("several keys, getKey and list key maps", (): error => {
-    const [pad, held, _rows, _cols] = build()
+    let [pad, held, _rows, _cols] = build()
     pad.begin()?
     held.push([3, 0])
     held.push([0, 3])
@@ -118,9 +118,9 @@ test("several keys, getKey and list key maps", (): error => {
     expect(pad.getKey(50)?).toBe("8")
     expect(pad.getKey(60)?).toBeNil()
 
-    const r = [new MockPin(0), new MockPin(1)]
+    let r = [new MockPin(0), new MockPin(1)]
     const h = [[1, 0]]
-    const c = [new ColumnPin(0, r, h), new ColumnPin(1, r, h)]
+    let c = [new ColumnPin(0, r, h), new ColumnPin(1, r, h)]
     let named = new Keypad(r, c, [["up", "down"], ["ok", "back"]], 0)
     expect(names(named.scan(0)?)).toEqual(["ok:pressed"])
     return nil

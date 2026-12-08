@@ -32,8 +32,8 @@ test("conversions", () => {
 
 test("begin calibrates when needed, read decodes the frame", (): error => {
     let bus = new MockI2C()
-    const state = { calibrated: false, canCalibrate: true, busy: 0, frame: FRAME }
-    const dev = bus.attach(0x38, sim(state))
+    let state = { calibrated: false, canCalibrate: true, busy: 0, frame: FRAME }
+    let dev = bus.attach(0x38, sim(state))
     let s = new AHT20(bus)
     expect(s.begin()?).toBe(0x18)
     expect(dev.commands).toEqual([[0x71], [0xBE, 0x08, 0x00], [0x71]])

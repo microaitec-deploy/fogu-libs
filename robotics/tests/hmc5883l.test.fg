@@ -3,7 +3,7 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { HMC5883L } from "../sensors/hmc5883l.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x1E, new RegisterDevice())
+    let c = bus.attach(0x1E, new RegisterDevice())
     c.set(0x0A, "H43")
     // X = 1090, Z = -545, Y = 1090 (register order X, Z, Y; big-endian)
     c.set(0x03, [0x04, 0x42, 0xFD, 0xDF, 0x04, 0x42])
@@ -12,7 +12,7 @@ fn chip(bus) {
 
 test("begin: id, configuration A/B, continuous mode", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let mag = new HMC5883L(bus)
     mag.begin()?
     expect(c.writes).toEqual([[0x00, 0x70], [0x01, 0x20], [0x02, 0x00]])
@@ -44,7 +44,7 @@ test("gauss readings and heading", (): error => {
 
 test("overflow and wrong id are errors", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let mag = new HMC5883L(bus)
     mag.begin()?
     c.set(0x03, [0xF0, 0x00])

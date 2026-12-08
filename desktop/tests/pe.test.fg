@@ -40,7 +40,7 @@ fn fakeIco(sizes) {
 
 // The resources of a host: an icon group, version information, a manifest.
 fn hostTree() {
-    const tree = { entries: [] }
+    let tree = { entries: [] }
     pe.setIcon(tree, fakeIco([16, 32]))?
     pe.setVersion(tree, { title: "Fogu Desktop", name: "fogu-desktop", version: "0.1.0", company: "fogu" })
     pe.setResource(tree, 24, 1, 1033, bytes("<assembly/>"))
@@ -115,7 +115,7 @@ test("version numbers and the version resource", () => {
     expect(pe.versionNumbers("2.10.0-beta+5")).toEqual([2, 10, 0, 0])
     expect(pe.versionNumbers("v3")).toEqual([0, 0, 0, 0])
     expect(pe.versionNumbers("1.2.3.99999")).toEqual([1, 2, 3, 65535])
-    const strings = pe.versionStrings(IDENTITY)
+    let strings = pe.versionStrings(IDENTITY)
     expect(strings).toEqual({
         CompanyName: "ACME Lda",
         FileDescription: "Notas Çã 日本",
@@ -126,7 +126,7 @@ test("version numbers and the version resource", () => {
         ProductName: "Notas Çã 日本",
         ProductVersion: "1.4.2-beta+7",
     })
-    const back = pe.parseVersion(pe.versionResource(strings, IDENTITY.version))?
+    let back = pe.parseVersion(pe.versionResource(strings, IDENTITY.version))?
     expect(back["$fileVersion"]).toBe("1.4.2.0")
     back.remove("$fileVersion")
     expect(back).toEqual(strings)

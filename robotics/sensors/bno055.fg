@@ -115,7 +115,7 @@ export struct BNO055 {
         if gyroRad { sel += 0x02 }
         if eulerRad { sel += 0x04 }
         if fahrenheit { sel += 0x10 }
-        const dev = this.dev
+        let dev = this.dev
         this.inConfig(() => dev.writeU8(REG_UNIT_SEL, sel))?
         this.accelLsb = 100.0
         if accelMg { this.accelLsb = 1.0 }
@@ -132,7 +132,7 @@ export struct BNO055 {
     setExternalCrystal(on: bool) {
         let v = 0x00
         if on { v = 0x80 }
-        const dev = this.dev
+        let dev = this.dev
         this.inConfig(() => dev.writeU8(REG_SYS_TRIGGER, v))?
         return nil
     }
@@ -201,14 +201,14 @@ export struct BNO055 {
     // The 22 calibration bytes (sensor offsets and radii), to store and
     // restore later with `setOffsets`.
     getOffsets() {
-        const dev = this.dev
+        let dev = this.dev
         return this.inConfig(() => dev.readReg(REG_OFFSETS, 22))
     }
 
     setOffsets(data) {
         const b = toBytes(data)
         if len(b) != 22 { return nil, error("bno055: the calibration profile is 22 bytes") }
-        const dev = this.dev
+        let dev = this.dev
         this.inConfig(() => dev.writeReg(REG_OFFSETS, b))?
         return nil
     }

@@ -32,7 +32,7 @@ test("matrix: computed rows are float rows, the shape is rows of lists", () => {
     expect(str(p)).toBe("[[19.0, 22.0], [43.0, 50.0]]")
     expect(typeof(p[0])).toBe("list")
     expect(mulVec([[1, 2], [3, 4]], [1, 1])).toEqual([3.0, 7.0])
-    const [inv, err] = inverse([[4.0, 7.0], [2.0, 6.0]])
+    let [inv, err] = inverse([[4.0, 7.0], [2.0, 6.0]])
     expect(err).toBe(nil)
     expect(len(inv[0])).toBe(2)
     expect(inv[0][0]).toBeCloseTo(0.6, 12)

@@ -3,14 +3,14 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { PCA9685 } from "../sensors/pca9685.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x40, new RegisterDevice())
+    let c = bus.attach(0x40, new RegisterDevice())
     c.set(0x00, 0x11)                    // MODE1 after power-on: SLEEP | ALLCALL
     return c
 }
 
 test("begin: prescaler written asleep, then restart with auto-increment", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let pwm = new PCA9685(bus)
     // 25 MHz / (4096 * 50 Hz) = 122.07 -> prescale 121 -> 50.0288 Hz
     expect(pwm.begin(50)?).toBeCloseTo(50.028816598360656, 1.0e-9)
@@ -28,7 +28,7 @@ test("begin: prescaler written asleep, then restart with auto-increment", (): er
 
 test("raw counters, duty cycle and full on / off bits", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let pwm = new PCA9685(bus)
     pwm.begin(50)?
     pwm.setPwm(3, 100, 0x0ABC)?
@@ -50,7 +50,7 @@ test("raw counters, duty cycle and full on / off bits", (): error => {
 
 test("servo pulses use the real frequency", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let pwm = new PCA9685(bus)
     const [_, early] = pwm.servoPulse(0, 1500)
     expect(early.message).toBe("pca9685: call begin() first")
@@ -69,7 +69,7 @@ test("servo pulses use the real frequency", (): error => {
 
 test("sleep and wake", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let pwm = new PCA9685(bus)
     pwm.begin(50)?
     pwm.sleep(true)?

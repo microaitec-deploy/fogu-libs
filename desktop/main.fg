@@ -24,6 +24,8 @@
 
 import vm from "fogu:vm"
 import fs from "fogu:fs"
+// all or nothing on a crash or a power cut (fs.writeAtomic, Fogu 0.8.10); writeText before it
+const writeFile = fs["writeAtomic"] ?? fs.writeText
 import crypto from "fogu:crypto"
 import json from "fogu:json"
 import process from "fogu:process"
@@ -886,7 +888,7 @@ export fn keep(key: str, value) {
     all[key] = json.parse(json.stringify(value))?
     const f = keptFile()
     if f != nil {
-        fs.writeText(f, json.stringify(all))?
+        writeFile(f, json.stringify(all))?
     } else {
         keptMemory[key] = all[key]
     }

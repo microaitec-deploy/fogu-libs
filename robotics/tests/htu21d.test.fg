@@ -26,8 +26,8 @@ fn sim(state) {
 
 test("measurements over the bus", (): error => {
     let bus = new MockI2C()
-    const state = { user: 0x02, hum: [0x4E, 0x86, 0x38] }
-    const dev = bus.attach(0x40, sim(state))
+    let state = { user: 0x02, hum: [0x4E, 0x86, 0x38] }
+    let dev = bus.attach(0x40, sim(state))
     let s = new HTU21D(bus)
     expect(s.begin()?).toBe(0x02)
     const m = s.read()?

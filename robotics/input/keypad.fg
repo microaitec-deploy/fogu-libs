@@ -87,7 +87,7 @@ export struct Keypad {
     // Scans and returns the events since the last scan:
     // [{ key, type: "pressed" | "hold" | "released" }].
     scan(nowMs: int) {
-        const levels = this.scanRaw()?
+        let levels = this.scanRaw()?
         let events = []
         for i in 0..len(levels) {
             const v = levels[i]

@@ -63,7 +63,7 @@ export fn maskOf(w) {
 
 fn isIdent(name) {
     if typeof(name) != "str" || len(name) == 0 { return false }
-    const chars = name.chars()
+    let chars = name.chars()
     for i, c in chars {
         const code = c.code()
         const alpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
@@ -360,7 +360,7 @@ export struct CaseChain {
     new(stmt) { this.stmt = stmt }
     // `values`: an int, a constant or parameter expression, or a list of them.
     fn on(values, body) {
-        const list = match typeof(values) == "list" { true => values, false => [values] }
+        let list = match typeof(values) == "list" { true => values, false => [values] }
         this.stmt.items.push([list.map((v) => coerce(v, this.stmt.expr.width)), runBody(body)])
         return this
     }
@@ -397,14 +397,14 @@ export struct Block {
 
     // if (cond) { body }, then `.elif(cond, body)` and `.otherwise(body)`.
     fn when(cond, body) {
-        const stmt = { k: "if", branches: [[coerce(cond, 1), runBody(body)]], other: nil }
+        let stmt = { k: "if", branches: [[coerce(cond, 1), runBody(body)]], other: nil }
         this.stmts.push(stmt)
         return new IfChain(stmt)
     }
 
     // case (expr), then `.on(values, body)` for each case and `.otherwise(body)`.
     fn switch(expr) {
-        const stmt = { k: "case", expr: coerce(expr, 1), items: [], other: nil }
+        let stmt = { k: "case", expr: coerce(expr, 1), items: [], other: nil }
         this.stmts.push(stmt)
         return new CaseChain(stmt)
     }
@@ -432,7 +432,7 @@ export struct Fsm {
     }
 
     fn value(s) {
-        const c = this.consts[s]
+        let c = this.consts[s]
         if c == nil { return bad(`fsm ${this.name}: unknown state '${s}'`) }
         return c
     }
@@ -443,7 +443,7 @@ export struct Fsm {
     // One body per state: fsm.cases(b, { IDLE: fn(b) { ... }, RUN: fn(b) { ... } }).
     // States left out do nothing.
     fn cases(b, table) {
-        const chain = b.switch(this.state)
+        let chain = b.switch(this.state)
         for key, body in table {
             if this.consts[key] == nil {
                 chain.on(bad(`fsm ${this.name}: unknown state '${key}'`), body)
@@ -533,7 +533,7 @@ export struct Module {
 
     fn constant(role, name, value, width) {
         this.claim(name, role)
-        const c = lit(value, width)
+        let c = lit(value, width)
         if c.kind == "error" {
             this.errors.push(`${role} '${name}': ${c.msg}`)
             return c
@@ -627,7 +627,7 @@ export struct Module {
             states = ["A", "B"]
         }
         const width = clog2(len(states))
-        const state = this.reg(name, width)
+        let state = this.reg(name, width)
         let consts = {}
         for i, s in states {
             consts[s] = this.localparam(`${name.upper()}_${s}`, i, width)
@@ -664,7 +664,7 @@ export struct Module {
     // The first problem of this module and the modules below it, as an error
     // value; nil when the design is sound.
     fn check() {
-        const [mods, err] = modulesOf(this)
+        let [mods, err] = modulesOf(this)
         if err != nil { return err }
         for m in mods {
             let problems = checkModule(m, m.id == this.id)
@@ -706,8 +706,8 @@ export fn blackbox(name) {
 
 // The module and everything it instantiates, children first, each once.
 export fn modulesOf(top) {
-    const out = []
-    const seen = {}
+    let out = []
+    let seen = {}
     const err = collect(top, out, seen, [])
     if err != nil { return nil, err }
     return out, nil
@@ -761,7 +761,7 @@ fn checkModule(m, isTop) {
     let problems = []
     for e in m.errors { problems.push(e) }
     let drivers = {}      // signal name -> description of its driver
-    const reads = []
+    let reads = []
 
     const drive = fn(target, by, wanted) {
         if !isExpr(target) || target.kind != "sig" {
@@ -815,19 +815,19 @@ fn checkModule(m, isTop) {
                 problems.push(`${by}: async needs a reset signal`)
             }
         }
-        const wanted = match p.kind == "sync" { true => ["reg", "outreg"], false => ["wire", "output"] }
+        let wanted = match p.kind == "sync" { true => ["reg", "outreg"], false => ["wire", "output"] }
         checkStmts(p.body, m, p, by, wanted, drive, reads, problems)
         if p.kind == "comb" {
             // Each target needs an unconditional default before anything
             // else in the body reads or sets it: no latch, and the value
             // read back is the one this pass computed.
             const targets = targetsOf(p.body)
-            const mentioned = []
+            let mentioned = []
             usedBy(p.body, mentioned)
             let defined = []
             let reported = []
             for s in p.body {
-                const used = []
+                let used = []
                 usedBy([s], used)
                 for name in used {
                     const early = targets.contains(name) && !defined.contains(name) && !reported.contains(name)
@@ -880,7 +880,7 @@ fn checkModule(m, isTop) {
                     problems.push(`${by}: port '${pname}' has ${port.width} bits and ${describe(e)} has ${e.width}`)
                 }
             } else {
-                const wanted = match port.role == "inout" { true => ["inout", "wire"], false => ["wire", "output"] }
+                let wanted = match port.role == "inout" { true => ["inout", "wire"], false => ["wire", "output"] }
                 const ok = drive(value, `${by} port ${pname}`, wanted)
                 if ok && value.width != port.width {
                     problems.push(`${by}: port '${pname}' has ${port.width} bits and '${value.name}' has ${value.width}`)
@@ -918,7 +918,7 @@ fn checkModule(m, isTop) {
 
 // Names of the signals a statement list sets, in first-use order.
 export fn targetsOf(stmts) {
-    const out = []
+    let out = []
     collectTargets(stmts, out)
     return out
 }
@@ -999,7 +999,7 @@ fn checkStmts(stmts, m, proc, by, wanted, drive, reads, problems) {
 
 // Names of the signals an expression reads.
 export fn readsOf(e) {
-    const out = []
+    let out = []
     collectReads(e, out)
     return out
 }

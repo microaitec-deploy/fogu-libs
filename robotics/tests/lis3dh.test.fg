@@ -3,7 +3,7 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { LIS3DH } from "../sensors/lis3dh.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x18, new RegisterDevice())
+    let c = bus.attach(0x18, new RegisterDevice())
     c.set(0x0F, 0x33)
     // The driver reads sub-address 0x28 with the auto-increment bit: 0xA8.
     // x = 1000 << 4, y = -500 << 4, z = 0 (left-justified, little-endian)
@@ -13,7 +13,7 @@ fn chip(bus) {
 
 test("begin writes CTRL_REG1 and CTRL_REG4", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let acc = new LIS3DH(bus)
     expect(acc.begin(2, 100)?).toBe(0x33)
     expect(c.writes).toEqual([[0x20, 0x57], [0x23, 0x88]])
@@ -51,7 +51,7 @@ test("12-bit readings at each range", (): error => {
 
 test("status and id errors", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let acc = new LIS3DH(bus)
     expect(acc.ready()?).toBe(false)
     c.set(0x27, 0x08)

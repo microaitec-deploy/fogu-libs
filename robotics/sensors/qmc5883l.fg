@@ -68,7 +68,7 @@ export struct QMC5883L {
     // { x, y, z } in gauss; an error when the range was exceeded (OVL).
     read() {
         const s = this.dev.readU8(REG_STATUS)?
-        const r = this.readRaw()?
+        let r = this.readRaw()?
         if bit(s, 1) { return nil, error("qmc5883l: measurement overflow") }
         const k = this.lsbPerGauss
         return { x: r.x / k, y: r.y / k, z: r.z / k }, nil
@@ -76,7 +76,7 @@ export struct QMC5883L {
 
     // Heading of the X axis in degrees [0, 360), sensor held level.
     heading(declination = 0.0) {
-        const m = this.read()?
+        let m = this.read()?
         return heading(m.x, m.y, declination), nil
     }
 

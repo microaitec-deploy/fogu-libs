@@ -40,7 +40,7 @@ test("helpers", () => {
 
 test("boot, start the application, read", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x5A, new Ccs811Chip())
+    let chip = bus.attach(0x5A, new Ccs811Chip())
     let s = new CCS811(bus)
     expect(s.dataReady()?).toBe(false)
     expect(s.begin()?).toBe(0x81)

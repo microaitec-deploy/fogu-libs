@@ -56,7 +56,7 @@ test("boards: lookup and the known list", () => {
 })
 
 test("constraints: PCF for the iCE40 boards", () => {
-    const c = constraints(blinky(), "icestick", { clk: "clk", led: "led5", leds: ["led1", "led2", "led3", "@112"] })?
+    let c = constraints(blinky(), "icestick", { clk: "clk", led: "led5", leds: ["led1", "led2", "led3", "@112"] })?
     expect(c.format).toBe("pcf")
     expect(c.clockPort).toBe("clk")
     expect(c.text).toBe([
@@ -107,7 +107,7 @@ test("constraints: mistakes are error values", () => {
 })
 
 test("plan: the commands of each flow", () => {
-    const ice = plan(blinky(), "icebreaker", { dir: "out" })?
+    let ice = plan(blinky(), "icebreaker", { dir: "out" })?
     expect([ice.verilog, ice.constraints, ice.bitstream]).toEqual(["out/blinky.v", "out/blinky.pcf", "out/blinky.bin"])
     expect(ice.steps).toEqual([
         { tool: "yosys", args: ["-q", "-p", "read_verilog out/blinky.v; synth_ice40 -top blinky -json out/blinky.json"] },

@@ -21,7 +21,7 @@ test("lux formula: scaling and CS package", () => {
 
 test("driver over the bus", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x39, new RegisterDevice())
+    let c = bus.attach(0x39, new RegisterDevice())
     c.set(0x8A, 0x1A)                           // TSL2561, revision 10
     c.setU16LE(0xAC, 500).setU16LE(0xAE, 100)
     let s = new TSL2561(bus)

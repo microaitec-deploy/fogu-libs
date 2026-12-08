@@ -59,7 +59,7 @@ test("write splits at page boundaries and waits the write cycle", (): error => {
 
 test("round trip on a chip model that wraps inside a page", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x50, new Chip24(32768, 64))
+    let chip = bus.attach(0x50, new Chip24(32768, 64))
     let rom = new Eeprom(bus)
     rom.write(0x0100 - 3, "page boundary crossing text")?
     expect((rom.read(0x0100 - 3, 27)?).text()).toBe("page boundary crossing text")
@@ -125,7 +125,7 @@ test("update writes only the pages that changed", (): error => {
 
 test("typed helpers and strings", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x50, new Chip24(32768, 64))
+    let chip = bus.attach(0x50, new Chip24(32768, 64))
     let rom = new Eeprom(bus)
     rom.writeU8(0, 0x7F)?
     rom.writeU16(1, 0xBEEF)?
@@ -152,8 +152,8 @@ test("typed helpers and strings", (): error => {
 
 test("fill", (): error => {
     let bus = new MockI2C()
-    const chip = bus.attach(0x57, new Chip24(4096, 32))
-    const rom = at24c32(bus, 0x57)
+    let chip = bus.attach(0x57, new Chip24(4096, 32))
+    let rom = at24c32(bus, 0x57)
     rom.fill(0x00, 30, 40)?              // 2 + 32 + 6
     expect(rom.pageWrites).toBe(3)
     expect(chip.mem[29]).toBe(0xFF)
@@ -166,7 +166,7 @@ test("small chips: one address byte and block select", (): error => {
     let bus = new MockI2C()
     let blocks = []
     for i in 0..8 { blocks.push(bus.attach(0x50 + i, new RegisterDevice(256, 1))) }
-    const rom = at24c16(bus)
+    let rom = at24c16(bus)
     rom.write(0x2FA, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])?       // crosses block 2 -> 3 (and a 16-byte page)
     expect(bus.written(0x52)).toEqual([[0xFA, 1, 2, 3, 4, 5, 6]])
     expect(bus.written(0x53)).toEqual([[0x00, 7, 8, 9, 10]])
@@ -175,7 +175,7 @@ test("small chips: one address byte and block select", (): error => {
     const [_, err] = rom.read(2040, 9)
     expect(err).toBeError()
 
-    const small = at24c02(bus)
+    let small = at24c02(bus)
     small.write(6, [9, 9, 9])?                               // 8-byte pages: 2 + 1
     expect(bus.written(0x50)[-2]).toEqual([6, 9, 9])
     expect(bus.written(0x50)[-1]).toEqual([8, 9])

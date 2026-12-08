@@ -41,7 +41,7 @@ export struct RegisterDevice {
 
     // Stores bytes (an int, a list or a buffer) starting at `reg`.
     set(reg: int, data) {
-        const b = toBytes(data)
+        let b = toBytes(data)
         for i in 0..len(b) { this.regs[(reg + i) % this.size] = b[i] }
         return this
     }
@@ -79,7 +79,7 @@ export struct RegisterDevice {
     }
 
     i2cRead(n: int): list {
-        const out = []
+        let out = []
         for i in 0..n {
             let v = this.regs[this.ptr]
             if this.onRead != nil {
@@ -114,7 +114,7 @@ export struct CommandDevice {
     }
 
     i2cRead(n: int): list {
-        const out = []
+        let out = []
         for i in 0..n {
             if len(this.queue) > 0 {
                 out.push(this.queue.shift())
@@ -149,7 +149,7 @@ export struct MockI2C {
 
     // Addresses that acknowledge, ascending.
     scan(): list {
-        const out = []
+        let out = []
         for a in 0..128 {
             if this.devices.has(str(a)) { out.push(a) }
         }
@@ -162,39 +162,39 @@ export struct MockI2C {
             this.failNext = nil
             return nil, error("i2c: " + msg)
         }
-        const dev = this.devices.get(str(addr))
+        let dev = this.devices.get(str(addr))
         if dev == nil { return nil, error("i2c: no device at 0x" + hex(addr) + " (NACK)") }
         return dev, nil
     }
 
     write(addr: int, data) {
-        const dev = this.lookup(addr)?
-        const b = toBytes(data)
+        let dev = this.lookup(addr)?
+        let b = toBytes(data)
         this.log.push({ op: "w", addr: addr, data: b })
         dev.i2cWrite(b)
         return nil
     }
 
     read(addr: int, n: int) {
-        const dev = this.lookup(addr)?
+        let dev = this.lookup(addr)?
         const out = dev.i2cRead(n)
         this.log.push({ op: "r", addr: addr, data: out })
         return bytes(out), nil
     }
 
     writeRead(addr: int, data, n: int) {
-        const dev = this.lookup(addr)?
-        const b = toBytes(data)
+        let dev = this.lookup(addr)?
+        let b = toBytes(data)
         this.log.push({ op: "w", addr: addr, data: b })
         dev.i2cWrite(b)
-        const out = dev.i2cRead(n)
+        let out = dev.i2cRead(n)
         this.log.push({ op: "r", addr: addr, data: out })
         return bytes(out), nil
     }
 
     // Every byte list written to `addr`, in order.
     written(addr: int): list {
-        const out = []
+        let out = []
         for e in this.log {
             if e.op == "w" && e.addr == addr { out.push(e.data) }
         }
@@ -227,7 +227,7 @@ export struct MockSPI {
         if this.handler != nil { rx = this.handler(tx) }
         if rx == nil && len(this.responses) > 0 { rx = this.responses.shift() }
         if rx == nil { rx = [] }
-        const out = toBytes(rx).slice(0)
+        let out = toBytes(rx).slice(0)
         while len(out) < len(tx) { out.push(0) }
         return bytes(out.slice(0, len(tx))), nil
     }

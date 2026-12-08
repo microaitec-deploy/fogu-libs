@@ -21,7 +21,7 @@ fn chip(id: int) {
 
 test("BME280: datasheet example", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x76, chip(0x60))
+    let c = bus.attach(0x76, chip(0x60))
     let s = new BME280(bus)
     expect(s.begin()?).toBe(0x60)
     expect(s.T).toEqual([0, 27504, 26435, -1000])
@@ -38,7 +38,7 @@ test("BME280: datasheet example", (): error => {
 
 test("BMP280: no humidity, forced mode with oversampling", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x77, chip(0x58))
+    let c = bus.attach(0x77, chip(0x58))
     let s = new BME280(bus, 0x77)
     s.begin({ mode: MODE_FORCED, temperature: 2, pressure: 16, filter: 4, standby: 5 })?
     expect(s.hasHumidity).toBe(false)

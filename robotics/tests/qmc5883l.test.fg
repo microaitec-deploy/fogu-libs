@@ -3,7 +3,7 @@ import { MockI2C, RegisterDevice } from "../core/mock.fg"
 import { QMC5883L } from "../sensors/qmc5883l.fg"
 
 fn chip(bus) {
-    const c = bus.attach(0x0D, new RegisterDevice())
+    let c = bus.attach(0x0D, new RegisterDevice())
     // X = 3000, Y = -3000, Z = 1500 (little-endian), DRDY set, temperature 2500
     c.set(0x00, [0xB8, 0x0B, 0x48, 0xF4, 0xDC, 0x05, 0x01, 0xC4, 0x09])
     return c
@@ -11,7 +11,7 @@ fn chip(bus) {
 
 test("begin: soft reset, SET/RESET period, control register", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let mag = new QMC5883L(bus)
     mag.begin()?
     expect(c.writes).toEqual([[0x0A, 0x80], [0x0B, 0x01], [0x09, 0x1D]])
@@ -45,7 +45,7 @@ test("gauss readings, heading and temperature", (): error => {
 
 test("overflow flag is an error", (): error => {
     let bus = new MockI2C()
-    const c = chip(bus)
+    let c = chip(bus)
     let mag = new QMC5883L(bus)
     mag.begin()?
     c.set(0x06, 0x02)

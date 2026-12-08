@@ -4,12 +4,12 @@ import { DS3231, decodeHour } from "../storage/ds3231.fg"
 
 fn setup() {
     let bus = new MockI2C()
-    const chip = bus.attach(0x68, new RegisterDevice())
+    let chip = bus.attach(0x68, new RegisterDevice())
     return new DS3231(bus), chip
 }
 
 test("reads BCD time registers", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     // 2026-11-16 (Monday) 23:59:58
     chip.set(0x00, [0x58, 0x59, 0x23, 0x01, 0x16, 0x11, 0x26])
     expect(rtc.now()?).toEqual({ year: 2026, month: 11, day: 16, hour: 23, minute: 59, second: 58, weekday: 1 })
@@ -32,7 +32,7 @@ test("12-hour registers are decoded", () => {
 })
 
 test("set writes BCD, weekday, century and clears OSF", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     chip.set(0x0F, 0x88)                                   // OSF + EN32kHz
     expect(rtc.lostPower()?).toBe(true)
     rtc.set({ year: 2024, month: 2, day: 29, hour: 7, minute: 5, second: 9 })?
@@ -53,7 +53,7 @@ test("set writes BCD, weekday, century and clears OSF", (): error => {
 })
 
 test("temperature: 0.25 degree steps, negative values", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     chip.set(0x11, [0x19, 0x40])
     expect(rtc.temperature()?).toBe(25.25)
     chip.set(0x11, [0x00, 0xC0])
@@ -69,7 +69,7 @@ test("temperature: 0.25 degree steps, negative values", (): error => {
 })
 
 test("alarm 1 mask bits per mode", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     const at = { day: 15, hour: 6, minute: 30, second: 45 }
     rtc.setAlarm1("everySecond")?
     expect(chip.regs.slice(7, 11)).toEqual([0x80, 0x80, 0x80, 0x81])
@@ -89,7 +89,7 @@ test("alarm 1 mask bits per mode", (): error => {
 })
 
 test("alarm 2 mask bits, flags and interrupt enable", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     rtc.setAlarm2("everyMinute")?
     expect(chip.regs.slice(0x0B, 0x0E)).toEqual([0x80, 0x80, 0x81])
     rtc.setAlarm2("minute", { minute: 15 })?
@@ -121,7 +121,7 @@ test("alarm 2 mask bits, flags and interrupt enable", (): error => {
 })
 
 test("square wave, 32 kHz output, aging offset", (): error => {
-    const [rtc, chip] = setup()
+    let [rtc, chip] = setup()
     chip.set(0x0E, 0x1C)                                   // power-on default
     rtc.squareWave(1)?
     expect(chip.get(0x0E)).toBe(0x00)

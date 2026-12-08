@@ -4,7 +4,7 @@ import { MCP23017 } from "../sensors/mcp23017.fg"
 
 test("begin restores the power-on configuration", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x20, new RegisterDevice())
+    let c = bus.attach(0x20, new RegisterDevice())
     c.set(0x14, [0xAA, 0xBB])
     let io = new MCP23017(bus)
     io.begin()?
@@ -16,10 +16,10 @@ test("begin restores the power-on configuration", (): error => {
 
 test("pin modes, writes and reads on both ports", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x20, new RegisterDevice())
+    let c = bus.attach(0x20, new RegisterDevice())
     let io = new MCP23017(bus)
     io.begin()?
-    const led = io.pin(8)                // GPB0
+    let led = io.pin(8)                // GPB0
     led.mode("out")?
     led.write(1)?
     expect(c.get(0x01)).toBe(0xFE)       // IODIRB
@@ -30,7 +30,7 @@ test("pin modes, writes and reads on both ports", (): error => {
     expect(c.get(0x01)).toBe(0x7E)
     expect(c.get(0x15)).toBe(0x80)
 
-    const button = io.pin(3)             // GPA3
+    let button = io.pin(3)             // GPA3
     button.mode("pullup")?
     expect(c.get(0x00)).toBe(0xFF)       // IODIRA unchanged
     expect(c.get(0x0C)).toBe(0x08)       // GPPUA
@@ -53,7 +53,7 @@ test("pin modes, writes and reads on both ports", (): error => {
 
 test("polarity and interrupt registers", (): error => {
     let bus = new MockI2C()
-    const c = bus.attach(0x21, new RegisterDevice())
+    let c = bus.attach(0x21, new RegisterDevice())
     let io = new MCP23017(bus, 0x21)
     io.begin()?
     io.setInverted(1, true)?

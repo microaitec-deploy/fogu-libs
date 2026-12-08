@@ -147,7 +147,7 @@ export fn inverse(a: list) {
         }
         if math.abs(m[p][i]) < 1.0e-12 { return nil, error("matrix.inverse: singular matrix") }
         if p != i {
-            const t = m[p]
+            let t = m[p]
             m[p] = m[i]
             m[i] = t
         }
