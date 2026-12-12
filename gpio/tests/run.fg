@@ -17,8 +17,8 @@ fn clean(s) {
     return s.replace("\r\n", "\n")
 }
 
-const names = fs.list(dir)?
-names.sort()
+let names = fs.list(dir)?
+names = names.sort()
 for name in names {
     if !name.ends_with(".out") {
         continue
@@ -45,8 +45,8 @@ for name in names {
 
 // the examples, in mock mode
 const ex = Fogu.asset("examples")
-const files = fs.list(ex)?
-files.sort()
+let files = fs.list(ex)?
+files = files.sort()
 for f in files {
     if !f.ends_with(".fg") {
         continue

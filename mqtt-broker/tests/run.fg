@@ -13,8 +13,8 @@ const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
 const env = { FOGU_BIN: bin }
 let failed = 0
 let passed = 0
-const names = fs.list(dir)?
-names.sort()
+let names = fs.list(dir)?
+names = names.sort()
 for name in names {
     if !name.ends_with(".out") {
         continue

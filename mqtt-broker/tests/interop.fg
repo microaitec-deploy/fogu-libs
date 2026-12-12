@@ -87,7 +87,7 @@ for m in seen.drain(10000) {
         topics.push(m.topic)
     }
 }
-topics.sort()
+topics = topics.sort()
 print("inline saw:", topics)
 b.close()
 fs.removeAll(tmp)
