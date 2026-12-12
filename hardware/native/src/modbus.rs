@@ -234,7 +234,7 @@ impl Link {
                 adu.extend_from_slice(&crc.to_le_bytes());
                 let _ = p.clear(serialport::ClearBuffer::Input);
                 p.set_timeout(timeout).ok();
-                p.write_all(&adu).and_then(|_| p.flush()).map_err(|e| io_err!("modbus: send failed: {}", e))?;
+                p.write_all(&adu).and_then(|_| crate::serial::drain(&mut **p, timeout)).map_err(|e| io_err!("modbus: send failed: {}", e))?;
                 let mut head = [0u8; 3];
                 read_exact_timeout(&mut *p, &mut head)?;
                 let fc = head[1];
@@ -584,7 +584,8 @@ fn serve_rtu(port: Port, tables: Arc<Mutex<Tables>>, stop: Arc<AtomicBool>, unit
         let crc = crc16(&out);
         out.extend_from_slice(&crc.to_le_bytes());
         let mut p = lock(&port);
-        if p.write_all(&out).and_then(|_| p.flush()).is_err() {
+        let limit = p.timeout();
+        if p.write_all(&out).and_then(|_| crate::serial::drain(&mut **p, limit)).is_err() {
             return;
         }
     }

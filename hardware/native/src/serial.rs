@@ -247,10 +247,15 @@ pub fn method(this: &J, method: &str, args: &[J]) -> R {
             max_args(args, 1, "write")?;
             let data = bytes_of(args.first().unwrap_or(&J::Null), "write")?;
             let mut p = lock(port);
-            p.write_all(&data).and_then(|_| p.flush()).map_err(|e| io_err!("serial: write failed: {}", e))?;
+            let limit = p.timeout();
+            p.write_all(&data).and_then(|_| drain(&mut **p, limit)).map_err(|e| io_err!("serial: write failed: {}", e))?;
             return Ok(J::from(data.len()));
         }
-        "flush" => lock(port).flush().map_err(|e| io_err!("serial: {}", e))?,
+        "flush" => {
+            let mut p = lock(port);
+            let limit = p.timeout();
+            drain(&mut **p, limit).map_err(|e| io_err!("serial: {}", e))?
+        }
         // read(max = 4096, timeout) → bytes (what arrived; waits for at least one byte)
         // readText(max, timeout) → str
         "read" | "readText" => {
@@ -328,5 +333,24 @@ mod tests {
         assert_eq!(closed, json!({ "err": "serial: the port is closed" }));
         crate::fhw_release(b);
         assert_eq!(crate::fhw_count(), before);
+    }
+}
+
+/// Waits until what was written has left the port, for at most `limit`. `flush()` (tcdrain)
+/// has no limit: with a peer that does not take the bytes (flow control held, a pty nobody
+/// reads) it never returns, and the timeout of the operation was never reached. A port that
+/// cannot say how much is still queued is flushed as before.
+pub(crate) fn drain(p: &mut dyn serialport::SerialPort, limit: std::time::Duration) -> std::io::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        match p.bytes_to_write() {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(_) => return std::io::Write::flush(p),
+        }
+        if start.elapsed() >= limit {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out: the other end is not taking the data"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
