@@ -1,0 +1,133 @@
+// Fault harness, scenario 2 (lang/docs/architecture/fault-harness.md): a Modbus TCP client
+// polling a device that fails in a way drawn at random on every connection, for a while.
+//
+//   fogu tests/soak_tcp.fg [seconds=600] [seed] [out=soak_tcp.tmp.jsonl]
+//
+// One JSON line per event in the output file (inject, op, sample, verdict). It passes when
+// every fault was an error value, every healthy connection answered, a new connection
+// after a fault worked within a second, and memory and the number of native handles did
+// not grow between the first and the last quarter of the run.
+import net from "fogu:net"
+import time from "fogu:time"
+import math from "fogu:math"
+import json from "fogu:json"
+import fs from "fogu:fs"
+import process from "fogu:process"
+import serial from "../serial.fg"
+import modbus from "../modbus.fg"
+
+const seconds = len(Fogu.args) > 0 ? float(Fogu.args[0])? : 600.0
+const seed = len(Fogu.args) > 1 ? int(Fogu.args[1])? : 1 + int(time.now() * 1000.0) % 2000000000
+const out = len(Fogu.args) > 2 ? Fogu.args[2] : "soak_tcp.tmp.jsonl"
+math.seed(seed)
+const FAULTS = ["none", "none", "close", "half", "badlen", "stall", "garbage"]
+const t0 = time.monotonic()
+let lines = []
+let fault = "none"
+
+fn rss() {
+    const [r, err] = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil { return 0 }
+    const [n, nerr] = int(r.stdout.trim())
+    return nerr == nil ? n : 0
+}
+
+fn event(kind, more) {
+    let e = { t_ms: int((time.monotonic() - t0) * 1000), seed: seed, scenario: "soak_tcp", kind: kind }
+    for k, v in more { e[k] = v }
+    lines.push(json.stringify(e)?)
+    if len(lines) >= 200 {
+        fs.append(out, lines.join("\n") + "\n")?
+        lines = []
+    }
+}
+
+fn good(req) {
+    return bytes([req[0], req[1], 0, 0, 0, 7, req[6], 3, 4, 0, 7, 0, 9])
+}
+
+const srv = net.tcpListen("127.0.0.1:0")?
+fg fn() {
+    loop {
+        const [s, e] = srv.accept()
+        if e != nil { return }
+        const how = fault                  // the fault of this connection
+        fg fn() {
+            loop {
+                const [req, re] = s.read()
+                if re != nil || req == nil || len(req) < 8 { return }
+                if how == "none" { s.write(good(req)) }
+                if how == "close" { s.close()
+                    return }
+                if how == "half" { s.write(bytes([req[0], req[1], 0, 0]))
+                    s.close()
+                    return }
+                if how == "badlen" { s.write(bytes([req[0], req[1], 0, 0, 255, 255, 1, 3])) }
+                if how == "garbage" { s.write(bytes([9, 9, 9, 9, 0, 3, 1, 131, 2, 7, 7, 7])) }
+                if how == "stall" { time.delay(2s)
+                    s.close()
+                    return }
+            }
+        }()
+    }
+}()
+
+if fs.exists(out) { fs.remove(out)? }
+const h0 = serial.handles()
+let count = { conns: 0, ok: 0, faults: 0, wrong: 0, slow: 0 }
+let samples = []
+let nextSample = 0.0
+while time.monotonic() - t0 < seconds {
+    fault = FAULTS[math.randomInt(0, len(FAULTS) - 1)]
+    const polls = math.randomInt(1, 5)
+    event("inject", { fault: fault, polls: polls })
+    const tc = time.monotonic()
+    let [c, cerr] = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 300ms })
+    const connectMs = int((time.monotonic() - tc) * 1000)
+    if cerr != nil {
+        count.wrong += 1
+        event("error", { op: "connect", err: cerr.message })
+        continue
+    }
+    if connectMs > 1000 { count.slow += 1 }
+    count.conns += 1
+    for i in 0..polls {
+        const t = time.monotonic()
+        const [v, err] = c.readHolding(0, 2)
+        const lat = int((time.monotonic() - t) * 1000000)
+        const healthy = fault == "none"
+        // a healthy device must answer [7, 9]; a faulty one must give an error value in time
+        const right = healthy ? (err == nil && v == [7, 9]) : (err != nil && lat < 1500000)
+        if !right { count.wrong += 1 }
+        if healthy { count.ok += 1 } else { count.faults += 1 }
+        event("op", { op: "readHolding", fault: fault, outcome: err == nil ? "ok" : "err", err: err == nil ? nil : err.message, lat_us: lat, right: right })
+        if err != nil { break }
+    }
+    c.close()
+    if time.monotonic() - t0 >= nextSample {
+        const s = { rss_kb: rss(), handles: serial.handles() - h0 }
+        samples.push(s)
+        event("sample", s)
+        nextSample += seconds / 40.0
+    }
+}
+srv.close()
+
+fn mean(xs, key) {
+    let sum = 0
+    for x in xs { sum += x[key] }
+    return len(xs) == 0 ? 0 : sum / len(xs)
+}
+const q = len(samples) / 4
+const first = mean(samples.slice(0, q), "rss_kb")
+const last = mean(samples.slice(len(samples) - q), "rss_kb")
+const left = serial.handles() - h0
+const verdict = {
+    seconds: seconds, seed: seed, conns: count.conns, healthy: count.ok, faults: count.faults, wrong: count.wrong,
+    slowConnects: count.slow, rssFirstQuarterKb: first, rssLastQuarterKb: last, handlesLeft: left,
+    pass: count.wrong == 0 && count.slow == 0 && left == 0 && count.conns > 0 && last <= first * 1.2 + 2048,
+}
+event("verdict", verdict)
+fs.append(out, lines.join("\n") + "\n")?
+print(json.stringify(verdict)?)
+Fogu.exit(verdict.pass ? 0 : 1)

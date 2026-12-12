@@ -4,6 +4,7 @@ import { test, expect } from "fogu:test"
 import time from "fogu:time"
 import serial from "../serial.fg"
 import modbus from "../modbus.fg"
+import net from "fogu:net"
 
 const unix = Fogu.os != "windows"
 
@@ -78,3 +79,98 @@ if unix {
         expect(serial.handles()).toBe(before)
     })
 }
+
+// A Modbus TCP device that reads each request and does `act(conn)` instead of answering.
+fn tcpDevice(act) {
+    const srv = net.tcpListen("127.0.0.1:0")?
+    fg fn() {
+        loop {
+            const [s, e] = srv.accept()
+            if e != nil { return }
+            fg fn() {
+                loop {
+                    const [req, re] = s.read()
+                    if re != nil || req == nil || len(req) == 0 { return }
+                    if act(s, req) == false { return }
+                }
+            }()
+        }
+    }()
+    return srv, nil
+}
+
+// the answer a healthy device gives to "read 2 holding registers": 7 and 9
+fn good(req) {
+    return bytes([req[0], req[1], 0, 0, 0, 7, req[6], 3, 4, 0, 7, 0, 9])
+}
+
+fn askTcp(act) {
+    const srv = tcpDevice(act)?
+    let c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 400ms })?
+    const t = time.monotonic()
+    const [v, err] = c.readHolding(0, 2)
+    const took = ms(t)
+    c.close()
+    srv.close()
+    return { v: v, err: err, ms: took }, nil
+}
+
+test("TCP: a healthy scripted device answers (the harness itself works)", () => {
+    const r = askTcp(fn(s, req) { s.write(good(req)) })?
+    expect(r.err).toBe(nil)
+    expect(r.v).toEqual([7, 9])
+})
+
+test("TCP: a device that stalls is a timeout", () => {
+    const r = askTcp(fn(s, req) { time.delay(3s) })?
+    expect(r.err.message).toContain("timed out waiting for the response")
+    expect(r.ms < 1500).toBe(true)
+})
+
+test("TCP: half a header, then the connection closed", () => {
+    const r = askTcp(fn(s, req) {
+        s.write(bytes([req[0], req[1], 0, 0]))
+        s.close()
+        return false
+    })?
+    expect(r.err.message).toContain("the connection was closed")
+})
+
+test("TCP: a length that cannot be", () => {
+    const r = askTcp(fn(s, req) { s.write(bytes([req[0], req[1], 0, 0, 255, 255, 1, 3])) })?
+    expect(r.err.message).toContain("invalid response length")
+})
+
+test("TCP: nobody listening is an error value of connect", () => {
+    const srv = net.tcpListen("127.0.0.1:0")?
+    const port = srv.port
+    srv.close()
+    const [c, err] = modbus.connect("127.0.0.1:" + str(port), { timeout: 400ms })
+    expect(c).toBe(nil)
+    expect(err != nil).toBe(true)
+})
+
+test("TCP: after a fault, a new connection works and no handle is left", () => {
+    const before = serial.handles()
+    let faulty = true
+    const srv = tcpDevice(fn(s, req) {
+        if faulty {
+            s.close()
+            return false
+        }
+        s.write(good(req))
+    })?
+    for round in 0..20 {
+        faulty = true
+        let c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 400ms })?
+        const [v, err] = c.readHolding(0, 2)
+        expect(err != nil).toBe(true)
+        c.close()
+        faulty = false
+        let d = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 400ms })?
+        expect(d.readHolding(0, 2)?).toEqual([7, 9])
+        d.close()
+    }
+    srv.close()
+    expect(serial.handles()).toBe(before)
+})
