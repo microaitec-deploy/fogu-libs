@@ -1,0 +1,32 @@
+// A child busy in a long call when it must be closed: the supervisor waits
+// `shutdown`, reports it stuck and goes on; the old worker ends after its call.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+let log = chan(64)
+const sup = supervisor.start([
+    { name: "a", start: u.worker },
+    { name: "b", start: u.worker },
+], { strategy: "oneForAll", shutdown: 200ms, onEvent: fn(e) { log <- e } })?
+u.until(log, "start", "b")
+const busy = sup.worker("a")
+let answer = chan(1)
+fg fn() {
+    answer <- busy.call("sleep", 1)
+}()
+time.delay(50ms)
+const t0 = time.monotonic()
+u.kill(sup.worker("b"), "panic")
+u.until(log, "start", "b")
+const took = time.monotonic() - t0
+print("restarted in 0.2 to 0.9 s:", took >= 0.2 && took < 0.9)
+print("both new:", sup.worker("a") != busy, sup.worker("a").call("inc")?)
+print("the old call:", <-answer)
+// the old worker ended after its call: only the two new ones live
+time.delay(100ms)
+print("live workers", sync.testLiveWorkers())
+sup.close()
+u.until(log, "done")
+print("live workers", sync.testLiveWorkers())

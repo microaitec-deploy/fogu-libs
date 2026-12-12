@@ -16,6 +16,7 @@ which serves the packages published here as GitHub releases.
 | [mcu](mcu) | 0.9.1 | Microcontroller firmware in a subset of Fogu |
 | [mqtt-broker](mqtt-broker) | 0.1.0 | An MQTT 3.1.1/5 broker inside a Fogu program |
 | [robotics](robotics) | 0.2.0 | Buses, sensors, displays, filters, control and motion |
+| [supervisor](supervisor) | 0.1.0 | Restarts workers when they end (experimental): strategies, restart limits, trees |
 
 ## Publishing a version
 

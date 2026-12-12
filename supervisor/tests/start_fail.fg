@@ -1,0 +1,55 @@
+// A child that does not start: at the start, the error and the others closed;
+// during a restart, a failure of that child, retried within the limit.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+let log = chan(64)
+const [sup, err] = supervisor.start([
+    { name: "a", start: u.worker },
+    { name: "b", start: fn() { return nil, error("no database") } },
+    { name: "c", start: u.worker },
+], { onEvent: fn(e) { log <- e } })
+print(sup, err)
+while len(log) > 0 {
+    print("  " + u.show(<-log))
+}
+print("live workers", sync.testLiveWorkers())
+
+// a start whose program does not compile, and one that returns nil
+print(supervisor.start([{ name: "a", start: fn() { return sync.Worker("fn x( {") } }]))
+print(supervisor.start([{ name: "a", start: fn() { return nil } }]))
+
+// the arguments
+print(supervisor.start([{ name: "a", start: u.worker }], { strategy: "oneForTwo" }))
+print(supervisor.start([{ name: "a", start: u.worker }, { name: "a", start: u.worker }]))
+print(supervisor.start([{ name: "a" }]))
+print(supervisor.start([{ start: u.worker }]))
+print(supervisor.start([{ name: "a", start: u.worker, restart: "always" }]))
+print(supervisor.start([{ name: "a", start: u.worker }], { period: "5s" }))
+print("live workers", sync.testLiveWorkers())
+
+// during a restart: the second start fails, the third works
+let tries = 0
+let log2 = chan(64)
+const sup2 = supervisor.start([{ name: "flaky", start: fn() {
+    tries += 1
+    if tries == 2 {
+        return error("not yet")
+    }
+    return u.worker()
+} }], { onEvent: fn(e) { log2 <- e } })?
+u.until(log2, "start")
+u.kill(sup2.worker("flaky"), "panic")
+u.until(log2, "start")
+print("tries", tries, "restarts", sup2.restarts(), sup2.worker("flaky").call("inc")?)
+sup2.close()
+u.until(log2, "done")
+
+// no children: it runs until closed
+const empty = supervisor.start([])?
+print(empty.children(), empty.worker("a"))
+empty.close()
+empty.close()
+print((<-empty.done).reason)
+print("live workers", sync.testLiveWorkers())

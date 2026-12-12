@@ -1,0 +1,26 @@
+// A worker that fails on its third job is restarted, and the jobs go on with the new one.
+import supervisor from "../main.fg"
+import sync from "fogu:sync"
+
+const JOBS = "import process from \"fogu:process\"\nlet done = 0\nfn work(n) {\n done += 1\n if done == 3 { process.exit(1) }\n return n * n\n}"
+
+const sup = supervisor.start([
+    { name: "jobs", start: fn() { return sync.Worker(JOBS) } },
+], { onEvent: fn(e) { if e.type != "start" { print("supervisor:", e.type, e.child ?? "", e.reason ?? "") } } })?
+
+let w = sup.worker("jobs")
+for n in 1..6 {
+    const [v, err] = w.call("work", n)
+    if err != nil {
+        print("job", n, "failed:", err.message)
+        // wait for the supervisor to replace it (it runs in tasks of this thread)
+        w = sup.restarted("jobs", w)
+        if w == nil {
+            break
+        }
+    } else {
+        print("job", n, "=", v)
+    }
+}
+sup.close()
+print("ended:", (<-sup.done).reason)

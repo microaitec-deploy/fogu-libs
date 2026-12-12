@@ -1,0 +1,37 @@
+// The three strategies, with three children holding a counter each.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+fn kids() {
+    return [
+        { name: "a", start: u.worker },
+        { name: "b", start: u.worker },
+        { name: "c", start: u.worker },
+    ]
+}
+
+fn counts(sup) {
+    return [sup.worker("a").call("inc")?, sup.worker("b").call("inc")?, sup.worker("c").call("inc")?]
+}
+
+for strategy in ["oneForOne", "oneForAll", "restForOne"] {
+    print(strategy)
+    let log = chan(64)
+    const sup = supervisor.start(kids(), { strategy: strategy, onEvent: fn(e) { log <- e } })?
+    u.until(log, "start", "c")
+    print("  counts", counts(sup))
+    const old = sup.worker("b")
+    u.kill(old, "panic")
+    u.until(log, "start", "b")
+    if strategy != "oneForOne" {
+        u.until(log, "start", "c")
+    }
+    print("  counts", counts(sup), "restarts", sup.restarts())
+    // a reference kept from before the restart
+    const [v, err] = old.call("inc")
+    print("  old reference:", v, err)
+    sup.close()
+    u.until(log, "done")
+    print("  live workers", sync.testLiveWorkers())
+}

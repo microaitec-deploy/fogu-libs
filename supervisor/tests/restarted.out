@@ -1,0 +1,10 @@
+1 2
+replaced: true 1
+again: 2
+not replaced: nil true
+temporary: nil
+unknown: nil
+gave up: nil true
+failed
+after the end: nil
+live workers 0

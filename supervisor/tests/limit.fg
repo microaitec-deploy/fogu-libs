@@ -1,0 +1,41 @@
+// A child that fails as soon as it starts: the supervisor gives up after
+// `intensity` restarts, closes the others and ends as "failed".
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+const FAILS = "import process from \"fogu:process\"\nimport time from \"fogu:time\"\nfg fn() { time.sleep(0.01)\n process.exit(1) }()"
+let log = chan(64)
+const sup = supervisor.start([
+    { name: "bad", start: fn() { return sync.Worker(FAILS) } },
+    { name: "good", start: u.worker },
+], { intensity: 2, period: 10s, onEvent: fn(e) { log <- e } })?
+u.until(log, "done")
+const end = <-sup.done
+print(end.reason, end.message, end.code)
+print(<-sup.done)
+print("restarts", sup.restarts(), "running", sup.worker("good") != nil)
+print("live workers", sync.testLiveWorkers())
+
+// intensity 0: the first failure ends it
+let log2 = chan(64)
+const sup2 = supervisor.start([{ name: "bad", start: fn() { return sync.Worker(FAILS) } }],
+    { intensity: 0, onEvent: fn(e) { log2 <- e } })?
+u.until(log2, "done")
+print("live workers", sync.testLiveWorkers())
+
+// failures spread beyond the period do not add up: 3 failures 0.3 s apart, period 0.2 s, intensity 1
+let log3 = chan(64)
+let n = 0
+const sup3 = supervisor.start([{ name: "slow", start: fn() { n += 1
+    if n > 3 { return u.worker() }
+    return sync.Worker("import process from \"fogu:process\"\nimport time from \"fogu:time\"\nfg fn() { time.sleep(0.3)\n process.exit(1) }()") }}],
+    { intensity: 1, period: 0.2, onEvent: fn(e) { log3 <- e } })?
+for i in 0..3 {
+    u.until(log3, "restart")
+}
+u.until(log3, "start")
+print("still running", sup3.worker("slow") != nil, "restarts", sup3.restarts())
+sup3.close()
+u.until(log3, "done")
+print("live workers", sync.testLiveWorkers())

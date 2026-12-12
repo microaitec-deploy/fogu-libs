@@ -1,0 +1,15 @@
+[{name: a, restarts: 0, running: true}, {name: b, restarts: 0, running: true}, {name: c, restarts: 0, running: true}]
+live workers 3
+closed true 0
+nil
+  start a
+  start b
+  start c
+  stop c
+  stop b
+  stop a
+  done closed 
+nil [{name: a, restarts: 0, running: false}, {name: b, restarts: 0, running: false}, {name: c, restarts: 0, running: false}]
+error: Worker.call: the worker is closed
+closed channel: nil
+live workers 0

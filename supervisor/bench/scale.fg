@@ -1,0 +1,92 @@
+// How large a supervised tree can be (lang/docs/architecture/fde-supervision.md §6).
+//
+//   fogu bench/scale.fg N            (N children, 10 by default)
+//
+// Prints, for N workers under one supervisor: the time to start them (one-for-one), the
+// process's RSS before and after (total and per child), the CPU used in 5 s at rest,
+// the time from a child's failure to its replacement answering a call (20 times), the
+// time of a one-for-all restart of all of them, and the time to close the tree.
+import supervisor from "../main.fg"
+import sync from "fogu:sync"
+import process from "fogu:process"
+import time from "fogu:time"
+
+let n = 10
+if len(Fogu.args) > 0 {
+    n = int(Fogu.args[0])
+}
+const CODE = "import process from \"fogu:process\"\nfn ping() { return 1 }\nfn exit(c) { process.exit(c) }"
+
+fn ps(field) {
+    const r = process.run("ps", ["-o", field + "=", "-p", str(process.pid)])?
+    return r.stdout.trim()
+}
+fn rssMB() {
+    return float(int(ps("rss"))) / 1024.0
+}
+// "M:SS.cc" or "H:MM:SS" → seconds
+fn cpu() {
+    let parts = ps("time").split(":")
+    let s = 0.0
+    for p in parts {
+        s = s * 60.0 + float(p)
+    }
+    return s
+}
+fn ms(t) {
+    return int(t * 10000.0) / 10.0
+}
+fn kids(count) {
+    let out = []
+    for i in 0..count {
+        out.push({ name: "w" + str(i), start: fn() { return sync.Worker(CODE) } })
+    }
+    return out
+}
+
+const before = rssMB()
+let t0 = time.monotonic()
+const sup = supervisor.start(kids(n), { intensity: 1000 })?
+const started = time.monotonic() - t0
+time.delay(200ms)
+const after = rssMB()
+print("children", n)
+print("start ms", ms(started), "per child ms", ms(started / float(n)))
+print("rss MB before", int(before), "after", int(after), "per child KB", int((after - before) * 1024.0 / float(n)))
+
+const c0 = cpu()
+time.delay(5s)
+print("cpu at rest, 5 s:", int((cpu() - c0) * 1000.0), "ms")
+
+let lat = []
+for i in 0..20 {
+    const name = "w" + str(i % n)
+    const w = sup.worker(name)
+    t0 = time.monotonic()
+    w.call("exit", 1)
+    const w2 = sup.restarted(name, w)
+    w2.call("ping")?
+    lat.push(time.monotonic() - t0)
+}
+lat = lat.sort()
+print("failure to answer ms: min", ms(lat[0]), "median", ms(lat[10]), "max", ms(lat[19]))
+
+t0 = time.monotonic()
+sup.close()
+<-sup.done
+print("close ms", ms(time.monotonic() - t0))
+
+// one-for-all: one failure restarts all of them
+let starts = chan(n + 8)
+const all = supervisor.start(kids(n), { strategy: "oneForAll", intensity: 1000, onEvent: fn(e) { if e.type == "start" { starts <- 1 } } })?
+for i in 0..n {
+    <-starts
+}
+t0 = time.monotonic()
+all.worker("w0").call("exit", 1)
+for i in 0..n {
+    <-starts
+}
+print("one-for-all restart of all ms", ms(time.monotonic() - t0))
+all.close()
+<-all.done

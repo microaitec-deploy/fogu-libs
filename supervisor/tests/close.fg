@@ -1,0 +1,30 @@
+// close(): the children in reverse order, done once, nothing left.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+let log = chan(64)
+const sup = supervisor.start([
+    { name: "a", start: u.worker },
+    { name: "b", start: u.worker },
+    { name: "c", start: u.worker },
+], { onEvent: fn(e) { log <- e } })?
+print(sup.children())
+print("live workers", sync.testLiveWorkers())
+const a = sup.worker("a")
+sup.close()
+sup.close()
+const end = <-sup.done
+print(end.reason, end.message == "", end.code)
+print(<-sup.done)
+while len(log) > 0 {
+    print("  " + u.show(<-log))
+}
+print(sup.worker("a"), sup.children())
+print(a.call("inc"))
+// done in select, beside a timeout
+select {
+    case e = <-sup.done: print("closed channel:", e)
+    case t = <-timeout(1s): print("timed out")
+}
+print("live workers", sync.testLiveWorkers())

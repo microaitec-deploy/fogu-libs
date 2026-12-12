@@ -1,0 +1,26 @@
+nil error: supervisor: child 'b' did not start: no database
+  start a
+  startFailed b
+  stop a
+live workers 0
+[nil, error: supervisor: child 'a' did not start: sync.Worker: <worker>: line 1:7: syntax error: expected a parameter, found LBrace]
+[nil, error: supervisor: child 'a' did not start: its start function returned nil]
+[nil, error: supervisor: unknown strategy 'oneForTwo' (oneForOne, oneForAll, restForOne)]
+[nil, error: supervisor: two children are named 'a']
+[nil, error: supervisor: child 'a' needs a start function]
+[nil, error: supervisor: every child needs a name]
+[nil, error: supervisor: child 'a': unknown restart 'always' (permanent, transient, temporary)]
+[nil, error: supervisor: period must be a duration or a number of seconds]
+live workers 0
+  start flaky
+  end flaky failed
+  restart flaky
+  startFailed flaky
+  restart flaky
+  start flaky
+tries 3 restarts 2 1
+  stop flaky
+  done closed 
+[] nil
+closed
+live workers 0

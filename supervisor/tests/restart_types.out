@@ -1,0 +1,33 @@
+  start p
+  start t
+  start x
+  start q
+permanent, exit 0: restarted
+  end p exited
+  restart p
+  start p
+transient, failed: restarted
+  end t failed
+  restart t
+  start t
+transient, exit 2: restarted
+  end t exited
+  restart t
+  start t
+transient, exit 0: left stopped
+  end t exited
+temporary, failed: left stopped
+  end x failed
+permanent, closed by someone else: left stopped
+  end q closed
+  end p exited
+  restart p
+  start p
+p true 2 true
+t false 2 false
+x false 0 false
+q false 0 false
+restarts 4
+  stop p
+  done closed 
+live workers 0

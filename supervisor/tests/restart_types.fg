@@ -1,0 +1,42 @@
+// permanent, transient and temporary children, and a child closed by someone else.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+let log = chan(64)
+const sup = supervisor.start([
+    { name: "p", start: u.worker },
+    { name: "t", start: u.worker, restart: "transient" },
+    { name: "x", start: u.worker, restart: "temporary" },
+    { name: "q", start: u.worker },
+], { intensity: 10, onEvent: fn(e) { log <- e } })?
+u.until(log, "start", "q")
+
+print("permanent, exit 0: restarted")
+u.kill(sup.worker("p"), 0)
+u.until(log, "start", "p")
+print("transient, failed: restarted")
+u.kill(sup.worker("t"), "panic")
+u.until(log, "start", "t")
+print("transient, exit 2: restarted")
+u.kill(sup.worker("t"), 2)
+u.until(log, "start", "t")
+print("transient, exit 0: left stopped")
+u.kill(sup.worker("t"), 0)
+u.until(log, "end", "t")
+print("temporary, failed: left stopped")
+u.kill(sup.worker("x"), "panic")
+u.until(log, "end", "x")
+print("permanent, closed by someone else: left stopped")
+sup.worker("q").close()
+u.until(log, "end", "q")
+// the loop handled every end above before this one
+u.kill(sup.worker("p"), 1)
+u.until(log, "start", "p")
+for c in sup.children() {
+    print(c.name, c.running, c.restarts, sup.worker(c.name) != nil)
+}
+print("restarts", sup.restarts())
+sup.close()
+u.until(log, "done")
+print("live workers", sync.testLiveWorkers())

@@ -1,0 +1,77 @@
+// Runs every tests/<name>.fg that has a tests/<name>.out on the three engines
+// (the interpreter, the JIT with low thresholds, the VM) and compares stdout;
+// then each example (it must exit with code 0).
+//
+//   fogu tests/run.fg            (from libs/supervisor; FOGU_BIN picks another fogu)
+//
+// FOGU_TEST_HOOKS=1 is set for the tests: they end workers with sync.testPanic and
+// count the live ones with sync.testLiveWorkers.
+import process from "fogu:process"
+import fs from "fogu:fs"
+import path from "fogu:path"
+
+const dir = Fogu.asset("tests")
+const bin = Fogu.env.FOGU_BIN ?? Fogu.execPath ?? "fogu"
+const engines = [
+    { name: "interp", args: ["--no-jit"], env: {} },
+    { name: "jit", args: [], env: { FOGU_JIT_CALLS: "1", FOGU_JIT_LOOPS: "2" } },
+    { name: "vm", args: ["--engine=vm"], env: {} },
+]
+let failed = 0
+let passed = 0
+
+fn clean(s) {
+    return s.replace("\r\n", "\n")
+}
+
+let names = fs.list(dir)?
+names = names.sort()
+for name in names {
+    if !name.ends_with(".out") {
+        continue
+    }
+    const stem = name.slice(0, len(name) - 4)
+    if !fs.exists(path.join(dir, stem + ".fg")) {
+        continue
+    }
+    const want = clean(fs.readText(path.join(dir, name))?)
+    for e in engines {
+        let env = { FOGU_TEST_HOOKS: "1" }
+        for k in e.env.keys() {
+            env[k] = e.env[k]
+        }
+        const t0 = clock()
+        const r = process.run(bin, e.args.concat([stem + ".fg"]), { cwd: dir, env: env })?
+        const secs = int((clock() - t0) * 10.0)
+        if clean(r.stdout) == want && r.code == 0 {
+            passed += 1
+            print(`ok   ${stem} ${e.name} (${secs / 10}.${secs % 10}s)`)
+        } else {
+            failed += 1
+            print("FAIL", stem, e.name)
+            print(r.stdout)
+        }
+    }
+}
+
+const ex = Fogu.asset("examples")
+let files = fs.list(ex)?
+files = files.sort()
+for f in files {
+    if !f.ends_with(".fg") {
+        continue
+    }
+    const r = process.run(bin, [f], { cwd: ex })?
+    if r.code == 0 {
+        passed += 1
+        print(`ok   examples/${f}`)
+    } else {
+        failed += 1
+        print("FAIL", `examples/${f}`)
+        print(r.stdout + r.stderr)
+    }
+}
+print(`${passed} passed, ${failed} failed`)
+if failed > 0 {
+    Fogu.exit(1)
+}

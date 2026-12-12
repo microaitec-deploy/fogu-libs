@@ -1,0 +1,51 @@
+oneForOne
+  start a
+  start b
+  start c
+  counts [1, 1, 1]
+  end b failed
+  restart b
+  start b
+  counts [2, 1, 2] restarts 1
+  old reference: nil error: Worker.call inc: the worker stopped (failed: the worker panicked: boom)
+  stop c
+  stop b
+  stop a
+  done closed 
+  live workers 0
+oneForAll
+  start a
+  start b
+  start c
+  counts [1, 1, 1]
+  end b failed
+  restart b
+  stop c
+  stop a
+  start a
+  start b
+  start c
+  counts [1, 1, 1] restarts 1
+  old reference: nil error: Worker.call inc: the worker stopped (failed: the worker panicked: boom)
+  stop c
+  stop b
+  stop a
+  done closed 
+  live workers 0
+restForOne
+  start a
+  start b
+  start c
+  counts [1, 1, 1]
+  end b failed
+  restart b
+  stop c
+  start b
+  start c
+  counts [2, 1, 1] restarts 1
+  old reference: nil error: Worker.call inc: the worker stopped (failed: the worker panicked: boom)
+  stop c
+  stop b
+  stop a
+  done closed 
+  live workers 0

@@ -1,0 +1,36 @@
+// A supervisor child of a supervisor: the inner one gives up, the outer restarts it.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+
+let outer = chan(64)
+let inner = chan(64)
+const sup = supervisor.start([
+    { name: "inner", start: fn() {
+        return supervisor.start([
+            { name: "x", start: u.worker },
+            { name: "y", start: u.worker },
+        ], { intensity: 0, onEvent: fn(e) { inner <- e } })
+    } },
+    { name: "z", start: u.worker },
+], { onEvent: fn(e) { outer <- e } })?
+u.until(outer, "start", "z")
+print("inner:")
+u.until(inner, "start", "y")
+print("x", sup.worker("inner").worker("x").call("inc")?, "z", sup.worker("z").call("inc")?)
+
+u.kill(sup.worker("inner").worker("x"), "panic")
+print("inner:")
+u.until(inner, "done")
+print("outer:")
+u.until(outer, "start", "inner")
+print("inner:")
+u.until(inner, "start", "y")
+print("x", sup.worker("inner").worker("x").call("inc")?, "z", sup.worker("z").call("inc")?)
+
+sup.close()
+print("outer:")
+u.until(outer, "done")
+print("inner:")
+u.until(inner, "done")
+print("live workers", sync.testLiveWorkers())

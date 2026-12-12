@@ -1,0 +1,43 @@
+// Helpers of the tests: a worker with state, and a wait for one event.
+import sync from "fogu:sync"
+
+// n counts the calls to inc(); exit, panic and sleep end it or keep it busy
+export const CODE = "import process from \"fogu:process\"\nimport sync from \"fogu:sync\"\nimport time from \"fogu:time\"\nlet n = 0\nfn inc() { n += 1\n return n }\nfn exit(c) { process.exit(c) }\nfn panic() { sync.testPanic(\"boom\") }\nfn sleep(s) { time.sleep(s)\n return 1 }"
+
+export fn worker() {
+    return sync.Worker(CODE)
+}
+
+export fn show(e) {
+    let s = e.type
+    if e.child != nil {
+        s = s + " " + e.child
+    }
+    if e.type == "end" {
+        s = s + " " + e.reason
+    }
+    if e.type == "done" {
+        s = s + " " + e.reason + " " + e.message
+    }
+    return s
+}
+
+// prints every event until one of that type (and child, if given)
+export fn until(log, type, child = nil) {
+    loop {
+        let e = <-log
+        print("  " + show(e))
+        if e.type == type && (child == nil || e.child == child) {
+            return e
+        }
+    }
+}
+
+// the end of a call to a worker that will end in it: the caller's error is not printed
+export fn kill(w, how) {
+    if how == "panic" {
+        w.call("panic")
+    } else {
+        w.call("exit", how)
+    }
+}

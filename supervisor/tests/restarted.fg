@@ -1,0 +1,36 @@
+// restarted(name, old, limit): the child that replaced `old`, or nil.
+import supervisor from "../main.fg"
+import u from "./_util.fg"
+import sync from "fogu:sync"
+import time from "fogu:time"
+
+let log = chan(64)
+const sup = supervisor.start([
+    { name: "p", start: u.worker },
+    { name: "x", start: u.worker, restart: "temporary" },
+], { intensity: 1, period: 60s, onEvent: fn(e) { log <- e } })?
+
+// waits while the supervisor replaces it
+let p = sup.worker("p")
+print(p.call("inc")?, p.call("inc")?)
+u.kill(p, 1)
+const p2 = sup.restarted("p", p)
+print("replaced:", p2 != nil, p2.call("inc")?)
+// asked after the replacement: at once
+print("again:", sup.restarted("p", p).call("inc")?)
+// the one running now is not a replacement of itself: nil after the limit
+const t0 = time.monotonic()
+print("not replaced:", sup.restarted("p", p2, 100ms), time.monotonic() - t0 >= 0.1)
+// a temporary child is not restarted
+const x = sup.worker("x")
+u.kill(x, "panic")
+print("temporary:", sup.restarted("x", x, 200ms))
+print("unknown:", sup.restarted("nobody", nil, 10ms))
+// the supervisor gives up while a caller waits: nil before the limit
+const p3 = sup.worker("p")
+u.kill(p3, 1)
+const t1 = time.monotonic()
+print("gave up:", sup.restarted("p", p3, 5s), time.monotonic() - t1 < 4.0)
+print((<-sup.done).reason)
+print("after the end:", sup.restarted("p", p3, 5s))
+print("live workers", sync.testLiveWorkers())

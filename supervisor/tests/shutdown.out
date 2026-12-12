@@ -1,0 +1,15 @@
+  start a
+  start b
+  end b failed
+  restart b
+  stuck a
+  start a
+  start b
+restarted in 0.2 to 0.9 s: true
+both new: true 1
+the old call: 1
+live workers 2
+  stop b
+  stop a
+  done closed 
+live workers 0

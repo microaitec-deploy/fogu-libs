@@ -1,0 +1,11 @@
+{
+  "name": "supervisor",
+  "version": "0.1.0",
+  "description": "Restarts workers when they end (experimental): one-for-one, one-for-all and rest-for-one, restart types, a limit of restarts per period, supervisors inside supervisors (Fogu 0.8.11+, built on w.done)",
+  "entry": "main.fg",
+  "license": "MIT",
+  "scripts": {
+    "test": "fogu tests/run.fg"
+  },
+  "dependencies": {}
+}

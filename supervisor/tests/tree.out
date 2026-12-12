@@ -1,0 +1,27 @@
+  start inner
+  start z
+inner:
+  start x
+  start y
+x 1 z 1
+inner:
+  end x failed
+  stop y
+  done failed too many restarts: more than 0 in 5.0 s (last: x)
+outer:
+  end inner failed
+  restart inner
+  start inner
+inner:
+  start x
+  start y
+x 1 z 2
+outer:
+  stop z
+  stop inner
+  done closed 
+inner:
+  stop y
+  stop x
+  done closed 
+live workers 0

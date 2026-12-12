@@ -1,0 +1,33 @@
+  start bad
+  start good
+  end bad exited
+  restart bad
+  start bad
+  end bad exited
+  restart bad
+  start bad
+  end bad exited
+  stop good
+  done failed too many restarts: more than 2 in 10.0 s (last: bad)
+failed too many restarts: more than 2 in 10.0 s (last: bad) 0
+nil
+restarts 2 running false
+live workers 0
+  start bad
+  end bad exited
+  done failed too many restarts: more than 0 in 5.0 s (last: bad)
+live workers 0
+  start slow
+  end slow exited
+  restart slow
+  start slow
+  end slow exited
+  restart slow
+  start slow
+  end slow exited
+  restart slow
+  start slow
+still running true restarts 3
+  stop slow
+  done closed 
+live workers 0

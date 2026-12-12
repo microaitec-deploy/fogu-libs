@@ -1,0 +1,391 @@
+// supervisor — restarts workers when they end (experimental).
+//
+// The design and its limits: lang/docs/architecture/fde-supervision.md (FDE, built
+// on M3's w.done). A supervisor starts a list of children in order, watches their
+// ends and restarts them by a strategy, within a limit of restarts per period.
+//
+//   import supervisor from "supervisor"
+//   import sync from "fogu:sync"
+//
+//   const sup = supervisor.start([
+//       { name: "store", start: fn() { return sync.Worker("./store.fg") } },
+//       { name: "api", start: fn() { return sync.Worker("./api.fg") }, restart: "transient" },
+//   ], { strategy: "restForOne", intensity: 3, period: 5s })?
+//   const [v, err] = sup.worker("store").call("get", "k")
+//   const end = <-sup.done          // { reason: "closed" | "failed", message, code }
+//
+// A child is any value with a `done` channel that yields { reason, message, code }
+// once and a `close()` method: a sync.Worker, or a Supervisor (trees). Everything
+// runs in `fg` tasks of the thread that called start; the children are threads.
+import time from "fogu:time"
+
+export const version = "0.1.0"
+
+const STRATEGIES = ["oneForOne", "oneForAll", "restForOne"]
+const RESTARTS = ["permanent", "transient", "temporary"]
+
+// A running supervisor. Its state lives in the closures of `_api` (functions are
+// not frozen by a const, so `const sup = supervisor.start(...)` works).
+export struct Supervisor {
+    // yields { reason, message, code } once when the supervisor ends, then reads as closed
+    done = nil
+    _api = nil
+    new(api, done) {
+        this._api = api
+        this.done = done
+    }
+    // worker(name) → the child running now under that name · nil (stopped, or being restarted)
+    fn worker(name) {
+        return this._api.worker(name)
+    }
+    // restarted(name, old, limit = 5s) → the child that replaced `old` · nil (none within
+    // `limit`: not restarted, or the supervisor ended). The supervisor runs in tasks of
+    // this thread: a caller that got an error from a worker that ended waits here, which
+    // also lets the supervisor run, instead of taking `worker(name)` again at once.
+    fn restarted(name, old, limit = 5s) {
+        return this._api.restarted(name, old, limit)
+    }
+    // children() → [{ name, running, restarts }] in the order they were given
+    fn children() {
+        return this._api.children()
+    }
+    // restarts() → how many restarts the supervisor made (one per restart, whatever it restarted)
+    fn restarts() {
+        return this._api.restarts()
+    }
+    // close() — closes the children in reverse order, then `done` yields { reason: "closed" }.
+    // It does not wait: read `done` to know when it is over.
+    fn close() {
+        this._api.close()
+    }
+    fn toString() {
+        return "<Supervisor>"
+    }
+}
+
+fn seconds(d, what) {
+    const t = typeof(d)
+    if t == "duration" {
+        return d / 1s
+    }
+    if t == "int" || t == "float" {
+        return float(d)
+    }
+    return nil, error("supervisor: " + what + " must be a duration or a number of seconds")
+}
+
+// The child a start function made: it may return a child, a child and an error, or an error.
+fn launch(spec) {
+    let r = spec.start()
+    const t = typeof(r)
+    if t == "error" {
+        return nil, r
+    }
+    if t == "tuple" {
+        let [c, err] = r
+        if err != nil {
+            return nil, err
+        }
+        r = c
+    }
+    if r == nil {
+        return nil, error("its start function returned nil")
+    }
+    return r, nil
+}
+
+// start(children, options?) → Supervisor · error. Options: strategy ("oneForOne",
+// "oneForAll", "restForOne"), intensity (3) and period (5s): more restarts than
+// `intensity` within `period` and it gives up; shutdown (5s): how long to wait for
+// a child being closed; onEvent: fn(event), given each event as a plain map.
+export fn start(children, options = nil) {
+    let o = options ?? {}
+    const strategy = o.strategy ?? "oneForOne"
+    if !STRATEGIES.contains(strategy) {
+        return nil, error("supervisor: unknown strategy '" + str(strategy) + "' (oneForOne, oneForAll, restForOne)")
+    }
+    const intensity = o.intensity ?? 3
+    if typeof(intensity) != "int" || intensity < 0 {
+        return nil, error("supervisor: intensity must be an int >= 0")
+    }
+    const period = seconds(o.period ?? 5s, "period")?
+    const wait = seconds(o.shutdown ?? 5s, "shutdown")?
+    const shutdown = wait * 1s
+    const onEvent = o.onEvent
+
+    let recs = []
+    let seen = {}
+    for spec in children {
+        const name = spec.name
+        if typeof(name) != "str" || name == "" {
+            return nil, error("supervisor: every child needs a name")
+        }
+        if seen[name] != nil {
+            return nil, error("supervisor: two children are named '" + name + "'")
+        }
+        seen[name] = true
+        if typeof(spec.start) != "fn" {
+            return nil, error("supervisor: child '" + name + "' needs a start function")
+        }
+        const restart = spec.restart ?? "permanent"
+        if !RESTARTS.contains(restart) {
+            return nil, error("supervisor: child '" + name + "': unknown restart '" + str(restart) + "' (permanent, transient, temporary)")
+        }
+        recs.push({ name: name, spec: spec, restart: restart, child: nil, gen: 0, running: false, closing: false, closed: nil, restarts: 0, waiters: [] })
+    }
+
+    let events = chan(len(recs) * 2 + 16)
+    let times = []
+    let total = 0
+    let finished = false
+    let stopping = false
+    const done = chan(1)
+
+    // events given to onEvent are new maps of plain values: a const in the handler
+    // cannot freeze the supervisor's own records
+    const emit = fn(e) {
+        if onEvent != nil {
+            onEvent(e)
+        }
+    }
+
+    // one task per running child: its end goes to the loop, or to the one closing it
+    const forward = fn(rec, gen, c) {
+        let end = <-c.done
+        if end == nil {
+            end = { reason: "closed", message: "", code: 0 }
+        }
+        if rec.gen != gen {
+            return
+        }
+        rec.running = false
+        if rec.closing {
+            rec.closed <- end
+            return
+        }
+        events <- { kind: "end", rec: rec, gen: gen, end: end }
+    }
+
+    const startRec = fn(rec) {
+        let [c, err] = launch(rec.spec)
+        if err != nil {
+            emit({ type: "startFailed", child: rec.name, message: err.message })
+            return err
+        }
+        rec.gen += 1
+        rec.child = c
+        rec.running = true
+        rec.closing = false
+        const gen = rec.gen
+        let waiting = rec.waiters
+        rec.waiters = []
+        for ch in waiting {
+            ch <- c
+        }
+        fg fn() {
+            forward(rec, gen, c)
+        }()
+        emit({ type: "start", child: rec.name, generation: gen })
+        return nil
+    }
+
+    // close one child and wait for its end, at most `shutdown`
+    const stopRec = fn(rec) {
+        if !rec.running {
+            return
+        }
+        rec.closing = true
+        let ch = chan(1)
+        rec.closed = ch
+        rec.child.close()
+        select {
+            case e = <-ch:
+                emit({ type: "stop", child: rec.name, generation: rec.gen })
+            case t = <-timeout(shutdown):
+                // the old worker is in a call that has not returned: it ends after it,
+                // on its own; its end is ignored (the generation moves on)
+                rec.running = false
+                rec.gen += 1
+                emit({ type: "stuck", child: rec.name, generation: rec.gen - 1 })
+        }
+    }
+
+    const stopFrom = fn(first) {
+        let i = len(recs) - 1
+        while i >= first {
+            stopRec(recs[i])
+            i -= 1
+        }
+    }
+
+    const finish = fn(reason, message) {
+        finished = true
+        emit({ type: "done", reason: reason, message: message })
+        for r in recs {
+            let waiting = r.waiters
+            r.waiters = []
+            for ch in waiting {
+                ch <- nil
+            }
+        }
+        done <- { reason: reason, message: message, code: 0 }
+        close(done)
+    }
+
+    const shouldRestart = fn(rec, end) {
+        if rec.restart == "temporary" || end.reason == "closed" {
+            return false
+        }
+        if rec.restart == "permanent" {
+            return true
+        }
+        return end.reason == "failed" || (end.reason == "exited" && end.code != 0)
+    }
+
+    // one more restart within the limit?
+    const allow = fn() {
+        const now = time.monotonic()
+        let kept = []
+        for t in times {
+            if now - t < period {
+                kept.push(t)
+            }
+        }
+        kept.push(now)
+        times = kept
+        return len(times) <= intensity
+    }
+
+    const indexOf = fn(rec) {
+        for i in 0..len(recs) {
+            if recs[i].name == rec.name {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // restart after `rec` ended, by the strategy; a start that fails counts as a
+    // failure of that child and is retried, within the limit
+    const restartFrom = fn(first) {
+        let rec = first
+        while !finished {
+            if !allow() {
+                stopFrom(0)
+                finish("failed", "too many restarts: more than " + str(intensity) + " in " + str(period) + " s (last: " + rec.name + ")")
+                return
+            }
+            total += 1
+            rec.restarts += 1
+            emit({ type: "restart", child: rec.name, restarts: total })
+            const at = indexOf(rec)
+            let group = [rec]
+            if strategy != "oneForOne" {
+                let low = at
+                if strategy == "oneForAll" {
+                    low = 0
+                }
+                // what was running before is started again; a temporary child is only closed
+                group = []
+                for i in low..len(recs) {
+                    let r = recs[i]
+                    if r.name == rec.name || (r.running && r.restart != "temporary") {
+                        group.push(r)
+                    }
+                }
+                stopFrom(low)
+            }
+            let failed = nil
+            for r in group {
+                if failed == nil && startRec(r) != nil {
+                    failed = r
+                }
+            }
+            if failed == nil {
+                return
+            }
+            rec = failed
+        }
+    }
+
+    // the supervisor's loop
+    const run = fn() {
+        while !finished {
+            let ev = <-events
+            if ev.kind == "stop" {
+                stopFrom(0)
+                finish("closed", "")
+                return
+            }
+            let rec = ev.rec
+            let end = ev.end
+            // every generation that started gets its end; one already replaced (it ended
+            // while a restart of its group was stopping the others) is not acted on
+            emit({ type: "end", child: rec.name, generation: ev.gen, reason: end.reason, message: end.message ?? "", code: end.code ?? 0 })
+            if ev.gen == rec.gen && shouldRestart(rec, end) {
+                restartFrom(rec)
+            }
+        }
+    }
+
+    const api = {
+        worker: fn(name) {
+            for r in recs {
+                if r.name == name && r.running {
+                    return r.child
+                }
+            }
+            return nil
+        },
+        restarted: fn(name, old, limit) {
+            for r in recs {
+                if r.name == name {
+                    if r.running && (old == nil || r.child.done != old.done) {
+                        return r.child
+                    }
+                    if finished {
+                        return nil
+                    }
+                    let ch = chan(1)
+                    r.waiters.push(ch)
+                    select {
+                        case c = <-ch:
+                            return c
+                        case t = <-timeout(limit):
+                            return nil
+                    }
+                }
+            }
+            return nil
+        },
+        children: fn() {
+            let out = []
+            for r in recs {
+                out.push({ name: r.name, running: r.running, restarts: r.restarts })
+            }
+            return out
+        },
+        restarts: fn() {
+            return total
+        },
+        close: fn() {
+            if finished || stopping {
+                return
+            }
+            stopping = true
+            events <- { kind: "stop" }
+        },
+    }
+
+    for i in 0..len(recs) {
+        const err = startRec(recs[i])
+        if err != nil {
+            stopFrom(0)
+            return nil, error("supervisor: child '" + recs[i].name + "' did not start: " + err.message)
+        }
+    }
+    fg fn() {
+        run()
+    }()
+    return new Supervisor(api, done)
+}
