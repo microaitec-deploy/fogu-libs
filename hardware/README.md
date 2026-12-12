@@ -418,7 +418,7 @@ here an Arduino Uno):
 ```fogu
 let dev = usb.open({ vid: 0x2341, pid: 0x0043 })?
 print(dev.endpoints())               // [{address: 2, direction: out, type: bulk, …}, …]
-const itf = dev.claim(0)?            // claim interface 0
+let itf = dev.claim(0)?              // claim interface 0
 itf.bulkOut(0x02, [1, 2, 3])?
 print(itf.bulkIn(0x81, 64, 1s)?)     // <buffer …>
 itf.close()
