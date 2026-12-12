@@ -29,6 +29,9 @@ for p in ports {
 }
 ```
 
+Declare a port, a Modbus client or server or a USB device with `let`: its methods change it
+(`close()`), and since Fogu 0.8.9 a `const` freezes the value it holds.
+
 Output on a machine with nothing plugged in (here WSL2, which sees no serial
 devices):
 
@@ -237,7 +240,7 @@ arrives. [`examples/05-modbus-simulator.fg`](examples/05-modbus-simulator.fg)
 import modbus from "hardware/modbus"
 import time from "fogu:time"
 
-const srv = modbus.server("0.0.0.0:1502", { unit: 1 })?
+let srv = modbus.server("0.0.0.0:1502", { unit: 1 })?
 print(`Modbus TCP simulator on port ${srv.port} (unit 1)`)
 
 let seconds = -1
@@ -287,14 +290,14 @@ simulated slave). [`examples/06-modbus-client.fg`](examples/06-modbus-client.fg)
 import modbus from "hardware/modbus"
 
 // --- a simulated device (stands in for the real one) ---
-const srv = modbus.server("127.0.0.1:0")?        // port 0: pick a free port
+let srv = modbus.server("127.0.0.1:0")?        // port 0: pick a free port
 srv.setHolding(0, modbus.fromFloat(21.5))        // temperature, float over 2 registers
 srv.setHolding(2, [1234])                        // a counter
 srv.setInputs(0, [65535])                        // a signed value: -1 as 16 bits
 srv.setDiscrete(0, [true, false, true])          // digital inputs
 
 // --- the client ---
-const plc = modbus.connect("127.0.0.1:" + str(srv.port), { unit: 1, timeout: 2s })?
+let plc = modbus.connect("127.0.0.1:" + str(srv.port), { unit: 1, timeout: 2s })?
 
 const regs: list<u16> = plc.readHolding(0, 3)?   // registers are 0..65535: a compact list, 2 bytes each
 print("raw holding 0..2:", regs)
@@ -348,7 +351,7 @@ if len(Fogu.args) > 0 {
     port = serial.open(Fogu.args[0], { baud: 9600, parity: "none", stopBits: 1, timeout: 1s })?
 } else {
     const [a, b] = serial.pair()?
-    const slave = modbus.rtuServer(b, { unit: 3 })   // a simulated meter at address 3
+    let slave = modbus.rtuServer(b, { unit: 3 })   // a simulated meter at address 3
     slave.setInputs(0, modbus.fromFloat(230.4))      // voltage
     slave.setInputs(2, modbus.fromFloat(4.75))       // current
     port = a
@@ -357,7 +360,7 @@ if len(Fogu.args) > 0 {
 // A float32 has ~7 significant digits: round for display.
 fn round2(x) { return float(int(x * 100.0 + 0.5)) / 100.0 }
 
-const meter = modbus.rtu(port, { unit: 3, timeout: 1s })
+let meter = modbus.rtu(port, { unit: 3, timeout: 1s })
 const v = modbus.toFloat(meter.readInputs(0, 2)?)
 const i = modbus.toFloat(meter.readInputs(2, 2)?)
 print(`voltage ${round2(v)} V, current ${round2(i)} A, power ${round2(v * i)} W`)
@@ -413,7 +416,7 @@ With a device attached, raw transfers look like this (**needs a device**,
 here an Arduino Uno):
 
 ```fogu
-const dev = usb.open({ vid: 0x2341, pid: 0x0043 })?
+let dev = usb.open({ vid: 0x2341, pid: 0x0043 })?
 print(dev.endpoints())               // [{address: 2, direction: out, type: bulk, …}, …]
 const itf = dev.claim(0)?            // claim interface 0
 itf.bulkOut(0x02, [1, 2, 3])?
@@ -511,7 +514,7 @@ const address = arg(0, "127.0.0.1:1502")
 const samples = int(arg(1, "5"))
 const file = "samples.csv"
 
-const plc = modbus.connect(address, { unit: 1, timeout: 1s })?
+let plc = modbus.connect(address, { unit: 1, timeout: 1s })?
 if !fs.exists(file) {
     fs.writeText(file, "time,temperature,counter\n")?
 }

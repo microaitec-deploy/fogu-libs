@@ -21,14 +21,17 @@ fogu add mqtt-broker
 ```fogu
 import mqttd from "mqtt-broker"
 
-const b = mqttd.start({ tcp: "127.0.0.1:1883" })?
+let b = mqttd.start({ tcp: "127.0.0.1:1883" })?
 print("listening on", b.url)
-const sub = b.subscribe("hello/#")?
+let sub = b.subscribe("hello/#")?
 b.publish("hello/world", "hi from the broker")?
 const msg = sub.next(1s)
 print(msg.topic, msg.payload)
 b.close()
 ```
+
+Declare a broker, an inline client or a subscription with `let`: its methods change it, and since
+Fogu 0.8.9 a `const` freezes the value it holds.
 
 Output (`examples/quickstart.fg`):
 
@@ -80,7 +83,7 @@ let addr = "0.0.0.0:1883"          // every interface, the standard MQTT port
 if demo {
     addr = "127.0.0.1:0"           // port 0: any free port (b.port tells which)
 }
-const b = mqttd.start({ tcp: addr })?
+let b = mqttd.start({ tcp: addr })?
 
 if !demo {
     print(`MQTT broker listening on ${b.tcp} — Ctrl+C to stop`)
@@ -134,11 +137,11 @@ subscribes straight into the broker, with no socket and no MQTT encoding.
 import mqttd from "mqtt-broker"
 import time from "fogu:time"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
-const app = b.inline({ clientId: "app" })   // b.publish/b.subscribe use the default "$inline"
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let app = b.inline({ clientId: "app" })   // b.publish/b.subscribe use the default "$inline"
 
 // 1. next(timeout): wait for one message (other `fg` tasks keep running)
-const sub = app.subscribe("orders/+")?
+let sub = app.subscribe("orders/+")?
 app.publish("orders/new", { id: 1, item: "coffee" })?     // maps/lists travel as JSON
 const m = sub.next(1s)
 print("next:", m.topic, m.payload, "→ item", m.json().item, "from", m.clientId)
@@ -153,7 +156,7 @@ print("on:", seen)
 
 // 3. channel(): iterate with `for … in`
 const done = chan()
-const ticks = app.subscribe("ticks")?
+let ticks = app.subscribe("ticks")?
 fg fn() {
     for msg in ticks.channel() {
         print("channel:", msg.payload)
@@ -170,7 +173,7 @@ for i in 1..4 {
 ticks.close()
 
 // 4. drain(): whatever is queued now, without waiting
-const batch = app.subscribe("metrics/#")?
+let batch = app.subscribe("metrics/#")?
 const items = []
 for i in 0..5 {
     items.push([`metrics/m${i}`, str(i * 10)])
@@ -210,7 +213,7 @@ name and `%c` for the client id.
 import mqttd from "mqtt-broker"
 import mqtt from "fogu:mqtt"
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { device: "dev-pass", dashboard: "dash-pass", admin: "admin-pass" },
     acl: {
@@ -297,7 +300,7 @@ import { run } from "./_run.fg"            // runs examples/_client.fg in anothe
 
 const TOKENS = { "tok-kitchen": "kitchen", "tok-garage": "garage" }
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { admin: "admin-pass" },          // `users` are checked first, without the hook
     auth: fn(e) {                            // e: { clientId, username, password, address }
@@ -322,7 +325,7 @@ const b = mqttd.start({
 b.on("connect", fn(e) { print(`  [event] connect ${e.clientId} user=${e.username}`) })
 b.on("disconnect", fn(e) { print(`  [event] disconnect ${e.clientId} (${e.reason})`) })
 
-const all = b.subscribe("#")?
+let all = b.subscribe("#")?
 print("bad token:")
 print("  client:", run({ url: b.url, opts: { clientId: "intruder", username: "token", password: "guess" } }))
 print("admin (from `users`, no auth hook call):")
@@ -380,7 +383,7 @@ track whether a device is online.
 import mqttd from "mqtt-broker"
 import mqtt from "fogu:mqtt"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 
 // retained: a subscriber that arrives later still gets the last value
 b.publish("config/sample-rate", "500", { retain: true })?
@@ -397,7 +400,7 @@ b.publish("config/sample-rate", "", { retain: true })?       // an empty payload
 print("retained now:", b.retained("config/#").map((m) => `${m.topic}=${m.payload}`))
 
 // last will: "online" (retained) on connect, "offline" (retained will) when it dies
-const presence = b.subscribe("devices/+/status")?
+let presence = b.subscribe("devices/+/status")?
 const dev = mqtt.connect(b.url, {
     clientId: "pump-1",
     keepAlive: 10,
@@ -454,7 +457,7 @@ MQTT.js from a CDN, connects to `ws://<host>:8083/mqtt`, shows every
 The core of the example (the full file adds the `--demo` mode):
 
 ```fogu
-const b = mqttd.start({ tcp: "127.0.0.1:1883", ws: "127.0.0.1:8083" })?
+let b = mqttd.start({ tcp: "127.0.0.1:1883", ws: "127.0.0.1:8083" })?
 
 const app = web.app()               // fogu:web serves the page
 app.get("/", (ctx) => web.redirect(`/dashboard.html?ws=ws://${b.ws}/mqtt`))
@@ -502,7 +505,7 @@ built from one inline subscription and a `fogu:web` app. Here is the core of
 the example; the file adds the `--demo` mode and trims `/stats`:
 
 ```fogu
-const b = mqttd.start({ tcp: "0.0.0.0:1883" })?
+let b = mqttd.start({ tcp: "0.0.0.0:1883" })?
 
 // the latest payload of every topic, kept by an inline subscription
 const last = {}
@@ -516,7 +519,7 @@ app.post("/publish", (ctx) => {
     if topic == "" || topic.contains("+") || topic.contains("#") {
         return web.json({ error: "invalid topic" }, { status: 400 })
     }
-    const n = b.inline({ clientId: "http" }).publish(topic, ctx.body, { qos: 1, retain: ctx.query.retain == "1" })?
+    let n = b.inline({ clientId: "http" }).publish(topic, ctx.body, { qos: 1, retain: ctx.query.retain == "1" })?
     return { topic: topic, deliveries: n }
 })
 app.get("/last", (ctx) => last)
@@ -566,7 +569,7 @@ Here is the core of the example; the file adds `record()`, `summary()` and the
 table printing:
 
 ```fogu
-const readings = b.inline({ clientId: "aggregator" }).subscribe("sensors/+/+")?
+let readings = b.inline({ clientId: "aggregator" }).subscribe("sensors/+/+")?
 
 const screen = mqtt.connect(b.url, { clientId: "screen" })?   // any MQTT client
 screen.subscribe("dashboard/summary", { qos: 1 })?
@@ -638,7 +641,7 @@ Every inline call is one request to the native core. Batch when the volume
 is high:
 
 ```fogu
-const b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 100 })?  // queue: what a subscription keeps
+let b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 100 })?  // queue: what a subscription keeps
 c.publishMany(batch)?            // [[topic, payload], …]: one native call for many messages
 const items = sub.drain(1000)    // what is queued now, without waiting
 print(sub.dropped())             // > 0 means the queue overflowed: read faster or raise `queue`

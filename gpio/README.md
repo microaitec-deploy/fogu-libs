@@ -8,10 +8,13 @@ and without blocking your other `fg` tasks.
 ```fogu
 import gpio from "gpio"
 
-const led = gpio.output(17)?
-const button = gpio.input(27, { pull: "up" })?
+let led = gpio.output(17)?
+let button = gpio.input(27, { pull: "up" })?
 button.on("falling", fn(ev) { led.toggle() }, { debounce: 20ms })?
 ```
+
+Declare a pin, a bus, a device or a watch with `let`: its methods change it (`close()`, the next
+event), and since Fogu 0.8.9 a `const` freezes the value it holds.
 
 - Uses the **Linux GPIO character device** (`/dev/gpiochipN`). It works on
   every Raspberry Pi, including the **Pi 5**, where the old `/dev/gpiomem`
@@ -67,7 +70,7 @@ button.on("falling", fn(ev) { led.toggle() }, { debounce: 20ms })?
    import gpio from "gpio"
    import time from "fogu:time"
 
-   const led = gpio.output(17)?
+   let led = gpio.output(17)?
    for i in 0..10 {
        led.toggle()?
        time.delay(500ms)
@@ -103,8 +106,8 @@ The mock simulates:
 import gpio from "gpio"
 
 gpio.mock(true)
-const btn = gpio.input(27, { pull: "up" })?
-const w = btn.watch("falling")?
+let btn = gpio.input(27, { pull: "up" })?
+let w = btn.watch("falling")?
 gpio.mockSet(27, 0)                  // "press" the button
 print(w.next(1s).edge)               // falling
 ```
@@ -292,7 +295,7 @@ board.
 
 ### I2c and I2cDevice
 
-`const bus = gpio.i2c(1)?`, then `const dev = bus.device(0x48)`.
+`let bus = gpio.i2c(1)?`, then `const dev = bus.device(0x48)`.
 
 | Method | Description |
 | --- | --- |
@@ -358,34 +361,34 @@ More snippets:
 
 ```fogu
 // a PIR motion sensor: log each detection with its time
-const pir = gpio.input(4, { pull: "down" })?
+let pir = gpio.input(4, { pull: "down" })?
 pir.on("rising", fn(e) { print("motion at", e.time) })?
 
 // a relay board that switches on a LOW input
-const relay = gpio.output(26, { activeLow: true, initial: 0 })?
+let relay = gpio.output(26, { activeLow: true, initial: 0 })?
 relay.write(1)?        // relay on (the line goes low)
 
 // wait up to 10 s for a button press, without blocking other tasks
-const btn = gpio.input(27, { pull: "up" })?
+let btn = gpio.input(27, { pull: "up" })?
 const ev = btn.waitFor("falling", 10s, { debounce: 20ms })?
 if ev == nil {
     print("nobody pressed it")
 }
 
 // a buzzer at 2 kHz, 50 % duty, for half a second
-const bz = gpio.softPwm(13, { freq: 2000, duty: 0.5 })?
+let bz = gpio.softPwm(13, { freq: 2000, duty: 0.5 })?
 time.delay(500ms)
 bz.close()
 
 // an SSD1306 OLED: send a command
-const bus = gpio.i2c(1)?
-const oled = bus.device(0x3c)
+let bus = gpio.i2c(1)?
+let oled = bus.device(0x3c)
 oled.write([0x00, 0xaf])?      // control byte 0x00 (command), 0xAF = display on
 
 // a 74HC595 shift register, bit-banged (data 5, clock 6, latch 16)
-const data = gpio.output(5)?
-const clk = gpio.output(6)?
-const latch = gpio.output(16)?
+let data = gpio.output(5)?
+let clk = gpio.output(6)?
+let latch = gpio.output(16)?
 fn shiftOut(byte) {
     for i in 0..8 {
         data.write(gpio.bits.get(byte, 7 - i))
@@ -397,7 +400,7 @@ fn shiftOut(byte) {
 shiftOut(0b10100101)
 
 // events as a channel, consumed by a worker task
-const w = gpio.watch(24, "both", { pull: "up", debounce: 10ms })?
+let w = gpio.watch(24, "both", { pull: "up", debounce: 10ms })?
 const ch = w.channel()
 fg fn() {
     for ev in ch {
