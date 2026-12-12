@@ -15,7 +15,7 @@ if len(Fogu.args) > 0 {
     n = int(Fogu.args[0])
 }
 // `queue`: messages an inline subscription keeps before dropping the oldest
-const b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 100 })?
+let b = mqttd.start({ tcp: "127.0.0.1:0", queue: n + 100 })?
 const c = b.inline()
 
 fn rate(count, secs) {

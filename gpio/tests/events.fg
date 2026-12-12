@@ -5,8 +5,8 @@ import time from "fogu:time"
 
 gpio.mock(true)
 
-const btn = gpio.input(27, { pull: "up" })?
-const w = btn.watch("both")?
+let btn = gpio.input(27, { pull: "up" })?
+let w = btn.watch("both")?
 print(w.toString(), "nothing yet:", w.next(20ms))
 gpio.mockSet(27, 0)
 gpio.mockSet(27, 1)
@@ -23,7 +23,7 @@ const [_n, err] = w.next(10ms)
 print("next on closed:", err.message)
 
 // only falling edges
-const f = btn.watch("falling")?
+let f = btn.watch("falling")?
 for v in [0, 1, 0, 1] {
     gpio.mockSet(27, v)
 }
@@ -32,7 +32,7 @@ f.close()
 
 // each(): a task handles the events while the program goes on
 let seen = []
-const r = btn.watch("rising")?
+let r = btn.watch("rising")?
 r.each(fn(e) { seen.push(e.seq) })
 for v in [0, 1, 0, 1, 0, 1] {
     gpio.mockSet(27, v)
@@ -43,7 +43,7 @@ print("each saw:", seen)
 r.close()
 
 // channel()
-const c = btn.watch("both")?
+let c = btn.watch("both")?
 const ch = c.channel()
 gpio.mockSet(27, 0)
 gpio.mockSet(27, 1)
@@ -53,7 +53,7 @@ print("channel:", a.edge, b.edge)
 c.close()
 
 // debounce: a bouncing press gives one event once the level is stable
-const d = btn.watch("both", { debounce: 15ms })?
+let d = btn.watch("both", { debounce: 15ms })?
 for v in [0, 1, 0, 1, 0] {
     gpio.mockSet(27, v)
 }
@@ -69,7 +69,7 @@ print("release:", d.next(1s).edge)
 d.close()
 
 // the queue keeps at most `queue` events (the oldest are dropped)
-const q = btn.watch("both", { queue: 4 })?
+let q = btn.watch("both", { queue: 4 })?
 for i in 0..10 {
     gpio.mockSet(27, i % 2)
 }
@@ -88,7 +88,7 @@ print("waitFor timeout:", btn.waitFor("rising", 20ms))
 
 // pin.on(edge, f)
 let count = 0
-const o = btn.on("both", fn(e) { count += 1 })?
+let o = btn.on("both", fn(e) { count += 1 })?
 gpio.mockSet(27, 1)
 gpio.mockSet(27, 0)
 time.delay(30ms)
@@ -101,14 +101,14 @@ print("pin closed:", gone.message)
 o.close()
 
 // gpio.watch(pin, edge, opts): input + watch
-const w2 = gpio.watch(4, "rising", { pull: "down" })?
+let w2 = gpio.watch(4, "rising", { pull: "down" })?
 gpio.mockSet(4, 1)
 print("gpio.watch:", w2.next(1s).edge, w2.pin)
 w2.close()
 
 // a watched pin becomes an input; an output cannot be mockSet
 const out = gpio.output(13)?
-const wo = out.watch("both")?
+let wo = out.watch("both")?
 print("watched output is now:", out.info().mode)
 gpio.mockSet(13, 1)
 print("event:", wo.next(1s).edge)

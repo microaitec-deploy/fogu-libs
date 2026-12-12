@@ -5,7 +5,7 @@
 import mqttd from "mqtt-broker"
 import mqtt from "fogu:mqtt"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 
 // 1. retained: a subscriber that arrives later still gets the last value
 b.publish("config/sample-rate", "500", { retain: true })?
@@ -26,7 +26,7 @@ print("retained now:", b.retained("config/#").map((m) => `${m.topic}=${m.payload
 // "offline" will (retained too). The broker publishes the will when the
 // connection dies without a DISCONNECT: network failure, keep-alive timeout,
 // a takeover or b.kick().
-const presence = b.subscribe("devices/+/status")?
+let presence = b.subscribe("devices/+/status")?
 const dev = mqtt.connect(b.url, {
     clientId: "pump-1",
     keepAlive: 10,

@@ -5,7 +5,7 @@ import time from "fogu:time"
 
 gpio.mock(true)
 
-const p = gpio.pwm(18, { freq: 1000, duty: 0.25 })?
+let p = gpio.pwm(18, { freq: 1000, duty: 0.25 })?
 print(p.toString(), p.chip, p.channel, p.pin)
 let i = p.info()?
 print("1 kHz 25%:", i.period, i.pulse, i.freq, i.duty, i.enabled, i.polarity)
@@ -34,16 +34,16 @@ const [_b, busy] = gpio.pwm(12)
 print("GPIO12 shares channel 0:", busy.message)
 const [_n, none] = gpio.pwm(17)
 print("GPIO17:", none.message)
-const p1 = gpio.pwm(19, { freq: 100, duty: 0.5 })?
+let p1 = gpio.pwm(19, { freq: 100, duty: 0.5 })?
 print("GPIO19 → channel", p1.channel)
-const p2 = gpio.pwm(nil, { chip: 0, channel: 2 })?
+let p2 = gpio.pwm(nil, { chip: 0, channel: 2 })?
 print("explicit chip/channel:", p2.chip, p2.channel)
 p.close()
 p1.close()
 p2.close()
 
 // software PWM on any pin
-const led = gpio.softPwm(23, { freq: 500, duty: 0.5 })?
+let led = gpio.softPwm(23, { freq: 500, duty: 0.5 })?
 print(led.toString(), led.software, led.pin)
 time.delay(50ms)
 const c = led.info().cycles
@@ -60,8 +60,8 @@ led.close()
 print("closed: level", gpio.mockGet(23), "pin used:", gpio.mockState(23).used)
 
 // pin.pwm(): software PWM on a pin you already hold
-const pin = gpio.output(24)?
-const sp = pin.pwm({ freq: 200, duty: 0.1 })?
+let pin = gpio.output(24)?
+let sp = pin.pwm({ freq: 200, duty: 0.1 })?
 time.delay(30ms)
 print("pin.pwm cycles > 2:", sp.info().cycles > 2)
 sp.close()

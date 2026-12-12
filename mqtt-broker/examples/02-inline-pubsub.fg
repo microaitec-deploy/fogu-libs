@@ -5,14 +5,14 @@
 import mqttd from "mqtt-broker"
 import time from "fogu:time"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 
 // b.publish / b.subscribe use the default inline client ("$inline");
 // b.inline({ clientId }) makes named ones (the id shows up as msg.clientId).
 const app = b.inline({ clientId: "app" })
 
 // 1. next(timeout): wait for one message (other `fg` tasks keep running)
-const sub = app.subscribe("orders/+")?
+let sub = app.subscribe("orders/+")?
 app.publish("orders/new", { id: 1, item: "coffee" })?     // maps/lists travel as JSON
 const m = sub.next(1s)
 print("next:", m.topic, m.payload, "→ item", m.json().item, "from", m.clientId)

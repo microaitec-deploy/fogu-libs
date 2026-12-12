@@ -5,7 +5,7 @@ import websocket from "fogu:websocket"
 import { waitFor, subscribed } from "./_util.fg"
 
 const before = mqttd.handles()
-const b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0" })?
 print("listeners:", b.tcp != nil, b.ws != nil, b.tls, b.url.starts_with("mqtt://127.0.0.1:"))
 
 // events of network clients, observed from an `fg` task
@@ -40,7 +40,7 @@ b.publish("ws/hello", "hi browser")?
 const f = ws.next(2s).bytes
 print("ws publish:", f.slice(4, 12).text(), f.slice(12, len(f)).text())
 // PUBLISH from the browser side → inline subscriber
-const inl = b.subscribe("ws/up")?
+let inl = b.subscribe("ws/up")?
 ws.send(bytes([0x30, 9, 0, 5, 119, 115, 47, 117, 112, 104, 105]))?
 const up = inl.next(2s)
 print("from ws:", up.topic, up.payload, up.clientId)
@@ -60,10 +60,10 @@ const [_n, err] = b.inline().publish("x", "y")
 print("publish after close:", err)
 inl.close()
 print("handles after close:", mqttd.handles() - before)
-const again = mqttd.start({ tcp: "127.0.0.1:" + str(port) })?
+let again = mqttd.start({ tcp: "127.0.0.1:" + str(port) })?
 print("restarted on the same port:", again.port == port)
 const m2 = mqtt.connect(again.url, { clientId: "back" })?
-const s2 = again.subscribe("t")?
+let s2 = again.subscribe("t")?
 m2.publish("t", "works", { qos: 1 })?
 print("round trip:", s2.next(2s).payload)
 m2.close()
@@ -71,7 +71,7 @@ s2.close()
 again.close()
 
 // a port in use is an error value
-const one = mqttd.start({ tcp: "127.0.0.1:0" })?
+let one = mqttd.start({ tcp: "127.0.0.1:0" })?
 const [_d, e2] = mqttd.start({ tcp: one.tcp })
 print("port in use:", e2 != nil)
 one.close()

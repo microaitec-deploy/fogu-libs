@@ -11,7 +11,7 @@
 import gpio from "gpio"
 import time from "fogu:time"
 
-const servo = gpio.pwm(18, { freq: 50 })?
+let servo = gpio.pwm(18, { freq: 50 })?
 for angle in [0, 45, 90, 135, 180, 90] {
     servo.servo(angle)?          // many servos want servo(angle, 500us, 2500us)
     const info = servo.info()?

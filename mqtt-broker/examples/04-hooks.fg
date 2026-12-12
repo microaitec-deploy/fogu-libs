@@ -11,7 +11,7 @@ import { run } from "./_run.fg"
 // tokens a real program would look up in a database
 const TOKENS = { "tok-kitchen": "kitchen", "tok-garage": "garage" }
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { admin: "admin-pass" },          // `users` are checked first, without the hook
     // authorize: for everyone else. Return true to accept.
@@ -41,7 +41,7 @@ const b = mqttd.start({
 b.on("connect", fn(e) { print(`  [event] connect ${e.clientId} user=${e.username}`) })
 b.on("disconnect", fn(e) { print(`  [event] disconnect ${e.clientId} (${e.reason})`) })
 
-const all = b.subscribe("#")?
+let all = b.subscribe("#")?
 
 print("bad token:")
 print("  client:", run({ url: b.url, opts: { clientId: "intruder", username: "token", password: "guess" } }))

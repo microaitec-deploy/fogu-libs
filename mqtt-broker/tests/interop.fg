@@ -27,15 +27,15 @@ let tlsOpt = nil
 if has("openssl", ["version"]) {
     const key = path.join(tmp, "key.pem")
     const cert = path.join(tmp, "cert.pem")
-    const r = process.run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"])?
+    const r = process.run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"])?
     if r.code == 0 {
         tlsOpt = { addr: "127.0.0.1:0", cert: cert, key: key }
     }
 }
-const b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0", tls: tlsOpt })?
+let b = mqttd.start({ tcp: "127.0.0.1:0", ws: "127.0.0.1:0", tls: tlsOpt })?
 print("broker:", b.tcp != nil, b.ws != nil, "tls:", b.tls != nil)
 b.publish("interop/retained", "from fogu", { qos: 1, retain: true })?
-const seen = b.subscribe("interop/#")?
+let seen = b.subscribe("interop/#")?
 let failed = 0
 
 const python = Fogu.env.PYTHON ?? "python3"

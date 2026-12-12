@@ -9,7 +9,7 @@
 import mqttd from "mqtt-broker"
 import mqtt from "fogu:mqtt"
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { device: "dev-pass", dashboard: "dash-pass", admin: "admin-pass" },
     acl: {

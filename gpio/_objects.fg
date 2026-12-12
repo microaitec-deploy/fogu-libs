@@ -188,7 +188,7 @@ export struct Watch {
         }
         let idle = 0
         loop {
-            const e = this.tryNext()?
+            let e = this.tryNext()?
             if e != nil {
                 return e
             }
@@ -216,10 +216,10 @@ export struct Watch {
     // each(f): calls f(event) for every edge in an `fg` task, until the watch
     // or the pin is closed.
     fn each(f) {
-        const self = this
+        let self = this
         fg fn() {
             loop {
-                const [e, err] = self.next()
+                let [e, err] = self.next()
                 if err != nil {
                     break
                 }
@@ -233,7 +233,7 @@ export struct Watch {
     // channel(size = 256) → chan — the events as a channel, closed with the watch.
     fn channel(size = 256) {
         const ch = chan (size)
-        const self = this
+        let self = this
         fg fn() {
             loop {
                 const [e, err] = self.next()
@@ -364,13 +364,13 @@ export struct Pin {
     }
     // on(edge, f, opts?) → Watch — watch(edge, opts) + each(f)
     fn on(edge, f, opts = nil) {
-        const w = this.watch(edge, opts)?
+        let w = this.watch(edge, opts)?
         return w.each(f)
     }
     // waitFor(edge = "both", timeout?, opts?) → Event · nil (timeout) · error —
     // waits for one edge (a temporary watch).
     fn waitFor(edge = "both", timeout = nil, opts = nil) {
-        const w = this.watch(edge, opts)?
+        let w = this.watch(edge, opts)?
         const [e, err] = w.next(timeout)
         w.close()
         if err != nil {

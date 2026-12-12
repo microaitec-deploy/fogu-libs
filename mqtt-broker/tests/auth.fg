@@ -5,7 +5,7 @@ import mqtt from "fogu:mqtt"
 import { subscribed } from "./_util.fg"
 import { client } from "./_proc.fg"
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { dev: "secret", viewer: "view" },
     acl: {
@@ -26,7 +26,7 @@ const dev = mqtt.connect(b.url, { clientId: "k1", username: "dev", password: "se
 const viewer = mqtt.connect(b.url, { clientId: "screen", username: "viewer", password: "view" })?
 print("clients:", b.clients().map((c) => `${c.clientId}(${c.username})`))
 
-const seen = b.inline().subscribe("#")?
+let seen = b.inline().subscribe("#")?
 // ACL: dev may publish under sensors/<its client id>/ only
 dev.publish("sensors/k1/temp", "20", { qos: 1 })?
 dev.publish("sensors/k2/temp", "99", { qos: 1 })?     // denied: dropped (QoS 1 still acknowledged)
@@ -51,7 +51,7 @@ b.close()
 // yielding, so the clients below run in another process (_client.fg).
 
 // the authorize hook decides for users that are not in `users`
-const h = mqttd.start({
+let h = mqttd.start({
     tcp: "127.0.0.1:0",
     users: { admin: "root" },
     auth: fn(e) {
@@ -73,7 +73,7 @@ h.intercept(fn(m) {
     }
     return true
 })
-const got = h.inline().subscribe("#")?
+let got = h.inline().subscribe("#")?
 const out = client({ url: h.url, opts: { clientId: "good", username: "token", password: "abc123", version: 5 }, publish: [["blocked", "x", 1], ["upper", "hello", 1], ["plain", "same", 0]] })
 print(out)
 const g1 = got.next(2s)

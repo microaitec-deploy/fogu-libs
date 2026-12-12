@@ -5,9 +5,9 @@ import net from "fogu:net"
 import { subscribed, waitFor } from "./_util.fg"
 import { client } from "./_proc.fg"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 const c = b.inline()
-const wills = c.subscribe("wills/#")?
+let wills = c.subscribe("wills/#")?
 
 // a client that vanishes without DISCONNECT: its will is published
 print(client({ url: b.url, opts: { clientId: "dev1", will: { topic: "wills/dev1", payload: "dev1 died", qos: 1 } }, exit: true }))

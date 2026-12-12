@@ -9,7 +9,7 @@ import mqtt from "fogu:mqtt"
 import json from "fogu:json"
 import time from "fogu:time"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 
 // 1. the aggregator: one inline subscription for every sensor topic
 let stats = {}
@@ -47,7 +47,7 @@ fn summary() {
     }
     return out
 }
-const readings = b.inline({ clientId: "aggregator" }).subscribe("sensors/+/+")?
+let readings = b.inline({ clientId: "aggregator" }).subscribe("sensors/+/+")?
 
 // 2. a screen: an ordinary MQTT client that only reads the summary
 const screen = mqtt.connect(b.url, { clientId: "screen" })?

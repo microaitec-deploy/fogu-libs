@@ -16,7 +16,7 @@ fn arg(i, fallback) {
 }
 
 const times = int(arg(0, "10"))
-const led = gpio.output(17)?
+let led = gpio.output(17)?
 print(`blinking ${led.name} ${times} times on ${gpio.info().model ?? gpio.info().backend}`)
 for i in 0..times {
     led.write(1)?

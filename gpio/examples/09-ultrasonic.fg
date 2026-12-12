@@ -12,7 +12,7 @@ import time from "fogu:time"
 
 const trig = gpio.output(23)?
 const echo = gpio.input(24, { pull: "down" })?
-const w = echo.watch("both")?
+let w = echo.watch("both")?
 
 fn measure() {
     w.drain()                       // forget stale edges

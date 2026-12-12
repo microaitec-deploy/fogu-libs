@@ -11,7 +11,7 @@
 import gpio from "gpio"
 import time from "fogu:time"
 
-const adc = gpio.spi(0, 0, { speed: 1000000, mode: 0 })?
+let adc = gpio.spi(0, 0, { speed: 1000000, mode: 0 })?
 
 // one conversion: start bit, single-ended + channel, then 10 bits back
 fn read(ch) {

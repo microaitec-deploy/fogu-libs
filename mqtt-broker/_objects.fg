@@ -255,7 +255,7 @@ export struct Subscription {
     // each(f): calls f(msg) for every message in an `fg` task, until the
     // subscription or the broker closes.
     fn each(f) {
-        const self = this
+        let self = this
         fg fn() {
             loop {
                 const [m, err] = self.next()
@@ -354,7 +354,7 @@ export struct InlineClient {
     }
     // on(filter, f, opts?) → Subscription — subscribe + each(f)
     fn on(filters, f, opts = nil) {
-        const s = this.subscribe(filters, opts)?
+        let s = this.subscribe(filters, opts)?
         return s.each(f)
     }
     // retained(filter = "#") → [Message]
@@ -481,7 +481,7 @@ export struct Broker {
                 if self._h == 0 {
                     break
                 }
-                const evs = tryInvoke("broker.events", [self, 500])
+                let evs = tryInvoke("broker.events", [self, 500])
                 if evs == nil {
                     break
                 }

@@ -19,7 +19,7 @@ fn arg(i, fallback) {
 const presses = int(arg(0, "5"))
 const led = gpio.output(17)?
 const button = gpio.input(27, { pull: "up" })?
-const w = button.watch("falling", { debounce: 20ms })?
+let w = button.watch("falling", { debounce: 20ms })?
 
 if gpio.isMock() {
     // a finger with bouncy contacts: each press chatters for a few ms

@@ -4,7 +4,7 @@ import mqttd from "../main.fg"
 import mqtt from "fogu:mqtt"
 import { subscribed } from "./_util.fg"
 
-const b = mqttd.start({ tcp: "127.0.0.1:0" })?
+let b = mqttd.start({ tcp: "127.0.0.1:0" })?
 const c = b.inline()
 
 // inline publish → TCP subscriber
@@ -21,9 +21,9 @@ print("tcp got", r.topic, r.data, r.qos)
 print("nothing else:", m.next(100ms))
 
 // TCP publish → inline subscriber, wildcards
-const all = c.subscribe("#")?
-const plus = c.subscribe("home/+/light")?
-const deep = c.subscribe(["home/#", "office/#"])?
+let all = c.subscribe("#")?
+let plus = c.subscribe("home/+/light")?
+let deep = c.subscribe(["home/#", "office/#"])?
 const p = mqtt.connect(b.url, { clientId: "tcp-pub" })?
 p.publish("home/kitchen/light", "on", { qos: 1 })?
 p.publish("home/kitchen/light/state", "dimmed", { qos: 2 })?
@@ -60,11 +60,11 @@ print("retained:", r1.topic, r1.data, r1.retain, r2.topic, r2.data, r2.retain, r
 print("b.retained:", b.retained().map((x) => x.topic + "=" + x.payload))
 c.publish("status/door", "", { retain: true })?
 print("after clear:", b.retained("status/#").map((x) => x.topic))
-const inl = c.subscribe("status/+")?
+let inl = c.subscribe("status/+")?
 print("inline retained:", inl.next(1s).topic, inl.tryNext())
 
 // binary payloads: payload is the buffer, bytes too
-const bin = c.subscribe("bin")?
+let bin = c.subscribe("bin")?
 m.subscribe("bin", { qos: 1 })?
 subscribed(b, "tcp-sub", "bin")
 c.publish("bin", bytes([0, 255, 1]), { qos: 1 })?
@@ -76,7 +76,7 @@ c.publish("bin", bytes("héllo"))?
 m.next(2s)
 const tm = bin.next(1s)
 print("utf8 buffer:", typeof(tm.payload), tm.payload, tm.text())
-const jm = c.subscribe("json")?
+let jm = c.subscribe("json")?
 c.publish("json", { a: 1, b: [true] })?
 print("json:", jm.next(1s).json())
 
@@ -94,7 +94,7 @@ subscribed(b, "v5", "rpc/#")
 c.publish("rpc/req", "ping", { qos: 1, contentType: "text/plain", responseTopic: "rpc/resp", correlationData: "42", userProperties: { app: "test" } })?
 const pm = v5.next(2s)
 print("v5:", pm.data, pm.contentType, pm.responseTopic, pm.correlationData, pm.userProperties)
-const props = c.subscribe("rpc/resp")?
+let props = c.subscribe("rpc/resp")?
 v5.publish("rpc/resp", "pong", { qos: 1, contentType: "text/plain", userProperties: { k: "v" } })?
 const pr = props.next(2s)
 print("v5 → inline:", pr.payload, pr.props.contentType, pr.props.userProperties)

@@ -13,7 +13,7 @@ print("find:", gpio.find("GPIO4"), gpio.find("NOPE"))
 print("physical:", gpio.physical(11), gpio.physical(12), gpio.physical(1))
 
 // an output reads back what it drives
-const led = gpio.output(17)?
+let led = gpio.output(17)?
 print(led.toString(), "initial:", led.read(), gpio.mockGet(17))
 led.write(1)?
 print("after write(1):", led.read(), gpio.mockGet(17), led.isHigh())
@@ -38,7 +38,7 @@ print("busy:", busy.message)
 led.close()
 const [_r, closed] = led.read()
 print("closed:", closed.message)
-const again = gpio.output("GPIO17", { initial: 1 })?
+let again = gpio.output("GPIO17", { initial: 1 })?
 print("reopened:", again.read(), gpio.mockGet(17))
 again.close()
 

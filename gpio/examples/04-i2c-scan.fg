@@ -20,7 +20,7 @@ if gpio.isMock() {
     gpio.mockI2c(busNo, 0x48)
     gpio.mockI2c(busNo, 0x76, bytes(256))
 }
-const bus = gpio.i2c(busNo)?
+let bus = gpio.i2c(busNo)?
 const found = bus.scan()?
 const hex = gpio.bits.hex
 

@@ -14,7 +14,7 @@ import { run } from "./_run.fg"
 import time from "fogu:time"
 import log from "fogu:log"
 
-const b = mqttd.start({
+let b = mqttd.start({
     tcp: "127.0.0.1:1883",
     ws: "127.0.0.1:8083",
     users: { dev: "secret" },

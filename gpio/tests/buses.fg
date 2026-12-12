@@ -6,9 +6,9 @@ gpio.mock(true)
 // a fake temperature sensor at 0x48: register 0 = 0x19 0x80 (25.5 °C as a 16-bit value)
 gpio.mockI2c(1, 0x48, [0x19, 0x80, 0x00, 0x4b])
 gpio.mockI2c(1, 0x76, [])
-const bus = gpio.i2c(1)?
+let bus = gpio.i2c(1)?
 print(bus.toString(), "scan:", bus.scan().map((a) => gpio.bits.hex(a)))
-const t = bus.device(0x48)
+let t = bus.device(0x48)
 print(t.toString(), "exists:", t.exists(), bus.device(0x50).exists())
 print("readReg(0):", t.readReg(0), "readRegs(0, 4):", t.readRegs(0, 4).hex())
 print("readU16(0):", t.readU16(0), "le:", t.readU16(0, true), "readI16:", t.readI16(0))
@@ -34,7 +34,7 @@ const [_c, closed] = t.readReg(0)
 print("closed bus:", closed.message)
 
 // SPI
-const spi = gpio.spi(0, 0, { speed: 2000000, mode: 1 })?
+let spi = gpio.spi(0, 0, { speed: 2000000, mode: 1 })?
 print(spi.toString(), spi.bus, spi.cs)
 let i = spi.info()?
 print("info:", i.speed, i.mode, i.bits, i.device)

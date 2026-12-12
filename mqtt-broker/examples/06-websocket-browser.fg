@@ -21,7 +21,7 @@ if demo {
     ws = "127.0.0.1:0"
     httpPort = 18086
 }
-const b = mqttd.start({ tcp: tcp, ws: ws })?
+let b = mqttd.start({ tcp: tcp, ws: ws })?
 
 // the page, served by fogu:web; ?ws= tells it where the WebSocket listener is
 const app = web.app()
