@@ -70,10 +70,10 @@ fn splitBuf(b, o) {
     const hi = b.readU16(0, true)
     const lo = b.readU16(2, true)
     if swapOpt(o) {
-        const swapped: list<u16> = [lo, hi]
+        let swapped: list<u16> = [lo, hi]
         return swapped
     }
-    const regs: list<u16> = [hi, lo]
+    let regs: list<u16> = [hi, lo]
     return regs
 }
 

@@ -23,7 +23,7 @@ export fn list(...xs) { return invoke("serial.list", xs, false) }
 export fn open(...xs) { return invoke("serial.open", xs, true) }
 // pair() → (a, b) · error — two connected virtual ports (Unix pseudo-terminals) for tests
 export fn pair(...xs) {
-    const ports = invoke("serial.pair", xs, false)
+    let ports = invoke("serial.pair", xs, false)
     if typeof(ports) == "error" { return ports }
     return ports[0], ports[1]
 }

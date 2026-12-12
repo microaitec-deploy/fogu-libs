@@ -3,13 +3,13 @@ import modbus from "../modbus.fg"
 import process from "fogu:process"
 
 // ---------- Modbus TCP ----------
-const srv = modbus.server("127.0.0.1:0", { holding: 100, coils: 100 })?
+let srv = modbus.server("127.0.0.1:0", { holding: 100, coils: 100 })?
 srv.setHolding(0, [100, 200, 300])
 srv.setInputs(10, [7, 8])
 srv.setDiscrete(3, [true, false, true])
 print(srv.port > 0, srv.getHolding(0, 4))
 
-const plc = modbus.connect("127.0.0.1:" + str(srv.port), { unit: 1, timeout: 2s })?
+let plc = modbus.connect("127.0.0.1:" + str(srv.port), { unit: 1, timeout: 2s })?
 print(plc.readHolding(0, 3)?, plc.readInputs(10, 2)?, plc.readDiscrete(3, 3)?)
 plc.writeCoil(5, true)?
 plc.writeCoils(10, [true, false, true])?
@@ -31,7 +31,7 @@ srv.close()
 
 // ---------- serial (virtual pair) and Modbus RTU ----------
 if process.os != "windows" {
-    const [a, b] = serial.pair()?
+    let [a, b] = serial.pair()?
     a.write("hello\r\nwor")?
     print(b.readLine(1s)?)
     a.write("ld|rest")?
@@ -41,7 +41,7 @@ if process.os != "windows" {
     const [l, le] = b.readLine(50ms)
     print(le)
 
-    const slave = modbus.rtuServer(a, { unit: 7 })
+    let slave = modbus.rtuServer(a, { unit: 7 })
     slave.setHolding(1, [11, 22])
     let rtu = modbus.rtu(b, { unit: 7, timeout: 1s })
     print(rtu.readHolding(1, 2)?)

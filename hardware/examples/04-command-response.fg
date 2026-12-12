@@ -26,7 +26,7 @@ let port = nil
 if len(Fogu.args) > 0 {
     port = serial.open(Fogu.args[0], { baud: 115200, timeout: 2s })?
 } else {
-    const [a, b] = serial.pair()?
+    let [a, b] = serial.pair()?
     fg fakeModem(b)
     port = a
 }

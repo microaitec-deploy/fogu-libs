@@ -3,7 +3,7 @@
 // other reads — handy for learning the API and for tests. Not on Windows.
 import serial from "hardware/serial"
 
-const [a, b] = serial.pair()?
+let [a, b] = serial.pair()?
 print("virtual port:", b.name)
 
 a.write("hello\r\n")?                 // a str, a buffer or a list of byte ints

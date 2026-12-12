@@ -12,7 +12,7 @@ if len(Fogu.args) > 0 {
     // Typical RS-485 settings; check your device's manual.
     port = serial.open(Fogu.args[0], { baud: 9600, parity: "none", stopBits: 1, timeout: 1s })?
 } else {
-    const [a, b] = serial.pair()?
+    let [a, b] = serial.pair()?
     const slave = modbus.rtuServer(b, { unit: 3 })   // a simulated meter at address 3
     slave.setInputs(0, modbus.fromFloat(230.4))      // voltage
     slave.setInputs(2, modbus.fromFloat(4.75))       // current

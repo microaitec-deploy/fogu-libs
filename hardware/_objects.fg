@@ -153,21 +153,21 @@ const CHANGES = "changes"
 fn packed(r, kind) {
     const t = typeof(r.ok)
     if kind == REGS && t == "list" {
-        const out: list<u16> = r.remove("ok")
+        let out: list<u16> = r.remove("ok")
         return out
     }
     if kind == BITS && t == "list" {
-        const out: list<bool> = r.remove("ok")
+        let out: list<bool> = r.remove("ok")
         return out
     }
     if kind == CHANGES && t == "list" {
         // [{ table, address, values }]: the values of each change
         for c in r.ok {
             if c.table == "coils" || c.table == "discrete" {
-                const vs: list<bool> = c.remove("values")
+                let vs: list<bool> = c.remove("values")
                 c.values = vs
             } else {
-                const vs: list<u16> = c.remove("values")
+                let vs: list<u16> = c.remove("values")
                 c.values = vs
             }
         }

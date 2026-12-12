@@ -17,8 +17,8 @@ test("the native library is found", () => {
 
 test("close() releases a Modbus server and client", () => {
     const before = modbus.handles()
-    const srv = modbus.server("127.0.0.1:0", { holding: 10 })?
-    const c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 1s })?
+    let srv = modbus.server("127.0.0.1:0", { holding: 10 })?
+    let c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 1s })?
     expect(modbus.handles()).toBe(before + 2)
     expect(c.toString()).toContain("<ModbusClient 127.0.0.1:")
     c.close()
@@ -30,7 +30,7 @@ test("close() releases a Modbus server and client", () => {
 })
 
 test("a closed server stops answering", () => {
-    const srv = modbus.server("127.0.0.1:0")?
+    let srv = modbus.server("127.0.0.1:0")?
     const addr = "127.0.0.1:" + str(srv.port)
     srv.close()
     time.delay(100ms)
@@ -39,7 +39,7 @@ test("a closed server stops answering", () => {
 })
 
 test("a request for another unit times out (an error value)", () => {
-    const srv = modbus.server("127.0.0.1:0", { unit: 3 })?
+    let srv = modbus.server("127.0.0.1:0", { unit: 3 })?
     let c = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 150ms })?
     const [_v, err] = c.readHolding(0, 1)
     expect(err.message).toBe("modbus: timed out waiting for the response")
@@ -53,7 +53,7 @@ test("other fg tasks run while a read waits", () => {
     if !unix {
         return nil
     }
-    const [a, b] = serial.pair()?
+    let [a, b] = serial.pair()?
     let ticks = 0
     let done = false
     fg fn() {
@@ -75,7 +75,7 @@ test("ports: fields, buffers, close()", () => {
         return nil
     }
     const before = serial.handles()
-    const [a, b] = serial.pair()?
+    let [a, b] = serial.pair()?
     expect(serial.handles()).toBe(before + 2)
     expect(a.open).toBe(true)
     expect(a.toString()).toContain("<SerialPort ")
@@ -94,9 +94,9 @@ test("an RTU client keeps its port after the port's close()", () => {
     if !unix {
         return nil
     }
-    const [a, b] = serial.pair()?
-    const slave = modbus.rtuServer(a, { unit: 2 })
-    const rtu = modbus.rtu(b, { unit: 2, timeout: 1s })
+    let [a, b] = serial.pair()?
+    let slave = modbus.rtuServer(a, { unit: 2 })
+    let rtu = modbus.rtu(b, { unit: 2, timeout: 1s })
     slave.setInputs(0, [42])
     b.close()
     expect(rtu.readInputs(0, 1)?).toEqual([42])
@@ -139,11 +139,11 @@ test("the Fogu register conversions match the native ones", () => {
 })
 
 test("cooperative(false) calls blocking operations directly", () => {
-    const srv = modbus.server("127.0.0.1:0")?
+    let srv = modbus.server("127.0.0.1:0")?
     srv.setHolding(0, [7])
     expect(modbus.cooperative(false)).toBe(false)
     expect(serial.cooperative()).toBe(false)
-    const c = modbus.connect("127.0.0.1:" + str(srv.port))?
+    let c = modbus.connect("127.0.0.1:" + str(srv.port))?
     expect(c.readHolding(0, 1)?).toEqual([7])
     expect(modbus.cooperative(true)).toBe(true)
     expect(c.readHolding(0, 1)?).toEqual([7])

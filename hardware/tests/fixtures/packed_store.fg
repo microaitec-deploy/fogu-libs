@@ -9,8 +9,8 @@ const srv = modbus.server("127.0.0.1:0")?
 const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
 plc.writeRegisters(0, [1, 2])?
 plc.writeCoil(0, true)?
-const changes = srv.changes()
-const xs = match Fogu.args[0] {
+let changes = srv.changes()
+let xs = match Fogu.args[0] {
     "readHolding" => plc.readHolding(0, 2)?
     "readInputs" => plc.readInputs(0, 2)?
     "getHolding" => srv.getHolding(0, 2)

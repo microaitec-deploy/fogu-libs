@@ -51,10 +51,10 @@ test("a coil list refuses a non-bool", () => {
 })
 
 test("register results are list<u16>", () => {
-    const srv = modbus.server("127.0.0.1:0", { holding: 200, inputs: 200 })?
+    let srv = modbus.server("127.0.0.1:0", { holding: 200, inputs: 200 })?
     srv.setHolding(0, [100, 200, 65535])
     srv.setInputs(0, [7, 8])
-    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    let plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
     for regs in [plc.readHolding(0, 3)?, srv.getHolding(0, 3)] {
         expect(typeof(regs)).toBe("list")
         expect(regs).toEqual([100, 200, 65535])
@@ -74,10 +74,10 @@ test("register results are list<u16>", () => {
 })
 
 test("coil results are list<bool>", () => {
-    const srv = modbus.server("127.0.0.1:0", { coils: 100, discrete: 100 })?
+    let srv = modbus.server("127.0.0.1:0", { coils: 100, discrete: 100 })?
     srv.setCoils(0, [true, false, true])
     srv.setDiscrete(0, [false, true])
-    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    let plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
     for bits in [plc.readCoils(0, 3)?, srv.getCoils(0, 3)] {
         expect(typeof(bits)).toBe("list")
         expect(bits).toEqual([true, false, true])
@@ -94,8 +94,8 @@ test("coil results are list<bool>", () => {
 })
 
 test("results go back into writes, slices and conversions", () => {
-    const srv = modbus.server("127.0.0.1:0")?
-    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    let srv = modbus.server("127.0.0.1:0")?
+    let plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
     plc.writeRegisters(0, modbus.fromFloat(21.5))?
     const regs = plc.readHolding(0, 2)?
     expect(modbus.toFloat(regs)).toBe(21.5)
@@ -117,8 +117,8 @@ test("results go back into writes, slices and conversions", () => {
 })
 
 test("changes() keeps its shape, with compact values", () => {
-    const srv = modbus.server("127.0.0.1:0")?
-    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    let srv = modbus.server("127.0.0.1:0")?
+    let plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
     plc.writeCoil(5, true)?
     plc.writeRegisters(10, [1, 65535])?
     const ch = srv.changes()
@@ -131,8 +131,8 @@ test("changes() keeps its shape, with compact values", () => {
 })
 
 test("an error result is still (nil, error)", () => {
-    const srv = modbus.server("127.0.0.1:0")?
-    const plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
+    let srv = modbus.server("127.0.0.1:0")?
+    let plc = modbus.connect("127.0.0.1:" + str(srv.port), { timeout: 2s })?
     const [v, err] = plc.readHolding(9999, 5)
     expect(v).toBe(nil)
     expect(err.message).toBe("modbus: exception 2 (illegal data address)")
@@ -169,7 +169,7 @@ test("an ordinary list from a compact one", () => {
 
 test("lists of plain values pass through invoke unchanged", () => {
     expect(invoke("modbus.fromFloat", [21.5], false)).toEqual([16812, 0])
-    const keys = invoke("hdmi.keys", [], false)
+    let keys = invoke("hdmi.keys", [], false)
     expect(keys).toEqual(hdmi.keys)
     keys.push(1)
     expect(len(keys)).toBe(44)
