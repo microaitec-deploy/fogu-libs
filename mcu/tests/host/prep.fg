@@ -50,6 +50,8 @@ fn fixLine(line, tables) {
     }
     s = regex.replaceAll(s, "\\b(let|const)\\s+(\\w+)\\s*:\\s*(" + HANDLES + ")\\b", "$1 $2")
     s = regex.replaceAll(s, "\\b(let|const)\\s+(\\w+)\\s*:\\s*bytes\\b", "$1 $2: buffer")
+    // a peripheral held by a const on the board is, here, an object the simulator changes
+    s = regex.replaceAll(s, "\\bconst(\\s+\\w+\\s*=\\s*mcu\\.)", "let$1")
     for t in tables {
         s = regex.replaceAll(s, "\\b" + t + "\\.slice\\(", "mcu.tableSlice(" + t + ", ")
     }

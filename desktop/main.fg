@@ -209,7 +209,7 @@ export fn off(name: str) {
 // "desktop". Needs no answer: works anywhere, also at the top level.
 export fn window(opts) {
     // a window app.createBrowser is still creating: applied once it exists
-    const q = creating[(opts ?? {}).window ?? "main"]
+    let q = creating[(opts ?? {}).window ?? "main"]
     if q != nil {
         q.push(opts)
         return true
@@ -564,7 +564,7 @@ fn trayHandle(t) {
 // Events (also for the page: fogu.tray.on(type, fn)): { tray, type, item, checked }.
 // Needs no answer: works anywhere, also at the top level.
 export fn tray(opts = nil) {
-    const o = opts ?? {}
+    let o = opts ?? {}
     const id = o.id ?? "main"
     let t = trays[id]
     if t == nil {
@@ -687,7 +687,7 @@ export fn menu(items, opts = nil) {
         menus.remove(key)
         return send("desktop:menu", { window: o.window, menu: nil })
     }
-    const m = { id: key, items: {}, checked: {}, onMenu: o.onMenu }
+    let m = { id: key, items: {}, checked: {}, onMenu: o.onMenu }
     menus[key] = m
     return send("desktop:menu", { window: o.window, menu: trayMenu(m, items) })
 }

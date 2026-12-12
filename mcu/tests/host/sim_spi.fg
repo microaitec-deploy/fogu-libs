@@ -153,7 +153,7 @@ struct Max7219 {
         for i in 0..this.n {
             this.chain.push(0)
             this.chain.push(0)
-            const r = []
+            let r = []
             for k in 0..16 {
                 r.push(0)
             }
@@ -1000,7 +1000,7 @@ let quiet = []
 
 export fn load(scenario) {
     for spec in (scenario.spi ?? []) {
-        const d = make(spec)
+        let d = make(spec)
         devices.push(d)
         if spec.log == false {
             quiet.push(d.cs)

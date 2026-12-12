@@ -601,7 +601,7 @@ fn hd44780(spec) {
     const rs = pinNum(spec.rs)
     const e = pinNum(spec.e)
     const d = [pinNum(spec.d4), pinNum(spec.d5), pinNum(spec.d6), pinNum(spec.d7)]
-    const model = i2cSim.newHd44780(spec)
+    let model = i2cSim.newHd44780(spec)
     lcdModels.push(model)
     let st = { e: false, rose: 0, busyUntil: 40000, early: 0, half: false, hiNib: 0, faults: 0 }
     const fault = (msg) => {
@@ -677,7 +677,7 @@ fn hd44780(spec) {
 
 // What the displays on plain pins show at the end.
 export fn pictures() {
-    const out = []
+    let out = []
     for m in lcdModels {
         for line in m.dump() {
             if !line.contains("backlight=") {

@@ -196,7 +196,7 @@ fn crc1w(list) {
 fn ds18b20(spec) {
     const pin = pinOf(spec.pin)
     const hold = core.num(spec.hold_us ?? 15)
-    const rom = (spec.rom ?? [0x28, 0x4A, 0x11, 0x5C, 0x07, 0x00, 0x00]).map((x) => core.num(x))
+    let rom = (spec.rom ?? [0x28, 0x4A, 0x11, 0x5C, 0x07, 0x00, 0x00]).map((x) => core.num(x))
     if rom.len() == 7 {
         rom.push(crc1w(rom))
     }

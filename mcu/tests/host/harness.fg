@@ -146,7 +146,7 @@ export fn runOne(ctx, name) {
     fs.writeText(path.join(t, `_run_${name}.fg`), wrapper)?
     const env = { FOGU_LIBS: path.join(ctx.tmp, "libs"), MCU_SCENARIO: scenario }
     const r = process.run(ctx.fogu, [`_run_${name}.fg`], { cwd: t, env: env })?
-    const got = significant(r.stdout, false)
+    let got = significant(r.stdout, false)
     if !r.ok {
         got.push(`[host] the program stopped (exit ${r.code})`)
         for l in significant(r.stderr, false) {

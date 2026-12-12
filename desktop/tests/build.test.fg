@@ -104,9 +104,9 @@ test("the host comes prebuilt, without cargo, when one fits", () => {
 test("when the host must be compiled and there is no cargo, the error says why", () => {
     process.setEnv("FOGU_HOME", path.join(tmp, "home"))
     process.setEnv("FOGU_DESKTOP_HOSTS", path.join(tmp, "hosts"))
-    // no prebuilt host for that platform
-    const [_a, e1] = tools.host({ target: "x86_64-apple-darwin", quiet: true, has: noCargo })
-    expect(e1.message).toContain("no prebuilt host for macos-x64 with the areas network")
+    // no prebuilt host for that platform (the library comes with linux-x64, macos-arm64, macos-x64 and windows-x64)
+    const [_a, e1] = tools.host({ target: "aarch64-pc-windows-msvc", quiet: true, has: noCargo })
+    expect(e1.message).toContain("no prebuilt host for windows-arm64 with the areas network")
     expect(e1.message).toContain("cargo is not installed")
     expect(e1.message).toContain("https://rustup.rs")
     // --cargo and --debug ask for a compiled host; the prebuilt ones are listed

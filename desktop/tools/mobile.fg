@@ -236,7 +236,7 @@ export fn workCrate(lib, identifier, features, platform) {
     cargo = tools.sourcesPaths(cargo, src)
     cargo = cargo.replace("name = \"fogu_desktop_lib\"\n", "name = \"fogu_desktop_lib\"\ncrate-type = [\"staticlib\", \"cdylib\", \"rlib\"]\n")
     // the features of the app; Android has no system OpenSSL for the Fogu runtime
-    const list = (features ?? ["network"]).map((f) => `"${f}"`)
+    let list = (features ?? ["network"]).map((f) => `"${f}"`)
     if platform == "android" {
         list.push("\"vendored-openssl\"")
     }
