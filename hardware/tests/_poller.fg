@@ -1,0 +1,36 @@
+// The worker of soak_supervised.fg: a Modbus TCP poller that keeps one connection and
+// opens a new one after any error. `crash` ends it on purpose (test hooks).
+import time from "fogu:time"
+import process from "fogu:process"
+import sync from "fogu:sync"
+import serial from "../serial.fg"
+import modbus from "../modbus.fg"
+
+let conn = nil
+let polls = 0
+
+fn us(t) { return int((time.monotonic() - t) * 1000000) }
+
+fn poll(port) {
+    const t = time.monotonic()
+    polls += 1
+    if conn == nil {
+        let [c, cerr] = modbus.connect("127.0.0.1:" + str(port), { timeout: 300ms })
+        if cerr != nil { return { ok: false, op: "connect", err: cerr.message, us: us(t) } }
+        conn = c
+    }
+    const [v, err] = conn.readHolding(0, 2)
+    if err != nil {
+        conn.close()
+        conn = nil
+        return { ok: false, op: "readHolding", err: err.message, us: us(t) }
+    }
+    return { ok: v == [7, 9], op: "readHolding", err: nil, us: us(t) }
+}
+
+fn stats() { return { polls: polls, connected: conn != nil, handles: serial.handles() } }
+
+fn crash(how) {
+    if how == "panic" { sync["testPanic"]("injected") }
+    process.exit(3)
+}

@@ -1,0 +1,198 @@
+// Fault harness, scenario 3 (lang/docs/architecture/fault-harness.md): a Modbus TCP poller
+// in a worker, restarted by a supervisor, against a device that fails at random and with
+// the worker itself ended at random (a panic, or an exit).
+//
+//   cd tests && FOGU_TEST_HOOKS=1 fogu soak_supervised.fg [seconds=120] [seed] [out=soak_supervised.tmp.jsonl] [crashes=on|off] [faults=on|off]
+//
+// `crashes=off` and `faults=off` are the controls: the same run without ending the worker,
+// or with a device that never fails, to tell which of the two a result comes from.
+//
+// One JSON line per event in the output file (inject, op, restart, sample, verdict). It
+// passes when: every poll of a healthy device answered and every faulty one was an error
+// value in time; every call returned (none above 3 s); the supervisor restarted the worker
+// once per crash; no worker is left after the supervisor is closed; the native handles
+// are where they were; memory did not grow between the first and the last quarter.
+import net from "fogu:net"
+import time from "fogu:time"
+import math from "fogu:math"
+import json from "fogu:json"
+import fs from "fogu:fs"
+import process from "fogu:process"
+import sync from "fogu:sync"
+import serial from "../serial.fg"
+import supervisor from "../../supervisor/main.fg"
+
+const seconds = len(Fogu.args) > 0 ? float(Fogu.args[0])? : 120.0
+const seed = len(Fogu.args) > 1 ? int(Fogu.args[1])? : 1 + int(time.now() * 1000.0) % 2000000000
+const out = len(Fogu.args) > 2 ? Fogu.args[2] : "soak_supervised.tmp.jsonl"
+const crashes = len(Fogu.args) > 3 ? Fogu.args[3] != "off" : true
+const deviceFaults = len(Fogu.args) > 4 ? Fogu.args[4] != "off" : true
+math.seed(seed)
+const FAULTS = ["close", "half", "badlen", "stall", "garbage"]
+const t0 = time.monotonic()
+let lines = []
+let served = "none"            // what the device did with the last request it got
+let requests = 0
+
+fn rss() {
+    const [r, err] = process.run("ps", ["-o", "rss=", "-p", str(process.pid)])
+    if err != nil { return 0 }
+    const [n, nerr] = int(r.stdout.trim())
+    return nerr == nil ? n : 0
+}
+
+fn event(kind, more) {
+    let e = { t_ms: int((time.monotonic() - t0) * 1000), seed: seed, scenario: "soak_supervised", kind: kind }
+    for k, v in more { e[k] = v }
+    lines.push(json.stringify(e)?)
+    if len(lines) >= 200 {
+        fs.append(out, lines.join("\n") + "\n")?
+        lines = []
+    }
+}
+
+fn good(req) {
+    return bytes([req[0], req[1], 0, 0, 0, 7, req[6], 3, 4, 0, 7, 0, 9])
+}
+
+// the device: each connection answers a few requests well, then fails in one way
+const srv = net.tcpListen("127.0.0.1:0")?
+fg fn() {
+    loop {
+        const [s, e] = srv.accept()
+        if e != nil { return }
+        let left = math.randomInt(0, 12)
+        const how = FAULTS[math.randomInt(0, len(FAULTS) - 1)]
+        fg fn() {
+            loop {
+                const [req, re] = s.read()
+                if re != nil || req == nil || len(req) < 8 { return }
+                requests += 1
+                if left > 0 || !deviceFaults {
+                    left -= 1
+                    served = "none"
+                    s.write(good(req))
+                    continue
+                }
+                served = how
+                event("inject", { src: "device", fault: how })
+                if how == "close" { s.close()
+                    return }
+                if how == "half" { s.write(bytes([req[0], req[1], 0, 0]))
+                    s.close()
+                    return }
+                if how == "badlen" { s.write(bytes([req[0], req[1], 0, 0, 255, 255, 1, 3])) }
+                if how == "garbage" { s.write(bytes([9, 9, 9, 9, 0, 3, 1, 131, 2, 7, 7, 7])) }
+                if how == "stall" { time.delay(2s)
+                    s.close()
+                    return }
+            }
+        }()
+    }
+}()
+
+if fs.exists(out) { fs.remove(out)? }
+const h0 = serial.handles()
+const w0 = sync["testLiveWorkers"]()
+let count = { polls: 0, ok: 0, faults: 0, wrong: 0, stuck: 0, crashes: 0, ended: 0, starts: 0, failedStarts: 0, noWorker: 0 }
+let stopping = false
+
+const sup = supervisor.start([{ name: "poller", start: fn() { return sync.Worker("./_poller.fg") } }], {
+    intensity: 1000, period: 5s, onEvent: fn(e) {
+        if e.type == "start" { count.starts += 1 }
+        if e.type == "startFailed" { count.failedStarts += 1 }
+        event("restart", { src: "supervisor", type: e.type })
+    },
+})?
+
+// the worker is ended at random: the draws are made every round, so a seed gives the same plan
+fg fn() {
+    let planned = 0
+    while !stopping {
+        const pause = 0.3 + math.random() * 2.0
+        const kind = ["panic", "exit"][math.randomInt(0, 1)]
+        planned += 1
+        time.delay(pause * 1s)
+        if stopping { break }
+        const w = sup.worker("poller")
+        event("inject", { src: "chaos", fault: kind, n: planned, sent: w != nil && crashes })
+        if w != nil && crashes {
+            count.crashes += 1
+            fg fn() { w.call("crash", kind) }()
+        }
+    }
+}()
+
+let samples = []
+let nextSample = 0.0
+while time.monotonic() - t0 < seconds {
+    const w = sup.worker("poller")
+    if w == nil {
+        count.noWorker += 1
+        time.delay(2ms)
+        continue
+    }
+    const before = requests
+    const t = time.monotonic()
+    const [r, err] = w.call("poll", srv.port)
+    const lat = int((time.monotonic() - t) * 1000000)
+    if lat > 3000000 { count.stuck += 1 }
+    if err != nil {
+        // the worker ended under this call: the supervisor brings another
+        count.ended += 1
+        event("op", { op: "poll", outcome: "fatal", err: err.message, lat_us: lat })
+        sup.restarted("poller", w)
+        continue
+    }
+    count.polls += 1
+    // what the device did with this poll's request (it got one, unless connect failed)
+    const fault = requests > before ? served : "none"
+    const healthy = fault == "none"
+    const right = healthy ? r.ok : (!r.ok && r.err != nil && lat < 1500000)
+    if !right { count.wrong += 1 }
+    if healthy { count.ok += 1 } else { count.faults += 1 }
+    event("op", { op: r.op, fault: fault, outcome: r.err == nil ? "ok" : "err", err: r.err, lat_us: lat, right: right })
+    if time.monotonic() - t0 >= nextSample {
+        const s = { rss_kb: rss(), handles: serial.handles() - h0, workers: sync["testLiveWorkers"]() - w0 }
+        samples.push(s)
+        event("sample", s)
+        nextSample += seconds / 40.0
+    }
+}
+stopping = true
+let lastStats = nil
+const wl = sup.worker("poller")
+if wl != nil { const [st, se] = wl.call("stats")
+    if se == nil { lastStats = st } }
+// let a crash already sent be seen and answered by the supervisor before it is closed
+time.delay(500ms)
+const restarts = sup.restarts()
+const serialBefore = serial.handles() - h0
+sup.close()
+const end = <-sup.done
+srv.close()
+time.delay(200ms)
+
+fn mean(xs, key) {
+    let sum = 0
+    for x in xs { sum += x[key] }
+    return len(xs) == 0 ? 0 : sum / len(xs)
+}
+const q = len(samples) / 4
+const first = mean(samples.slice(0, q), "rss_kb")
+const last = mean(samples.slice(len(samples) - q), "rss_kb")
+const handlesLeft = serial.handles() - h0
+const workersLeft = sync["testLiveWorkers"]() - w0
+const verdict = {
+    seconds: seconds, seed: seed, crashesOn: crashes, deviceFaultsOn: deviceFaults, polls: count.polls, healthy: count.ok, faults: count.faults, wrong: count.wrong,
+    stuck: count.stuck, crashes: count.crashes, callsEndedByACrash: count.ended, restarts: restarts,
+    starts: count.starts, failedStarts: count.failedStarts, roundsWithoutWorker: count.noWorker,
+    handlesBeforeClose: serialBefore, lastWorker: lastStats, supervisorEnd: end.reason, workersLeft: workersLeft, handlesLeft: handlesLeft,
+    rssFirstQuarterKb: first, rssLastQuarterKb: last,
+    pass: count.wrong == 0 && count.stuck == 0 && count.polls > 0 && (count.crashes > 0 || !crashes) && restarts == count.crashes &&
+        count.failedStarts == 0 && end.reason == "closed" && workersLeft == 0 && handlesLeft == 0 && last <= first * 1.2 + 2048,
+}
+event("verdict", verdict)
+fs.append(out, lines.join("\n") + "\n")?
+print(json.stringify(verdict)?)
+Fogu.exit(verdict.pass ? 0 : 1)

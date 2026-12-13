@@ -1,0 +1,87 @@
+// Fault harness, scenario 4 (lang/docs/architecture/fault-harness.md): waits that nobody
+// will ever satisfy. A task waits in a read of 30 s on a virtual serial port whose other
+// end never writes; its owner closes the port 2 ms later. Repeated many times.
+//
+//   fogu tests/abandoned.fg [rounds=1000] [out=abandoned.tmp.jsonl] [mode=close|leave]
+//
+// mode "close": both ends are closed while the task waits. mode "leave": nothing is
+// closed, the tasks are still waiting when the program reaches its end.
+// The program ends by itself (no exit call): the caller looks at its exit code and at how
+// long it took. One JSON line per sample and one verdict in the output file.
+import time from "fogu:time"
+import json from "fogu:json"
+import fs from "fogu:fs"
+import process from "fogu:process"
+import serial from "../serial.fg"
+
+const rounds = len(Fogu.args) > 0 ? int(Fogu.args[0])? : 1000
+const out = len(Fogu.args) > 1 ? Fogu.args[1] : "abandoned.tmp.jsonl"
+const mode = len(Fogu.args) > 2 ? Fogu.args[2] : "close"
+const t0 = time.monotonic()
+
+fn ps(what) {
+    const [r, err] = process.run("ps", what.concat([str(process.pid)]))
+    return err != nil ? "" : r.stdout
+}
+fn rss() {
+    const [n, e] = int(ps(["-o", "rss=", "-p"]).trim())
+    return e == nil ? n : 0
+}
+// threads of this process: one line per thread on macOS (-M), a count on Linux (nlwp)
+fn threads() {
+    if Fogu.os == "macos" { return len(ps(["-M", "-p"]).trim().split("\n")) - 1 }
+    const [n, e] = int(ps(["-o", "nlwp=", "-p"]).trim())
+    return e == nil ? n : 0
+}
+
+if fs.exists(out) { fs.remove(out)? }
+const h0 = serial.handles()
+let st = { returned: 0, values: 0, errors: 0, firstError: "", slowestMs: 0, waiting: 0 }
+let lines = []
+let roundMs = 0          // how long the last round took: 2 ms when nothing else holds the thread
+fn sample(i) {
+    const s = { t_ms: int((time.monotonic() - t0) * 1000), scenario: "abandoned", mode: mode, kind: "sample", round: i,
+        rss_kb: rss(), threads: threads(), handles: serial.handles() - h0, waiting: st.waiting, returned: st.returned, round_ms: roundMs }
+    lines.push(json.stringify(s)?)
+    return s
+}
+const start = sample(0)
+let peak = { threads: start.threads, rss_kb: start.rss_kb, roundMs: 0 }
+for i in 1..rounds + 1 {
+    const tr = time.monotonic()
+    let [a, b] = serial.pair()?
+    st.waiting += 1
+    fg fn() {
+        const t = time.monotonic()
+        const [v, err] = a.read(64, 30s)
+        const ms = int((time.monotonic() - t) * 1000)
+        st.waiting -= 1
+        st.returned += 1
+        if ms > st.slowestMs { st.slowestMs = ms }
+        if err != nil { st.errors += 1
+            if st.firstError == "" { st.firstError = err.message } } else { st.values += 1 }
+    }()
+    time.delay(2ms)
+    if mode == "close" {
+        a.close()
+        b.close()
+    }
+    roundMs = int((time.monotonic() - tr) * 1000)
+    if roundMs > peak.roundMs { peak.roundMs = roundMs }
+    if i % (rounds / 10) == 0 {
+        const s = sample(i)
+        if s.threads > peak.threads { peak.threads = s.threads }
+        if s.rss_kb > peak.rss_kb { peak.rss_kb = s.rss_kb }
+    }
+}
+// give the abandoned waits two seconds to notice
+time.delay(2s)
+const end = sample(rounds)
+const verdict = { scenario: "abandoned", mode: mode, kind: "verdict", rounds: rounds, seconds: time.monotonic() - t0,
+    returned: st.returned, stillWaiting: st.waiting, values: st.values, errors: st.errors, firstError: st.firstError,
+    slowestReturnMs: st.slowestMs, handlesLeft: end.handles, threadsStart: start.threads, threadsPeak: peak.threads,
+    threadsEnd: end.threads, slowestRoundMs: peak.roundMs, lastRoundMs: roundMs, rssStartKb: start.rss_kb, rssPeakKb: peak.rss_kb, rssEndKb: end.rss_kb }
+lines.push(json.stringify(verdict)?)
+fs.append(out, lines.join("\n") + "\n")?
+print(json.stringify(verdict)?)
+// no exit call: what is still waiting is left to the end of the program
